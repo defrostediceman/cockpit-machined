@@ -1,4 +1,5 @@
 *.rpm
+/cockpit-*.raw
 
 /cockpit-*.tar.xz
 /cockpit-machined.spec

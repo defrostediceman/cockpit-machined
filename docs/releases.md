@@ -28,13 +28,19 @@ The Release workflow runs on the new tag:
    - `cockpit-machined-node-X.Y.Z.tar.xz`: npm modules, to rebuild the
      bundles
    - `cockpit-machined` and `cockpit-nftables` RPMs for Fedora 45
+   - `cockpit-machined-X.Y.Z.raw` and `cockpit-nftables-X.Y.Z.raw`:
+     systemd-sysext images of the RPMs, made by `just sysext`
    - `SHA256SUMS`
 3. **Sign** with Sigstore, when the repository is public.
 4. **Publish** as GitHub release `vX.Y.Z`. Only the highest version is
    marked latest.
 
 Each RPM is checked to hold only its own page, need only what Fedora has,
-and, for `cockpit-nftables`, ship its unit disabled.
+and, for `cockpit-nftables`, ship its unit disabled. Each sysext image is
+checked to hold exactly the files of its RPM and to be for the same Fedora
+release. The images carry the SELinux labels that the Fedora policy in the
+build image gives those paths, so they build the same on hosts without
+SELinux.
 
 Everything builds in the Fedora image that `packaging/Containerfile` pins by
 digest. Dependabot updates the pins. The spec rebuilds the bundles with

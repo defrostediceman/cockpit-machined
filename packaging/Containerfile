@@ -5,17 +5,21 @@ FROM ghcr.io/sigstore/cosign/cosign:v3.1.6@sha256:7d08ec40d6f6fd9ced81a498c367ee
 FROM fedora AS build
 RUN dnf install -y --setopt=install_weak_deps=False \
         codespell \
+        cpio \
         findutils \
         gettext \
         git-core \
         just \
         libappstream-glib \
+        libselinux-utils \
         nftables \
         nodejs \
         nodejs-esbuild \
         npm \
         python3 \
         rpm-build \
+        selinux-policy-targeted \
+        squashfs-tools \
         systemd \
         systemd-rpm-macros \
         tar \
