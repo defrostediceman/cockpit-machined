@@ -19,6 +19,10 @@ The "Virtual machines (systemd)" page runs disk images with
 - Switches networking between a tap interface on the host, QEMU user
   networking, and none.
 - Opens VNC and serial consoles, and ejects the CD.
+- Opens the consoles of VMs that
+  [spawnah](https://github.com/defrostediceman/spawnah) runs, from
+  `/run/spawnah/NAME/console` and `/run/spawnah/NAME/vnc`. Other VMs that
+  this page did not start get a read-only console from the journal.
 - Shows guest IP addresses on a bridge.
 - Clones and deletes images, and makes them read-only.
 - Covers both system VMs and the logged-in user's.
