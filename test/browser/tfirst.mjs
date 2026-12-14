@@ -4,7 +4,7 @@
 // Steps (CMTEST_STEPS): refused create address delete
 import fs from 'node:fs';
 import { start, steps } from './lib.mjs';
-import { D, id, need, dialogGone, remove, sshKey, state } from './vmlib.mjs';
+import { D, id, need, dialogGone, remove, sshKey, state, GUEST } from './vmlib.mjs';
 const URL = need('CMTEST_IMAGE_URL');
 const t = await start();
 const { page, f, shot } = t;
@@ -45,7 +45,7 @@ await steps(t, 'first', {
     address: async () => {
         await f.click(id(n) + '-name');
         const nets = f.locator(id(n) + '-networks', { hasText: /\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}/ });
-        await nets.waitFor({ timeout: 180000 });
+        await nets.waitFor({ timeout: GUEST });
         // every IPv4 address that the page shows, one to a line
         const address = (await nets.innerText()).match(/\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b/g).join('\n');
         fs.writeFileSync('/w/first-ip.txt', address + '\n');
