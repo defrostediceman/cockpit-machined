@@ -112,6 +112,9 @@ vm-ci rpmdir workdir *groups:
         sleep 5
     done
     [ -n "$up" ] || { echo "the test host did not come up:" >&2; podman logs cmtest-qemu >&2; tail -40 "$work/vm/console.log" >&2; exit 1; }
+    cpu=$(sed -n 's/^model name[[:space:]]*: //p' /proc/cpuinfo | head -1)
+    nested=$($ssh 'if [ -c /dev/kvm ] && grep -qwE "vmx|svm" /proc/cpuinfo; then echo yes; else echo no; fi' < /dev/null)
+    echo "the runner has $(nproc) $cpu; KVM for the VMs in the test host: $nested"
 
     echo "== the browser"
     (cd {{ quote(harness) }} && npm ci --no-audit --no-fund)
