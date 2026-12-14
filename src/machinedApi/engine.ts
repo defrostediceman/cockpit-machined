@@ -15,7 +15,7 @@
 import cockpit from 'cockpit';
 import ipaddr from 'ipaddr.js';
 
-import type { ConnectionInfo, ConnectionName, ImageInfo, Machine, MachineState, Runner, RunningInfo } from '../types';
+import type { ConnectionInfo, ConnectionName, Consoles, ImageInfo, Machine, MachineState, Runner, RunningInfo } from '../types';
 import { errorMessage, errorName, isVm, logDebug } from '../helpers';
 import { call, get, getAll, known, machined, num, str, systemd } from './client';
 
@@ -201,7 +201,8 @@ async function getOSRelease(connectionName: ConnectionName, name: string, cacheK
 /* Resource usage comes from the systemd unit that the machine lives in */
 
 type Usage = Pick<RunningInfo, "memoryCurrent" | "cpuUsage">;
-type Config = Pick<RunningInfo, "vcpus" | "memoryTotal" | "consoles">;
+/* "consoles": has the VNC and serial consoles that vmConfigure() adds */
+type Config = Pick<RunningInfo, "vcpus" | "memoryTotal"> & { consoles: boolean };
 
 /* The size of a VM, from the command line of systemd-vmspawn.
  *
@@ -260,6 +261,45 @@ async function getVmConfig(connectionName: ConnectionName, unit: string): Promis
         logDebug("no VM config for", unit, ex);
         return { vcpus: null, memoryTotal: null, consoles: false };
     }
+}
+
+const NO_CONSOLES: Consoles = { vnc: null, serial: null };
+
+/* spawnah (github.com/defrostediceman/spawnah) runs VMs with systemd-vmspawn
+ * in units of its own, and serves their consoles from its runtime directory:
+ * "console" is the console of the VM as a byte stream, with some scrollback,
+ * and "vnc" a VNC server when the VM has a display.  That comes up a moment
+ * after the machine registers, so a VM is asked again for a while after it
+ * started.
+ */
+const SPAWNAH_SETTLE_US = 60 * 1e6;
+const spawnahConsoles = new Map<string, Consoles>();
+
+export async function getSpawnahConsoles(name: string, key: string, started: number): Promise<Consoles> {
+    const cached = spawnahConsoles.get(key);
+    if (cached)
+        return cached;
+    if (!validMachineName(name))
+        return NO_CONSOLES;
+
+    const dir = `/run/spawnah/${name}`;
+    let found: string[];
+    try {
+        const out = await cockpit.spawn(["sh", "-c", 'for f; do [ -S "$f" ] && echo "$f"; done; true', "-",
+            `${dir}/vnc`, `${dir}/console`], { superuser: "require", err: "ignore" });
+        found = out.split("\n");
+    } catch (ex) {
+        // expected without administrative access
+        logDebug("no spawnah consoles for", name, ex);
+        return NO_CONSOLES;
+    }
+    const consoles = {
+        vnc: found.includes(`${dir}/vnc`) ? `${dir}/vnc` : null,
+        serial: found.includes(`${dir}/console`) ? `${dir}/console` : null,
+    };
+    if (consoles.vnc || Date.now() * 1000 - started > SPAWNAH_SETTLE_US)
+        spawnahConsoles.set(key, consoles);
+    return consoles;
 }
 
 const cpuSamples = new Map<string, { nsec: number, at: number }>();
@@ -326,8 +366,11 @@ async function getRunning(
     const isVmspawn = str(props, "Service") == "systemd-vmspawn";
     // "Service" is whatever the one who registered the machine said
     const control = isVmspawn && ownsControlSocket(connectionName, name, unit, uid, userId);
+    const ours = unit === runnerUnit("vmspawn", name);
+    // the consoles of VMs that this page did not set up
+    const foreign = connectionName == "system" && isVmspawn && state == "running" && !!unit && !ours;
 
-    const [addresses, osRelease, usage, config, paused] = await Promise.all([
+    const [addresses, osRelease, usage, config, paused, spawnah] = await Promise.all([
         getAddresses(connectionName, name),
         // a machine that is still starting has nothing useful to say yet
         state == "running" ? getOSRelease(connectionName, name, key) : Promise.resolve({}),
@@ -338,6 +381,7 @@ async function getRunning(
             ? getVmConfig(connectionName, unit)
             : Promise.resolve<Config>({ vcpus: null, memoryTotal: null, consoles: false }),
         control && pollUsage && state == "running" ? isPaused(connectionName, name) : Promise.resolve(false),
+        foreign ? getSpawnahConsoles(name, key, started) : Promise.resolve(NO_CONSOLES),
     ]);
 
     return {
@@ -354,7 +398,9 @@ async function getRunning(
             addresses,
             osRelease,
             ...usage,
-            ...config,
+            vcpus: config.vcpus,
+            memoryTotal: config.memoryTotal,
+            consoles: config.consoles && ours ? { vnc: vmSocket(name, "vnc"), serial: vmSocket(name, "serial") } : spawnah,
             control,
         },
     };
@@ -1388,20 +1434,27 @@ export async function getDiskSizes(paths: string[]): Promise<Record<string, Disk
     return sizes;
 }
 
+function consoleSocket(machine: Machine, what: keyof Consoles): string {
+    const socket = machine.running?.consoles[what];
+    if (!socket)
+        throw new Error(cockpit.format(_("$0 has no such console"), machine.name));
+    return socket;
+}
+
 /* The address of the VNC server, for a WebSocket */
 export function vmVncPath(machine: Machine): string {
     const prefix = new URL(cockpit.transport.uri("channel/" + cockpit.transport.csrf_token)).pathname;
     return prefix.slice(1) + "?" + window.btoa(JSON.stringify({
         payload: "stream",
         binary: "raw",
-        unix: vmSocket(machine.name, "vnc"),
+        unix: consoleSocket(machine, "vnc"),
         superuser: "require",
         host: cockpit.transport.host,
     }));
 }
 
 export function vmSerialChannel(machine: Machine): cockpit.Channel<string> {
-    const channel = cockpit.channel({ payload: "stream", unix: vmSocket(machine.name, "serial"), superuser: "require" });
+    const channel = cockpit.channel({ payload: "stream", unix: consoleSocket(machine, "serial"), superuser: "require" });
     // The terminal announces its size, and a socket channel gives up on that
     channel.control = () => {};
     return channel;

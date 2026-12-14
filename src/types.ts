@@ -32,6 +32,11 @@ export interface ImageInfo {
     capacity: number | null;
 }
 
+export interface Consoles {
+    vnc: string | null;
+    serial: string | null;
+}
+
 export interface RunningInfo {
     objectPath: string;
     /* "container" or "vm" */
@@ -55,8 +60,10 @@ export interface RunningInfo {
     /* What a VM was started with; null for containers, which have no limits */
     vcpus: number | null;
     memoryTotal: number | null;
-    /* Does it have the VNC and serial consoles that vmConfigure() adds? */
-    consoles: boolean;
+    /* The unix sockets of its graphical and serial consoles, which only root
+     * can open: those that vmConfigure() adds, or those of spawnah
+     */
+    consoles: Consoles;
     /* Is it a VM with a control socket that this page may talk to, for
      * pausing it and for asking it to power off?
      */

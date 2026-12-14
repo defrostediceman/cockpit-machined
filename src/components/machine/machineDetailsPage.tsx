@@ -311,14 +311,17 @@ const ConsoleCard = ({ machine } : { machine: Machine }) => {
     const [type, setType] = useState<"graphical" | "serial">("graphical");
     const [adding, setAdding] = useState(false);
     const [added, setAdded] = useState(false);
+    const sockets = machine.running?.consoles;
     // Without administrative access, nobody gets at the sockets of these
-    const consoles = vm && !!machine.running?.consoles && !!superuser.allowed;
-    const graphical = consoles && type == "graphical";
+    const root = vm && !!superuser.allowed;
+    const vnc = root && !!sockets?.vnc;
+    const serial = root && !!sockets?.serial;
+    const graphical = vnc && (type == "graphical" || !serial);
     const canAdd = vm && isUp && supported && !!machine.image && machine.connectionName == "system" &&
-        !machine.running?.consoles;
+        !sockets?.vnc && !sockets?.serial;
 
     const connect = () => setTerminal(new TerminalState(
-        consoles ? vmSerialChannel(machine) : vm ? vmConsoleChannel(machine) : machineShellChannel(machine)));
+        serial ? vmSerialChannel(machine) : vm ? vmConsoleChannel(machine) : machineShellChannel(machine)));
 
     async function onAdd() {
         setAdding(true);
@@ -350,7 +353,7 @@ const ConsoleCard = ({ machine } : { machine: Machine }) => {
         else if (vm && supported)
             connect();
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [isUp, vm, supported, graphical, consoles]);
+    }, [isUp, vm, supported, graphical, serial]);
 
     const empty = (text: string, action?: React.ReactNode) => (
         <EmptyState>
@@ -382,7 +385,7 @@ const ConsoleCard = ({ machine } : { machine: Machine }) => {
         <Card id={id} className="ct-card consoles-card">
             <CardHeader actions={{
                 actions: <>
-                    {consoles && isUp &&
+                    {vnc && serial && isUp &&
                         <ToggleGroup aria-label={_("Console type")}>
                             <ToggleGroupItem buttonId={`${id}-graphical`} text={_("Graphical")} isSelected={graphical}
                                              onChange={() => setType("graphical")} />
@@ -400,7 +403,7 @@ const ConsoleCard = ({ machine } : { machine: Machine }) => {
                         <Button variant="secondary" onClick={() => setTerminal(null)}>{_("Disconnect")}</Button>}
                 </>
             }}>
-                <CardTitle component="h2">{vm && isUp && !consoles ? _("Console (view only)") : _("Console")}</CardTitle>
+                <CardTitle component="h2">{vm && isUp && !serial && !graphical ? _("Console (view only)") : _("Console")}</CardTitle>
             </CardHeader>
             <CardBody>
                 <div id={id + "-terminal"} className="machine-terminal">

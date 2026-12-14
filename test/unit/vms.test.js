@@ -14,7 +14,7 @@ import { afterEach, beforeEach, describe, test } from 'node:test';
 import cockpit from 'cockpit';
 
 import {
-    canConfigureVms, cloudUserData, downloadWarning, hashPassword, vmAddFirstLogin, vmConfigureAhead, findVmTap, getVmDiskFiles, getVmNeighbors, imageClone, imageRemove,
+    canConfigureVms, cloudUserData, downloadWarning, getSpawnahConsoles, hashPassword, vmAddFirstLogin, vmConfigureAhead, findVmTap, getVmDiskFiles, getVmNeighbors, imageClone, imageRemove,
     imageSetReadOnly, initConnection, listMachines, machineStart, machineTerminate, ownsControlSocket,
     parseSystemdVersion, parseVmConfig, quoteArg, setAutostart, siphash24, startFailure, vmAddDisk,
     vmCommandLine, vmConfigure, vmControlAddress, vmCreateDisk, vmDropin, vmPause, vmPowerOffRetry, vmRemoveDisk, vmTapName,
@@ -84,7 +84,7 @@ const running = (extra = {}) => ({
     cpuUsage: null,
     vcpus: 1,
     memoryTotal: null,
-    consoles: true,
+    consoles: { vnc: "/run/cockpit-vm-web/vnc", serial: "/run/cockpit-vm-web/serial" },
     control: true,
     ...extra,
 });
@@ -804,6 +804,28 @@ describe("the list of machines", () => {
         assert.ok(varlink.every(s => s.argv[3].startsWith("unix:/run/systemd/")));
     });
 
+    test("only the system's own VM gets the consoles that this page adds, the others spawnah's", async () => {
+        // both say --console=headless, only "web" runs in the unit of this page
+        stub.files["/proc/10/cmdline"] = new TextEncoder().encode([...TEMPLATE, "--console=headless"].join("\0"));
+        // a new run of "fake", which the test before saw without consoles
+        onBusCall = call => {
+            if (call.method == "LoadUnit")
+                return ["/unit/" + call.args[0]];
+            if (call.method == "GetAll" && call.objectPath == "/machine/fake")
+                return [{ ...listBus(call)[0], Timestamp: { v: 60 } }];
+            return listBus(call);
+        };
+        stub.onSpawn(argv => argv[0] == "sh" ? "/run/spawnah/fake/console\n" : undefined);
+        const machines = await listMachines("system");
+
+        assert.deepEqual(machines.find(m => m.name == "web").running.consoles,
+                         { vnc: "/run/cockpit-vm-web/vnc", serial: "/run/cockpit-vm-web/serial" });
+        assert.deepEqual(machines.find(m => m.name == "fake").running.consoles, { vnc: null, serial: "/run/spawnah/fake/console" });
+        const checks = stub.spawns.filter(s => s.argv[0] == "sh");
+        assert.equal(checks.length, 1);
+        assert.ok(checks[0].argv.includes("/run/spawnah/fake/console"));
+    });
+
     test("the size of an image is read again when the image has changed", async () => {
         const capacity = async () => (await listMachines("system")).find(m => m.name == "web").image.capacity;
         const reads = () => busCalls.filter(c => c.method == "GetAll" && c.objectPath == "/image/web").length;
@@ -1134,4 +1156,53 @@ test("a failed reload must not leave a disk reference to a missing file", async 
     stub.onSpawn(argv => argv[0] == "systemctl" && argv[1] == "daemon-reload" ? stub.fail({ exit_status: 1, message: "reload failed" }) : undefined);
     await assert.rejects(vmAddDisk("web", { size: 10 }), /reload failed/);
     assert.ok(!stub.files[DROPIN]?.includes(DISKS + "/disk1.raw") || exists(DISKS + "/disk1.raw"), "drop-in points at a deleted disk");
+});
+
+describe("the consoles of spawnah", () => {
+    const now = () => Date.now() * 1000;
+
+    test("the sockets that are there are found as root, once settled", async () => {
+        const answers = ["/run/spawnah/ref-a/console\n", "/run/spawnah/ref-a/vnc\n/run/spawnah/ref-a/console\n"];
+        stub.onSpawn(() => answers.shift());
+        const started = now();
+        assert.deepEqual(await getSpawnahConsoles("ref-a", "k1", started), { vnc: null, serial: "/run/spawnah/ref-a/console" });
+        assert.deepEqual(await getSpawnahConsoles("ref-a", "k1", started),
+                         { vnc: "/run/spawnah/ref-a/vnc", serial: "/run/spawnah/ref-a/console" });
+        await getSpawnahConsoles("ref-a", "k1", started);
+        assert.equal(stub.spawns.length, 2, "asked again after VNC was found");
+        assert.equal(stub.spawns[0].options.superuser, "require");
+        assert.deepEqual(stub.spawns[0].argv.slice(-2), ["/run/spawnah/ref-a/vnc", "/run/spawnah/ref-a/console"]);
+    });
+
+    test("a VM that has run for a while without VNC is not asked again", async () => {
+        stub.onSpawn(() => "/run/spawnah/ref-b/console\n");
+        const started = now() - 120 * 1e6;
+        await getSpawnahConsoles("ref-b", "k2", started);
+        assert.deepEqual(await getSpawnahConsoles("ref-b", "k2", started), { vnc: null, serial: "/run/spawnah/ref-b/console" });
+        assert.equal(stub.spawns.length, 1);
+    });
+
+    test("without administrative access, or with an odd name, there are none", async () => {
+        stub.onSpawn(() => stub.fail({ problem: "access-denied" }));
+        assert.deepEqual(await getSpawnahConsoles("ref-c", "k3", 0), { vnc: null, serial: null });
+        assert.deepEqual(await getSpawnahConsoles("../etc", "k4", 0), { vnc: null, serial: null });
+        assert.equal(stub.spawns.length, 1);
+    });
+
+    test("the check lists only sockets", async () => {
+        stub.onSpawn(() => "");
+        await getSpawnahConsoles("ref-d", "k5", 0);
+        const argv = stub.spawns[0].argv.slice(0, -2);
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cmtest-spawnah-"));
+        try {
+            fs.writeFileSync(path.join(dir, "vnc"), "not a socket");
+            spawnSync("python3", ["-c", "import socket, sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])", path.join(dir, "console")]);
+            const out = spawnSync(argv[0], [...argv.slice(1), ...["vnc", "console", "none"].map(f => path.join(dir, f))],
+                                  { encoding: "utf8" });
+            assert.equal(out.status, 0);
+            assert.equal(out.stdout, path.join(dir, "console") + "\n");
+        } finally {
+            fs.rmSync(dir, { recursive: true, force: true });
+        }
+    });
 });
