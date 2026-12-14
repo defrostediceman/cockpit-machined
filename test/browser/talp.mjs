@@ -16,7 +16,8 @@ await steps(t, 'alp', {
     },
     look: async () => {
         await f.click(K + '-name');
-        await f.locator(K + '-addresses').waitFor({ timeout: 90000 });
+        // a guest boots slowly on the nested virtualisation of CI runners
+        await f.locator(K + '-addresses').waitFor({ timeout: 240000 });
         await shot('alp-top');
         await f.locator(K + '-networks').scrollIntoViewIfNeeded();
         await shot('alp-net');
