@@ -634,7 +634,9 @@ export async function machinePowerOff(machine: Machine): Promise<void> {
  * each of these delays, in seconds, while that same VM runs, and then tells
  * whether it stopped.
  */
-export async function vmPowerOffRetry(machine: Machine, delays: number[] = [10, 10, 10, 15, 15, 20]): Promise<boolean> {
+export async function vmPowerOffRetry(
+    machine: Machine, delays: number[] = [10, 10, 10, 15, 15, 20, 30, 30, 30, 30, 30, 30, 40]
+): Promise<boolean> {
     const leader = machine.running?.leader;
     if (machine.running?.class != "vm" || !leader)
         return true;
