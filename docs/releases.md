@@ -30,6 +30,8 @@ The Release workflow runs on the new tag:
    - `cockpit-machined` and `cockpit-nftables` RPMs for Fedora 45
    - `cockpit-machined-X.Y.Z.raw` and `cockpit-nftables-X.Y.Z.raw`:
      systemd-sysext images of the RPMs, made by `just sysext`
+   - `cockpit-machined.raw` and `cockpit-nftables.raw`: the same images
+     without the version in the name, for `releases/latest/download/`
    - `SHA256SUMS`
 3. **Sign** with Sigstore, when the repository is public.
 4. **Publish** as GitHub release `vX.Y.Z`. Only the highest version is

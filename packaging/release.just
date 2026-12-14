@@ -139,6 +139,11 @@ assets tag out:
     in_build just sysext "${rpms[@]}"
     raws=("$name-$version.raw" "cockpit-nftables-$version.raw")
     cp -- "$name-$version.tar.xz" "$name-node-$version.tar.xz" "${rpms[@]}" "${raws[@]}" "$out/"
+    # The same images under names without the version, for .../releases/latest/download/NAME.raw
+    for package in "$name" cockpit-nftables; do
+        cp -- "$out/$package-$version.raw" "$out/$package.raw"
+        raws+=("$package.raw")
+    done
     just rpm-check "$out"
     (cd "$out" && sha256sum -- "$name-$version.tar.xz" "$name-node-$version.tar.xz" "${rpms[@]}" "${raws[@]}" > SHA256SUMS && cat SHA256SUMS)
 
@@ -253,7 +258,7 @@ files tag dir:
     machined=("$name-$version"-1.*.noarch.rpm) nftables=("cockpit-nftables-$version"-1.*.noarch.rpm)
     (( ${#machined[@]} == 1 && ${#nftables[@]} == 1 )) || fail "want one cockpit-machined and one cockpit-nftables rpm of $version"
     assets=("$name-$version.tar.xz" "$name-node-$version.tar.xz" "${machined[0]}" "${nftables[0]}"
-        "$name-$version.raw" "cockpit-nftables-$version.raw")
+        "$name-$version.raw" "cockpit-nftables-$version.raw" "$name.raw" cockpit-nftables.raw)
     want=("${assets[@]}" SHA256SUMS)
     if [[ "$RELEASE_SIGNED" == true ]]; then
         want+=("$name-$tag-provenance.sigstore.json")

@@ -40,21 +40,25 @@ Log in to Cockpit again. The menu shows "Virtual machines (systemd)",
 Where `dnf install` does not last, as on a bootc host, use the
 [systemd-sysext](https://www.freedesktop.org/software/systemd/man/latest/systemd-sysext.html)
 images in each release: `cockpit-machined-X.Y.Z.raw` and
-`cockpit-nftables-X.Y.Z.raw`.
+`cockpit-nftables-X.Y.Z.raw`. Each release also has them as
+`cockpit-machined.raw` and `cockpit-nftables.raw`, so the links under
+`releases/latest/download/` always give the newest.
 
 ```sh
-v=0.7.0
-base=https://github.com/defrostediceman/cockpit-machined/releases/download/v$v
+base=https://github.com/defrostediceman/cockpit-machined/releases/latest/download
 sudo mkdir -p /var/lib/extensions
 for p in cockpit-machined cockpit-nftables; do
-    sudo curl -fsSLo /var/lib/extensions/$p.raw $base/$p-$v.raw
+    sudo curl -fsSLo /var/lib/extensions/$p.raw $base/$p.raw
 done
 sudo systemd-sysext refresh
 ```
 
+For one version, use `releases/download/vX.Y.Z/cockpit-machined-X.Y.Z.raw`
+and the same for `cockpit-nftables`.
+
 - The images merge into `/usr` at once and again at every boot.
   `systemd-sysext status` lists them.
-- To update, download the new version over the old files and refresh again.
+- To update, download them again over the old files and refresh again.
 - To remove, run `sudo systemctl disable --now cockpit-nftables.service`,
   delete the files and refresh again.
 - They hold the files of the RPMs, with the SELinux labels Fedora gives
@@ -79,6 +83,15 @@ cosign verify-blob FILE --bundle FILE.sigstore.json \
     --certificate-identity https://github.com/defrostediceman/cockpit-machined/.github/workflows/release.yaml@refs/tags/vX.Y.Z \
     --certificate-oidc-issuer https://token.actions.githubusercontent.com
 gh attestation verify FILE --repo defrostediceman/cockpit-machined
+```
+
+For a file from `releases/latest/download/`, whose tag you do not know,
+match any release tag:
+
+```sh
+cosign verify-blob SHA256SUMS --bundle SHA256SUMS.sigstore.json \
+    --certificate-identity-regexp '^https://github\.com/defrostediceman/cockpit-machined/\.github/workflows/release\.yaml@refs/tags/v[0-9]+\.[0-9]+\.[0-9]+$' \
+    --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
 
 ## From source
