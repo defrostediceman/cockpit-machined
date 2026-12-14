@@ -41,6 +41,15 @@ updates:
       - dependency-name: "eslint"
         update-types: ["version-update:semver-major"]
 
+      - dependency-name: "@eslint/js"
+        update-types: ["version-update:semver-major"]
+
+      - dependency-name: "@novnc/novnc"
+        versions: [">=1.7.0"]
+
+      - dependency-name: "@types/novnc__novnc"
+        versions: [">=1.7.0"]
+
       - dependency-name: "typescript"
         update-types: ["version-update:semver-major"]
 
