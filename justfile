@@ -190,6 +190,38 @@ rpm: dist
         --define "_srcrpmdir $PWD" --define "_rpmdir $PWD/output" --define "_buildrootdir $PWD/build" {{ spec }}
     find output -name '*.rpm' -printf '%f\n' -exec mv {} . \;
 
+[group('package')]
+sysext *rpms:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    echo "a systemd-sysext image of each RPM, with the SELinux labels Fedora gives its files"
+    shopt -s failglob
+    (( $# )) || set -- {{ name }}-{{ version }}-1.*.noarch.rpm cockpit-nftables-{{ version }}-1.*.noarch.rpm
+    shopt -u failglob
+    work=$(mktemp -d)
+    trap 'rm -rf -- "$work"' EXIT
+    for rpm in "$@"; do
+        rpm=$(realpath "$rpm")
+        read -r package version release built < <(rpm -qp --nosignature --qf '%{NAME} %{VERSION} %{RELEASE} %{BUILDTIME}\n' "$rpm")
+        [[ "$release" =~ \.fc([0-9]+)$ ]] || { echo "$rpm is not built for Fedora" >&2; exit 1; }
+        fedora=${BASH_REMATCH[1]}
+        tree=$work/$package
+        mkdir -m 0755 "$tree"
+        (cd "$tree" && rpm2cpio "$rpm" | cpio -idm --quiet)
+        id=usr/lib/extension-release.d/extension-release.$package
+        mkdir -p "$tree/${id%/*}"
+        printf 'ID=fedora\nVERSION_ID=%s\nSYSEXT_SCOPE=system\n' "$fedora" > "$tree/$id"
+        (cd "$tree" && find usr -printf '%y %p\n') | while read -r type path; do
+            case $type in d) mode=dir ;; l) mode=lnk_file ;; *) mode=file ;; esac
+            printf '%s x security.selinux=%s\n' "$path" "$(matchpathcon -n -m "$mode" "/$path")"
+        done > "$work/$package.pseudo"
+        printf '%s x user.extension-release.strict=false\n' "$id" >> "$work/$package.pseudo"
+        rm -f -- "$package-$version.raw"
+        mksquashfs "$tree" "$package-$version.raw" -quiet -no-progress -all-root -comp zstd \
+            -xattrs-exclude '.*' -pf "$work/$package.pseudo" -mkfs-time "$built" -all-time "$built"
+        echo "$package-$version.raw"
+    done
+
 [group('test')]
 codecheck: deps cockpit-lib
     test/common/static-code

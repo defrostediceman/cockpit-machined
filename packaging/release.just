@@ -123,22 +123,24 @@ assets tag out:
     #!/usr/bin/env bash
     set -euo pipefail
     {{ _release_lib }}
-    echo "the two tarballs of the spec's Source0 and Source1, both RPMs and SHA256SUMS"
+    echo "the two tarballs of the spec's Source0 and Source1, both RPMs, a sysext image of each and SHA256SUMS"
     tag=$1 out=$2
     check_tag "$tag"
     version=${tag#v}
     if [[ -e "$out" ]] && [[ -n "$(ls -A "$out")" ]]; then echo "$out is not empty; give a new or empty directory" >&2; exit 1; fi
     mkdir -p "$out"
     out=$(realpath "$out")
-    rm -f -- "$name-$version"-1.*.noarch.rpm "cockpit-nftables-$version"-1.*.noarch.rpm
+    rm -f -- "$name-$version"-1.*.noarch.rpm "cockpit-nftables-$version"-1.*.noarch.rpm "$name-$version.raw" "cockpit-nftables-$version.raw"
     in_build just clean
     in_build just version="$version" rpm
     shopt -s failglob
     rpms=("$name-$version"-1.*.noarch.rpm "cockpit-nftables-$version"-1.*.noarch.rpm)
     shopt -u failglob
-    cp -- "$name-$version.tar.xz" "$name-node-$version.tar.xz" "${rpms[@]}" "$out/"
+    in_build just sysext "${rpms[@]}"
+    raws=("$name-$version.raw" "cockpit-nftables-$version.raw")
+    cp -- "$name-$version.tar.xz" "$name-node-$version.tar.xz" "${rpms[@]}" "${raws[@]}" "$out/"
     just rpm-check "$out"
-    (cd "$out" && sha256sum -- "$name-$version.tar.xz" "$name-node-$version.tar.xz" "${rpms[@]}" > SHA256SUMS && cat SHA256SUMS)
+    (cd "$out" && sha256sum -- "$name-$version.tar.xz" "$name-node-$version.tar.xz" "${rpms[@]}" "${raws[@]}" > SHA256SUMS && cat SHA256SUMS)
 
 [group('release')]
 rpm-check dir:
@@ -168,6 +170,19 @@ rpm-check dir:
         check_files cockpit-machined manifest.json index.html index.js.gz containers.html containers.js.gz network.html network.js.gz
         check_files cockpit-nftables manifest.json index.html nftables.js.gz
         rpm -qpl --nosignature /rpms/cockpit-nftables-[0-9]*.noarch.rpm | grep -qx "$unit" || fail "cockpit-nftables lacks its unit"
+
+        for package in cockpit-machined cockpit-nftables; do
+            rpm=(/rpms/"$package"-[0-9]*.noarch.rpm) raw=(/rpms/"$package"-[0-9]*.raw)
+            id=/usr/lib/extension-release.d/extension-release.$package
+            fedora=$(rpm -qp --nosignature --qf "%{RELEASE}" "${rpm[0]}" | sed -nE "s/.*\.fc([0-9]+)$/\1/p")
+            want=$( (rpm -qp --nosignature --qf "[%{FILEMODES:perms} %{FILENAMES}\n]" "${rpm[0]}"; echo "- $id") \
+                | awk "\$1 !~ /^d/ {print \$2}" | LC_ALL=C sort)
+            got=$(unsquashfs -lls "${raw[0]}" | awk "\$1 !~ /^d/ {sub(/^squashfs-root/, \"\", \$NF); print \$NF}" | LC_ALL=C sort)
+            [[ "$got" == "$want" ]] || fail "${raw[0]} does not hold the files of ${rpm[0]}:"$'\''\n'\''"$(diff <(echo "$want") <(echo "$got") || true)"
+            release=$(unsquashfs -cat "${raw[0]}" "$id")
+            [[ "$release" == $'\''ID=fedora\nVERSION_ID='\''"$fedora"$'\''\nSYSEXT_SCOPE=system'\'' ]] || fail "${raw[0]}: $id says: $release"
+        done
+        echo "rpm-check: each sysext image holds the files of its rpm, for Fedora $fedora"
 
         for try in 1 2 3; do
             dnf -q makecache && break
@@ -237,7 +252,8 @@ files tag dir:
     fail() { echo "${2:-$PWD}: $1" >&2; exit 1; }
     machined=("$name-$version"-1.*.noarch.rpm) nftables=("cockpit-nftables-$version"-1.*.noarch.rpm)
     (( ${#machined[@]} == 1 && ${#nftables[@]} == 1 )) || fail "want one cockpit-machined and one cockpit-nftables rpm of $version"
-    assets=("$name-$version.tar.xz" "$name-node-$version.tar.xz" "${machined[0]}" "${nftables[0]}")
+    assets=("$name-$version.tar.xz" "$name-node-$version.tar.xz" "${machined[0]}" "${nftables[0]}"
+        "$name-$version.raw" "cockpit-nftables-$version.raw")
     want=("${assets[@]}" SHA256SUMS)
     if [[ "$RELEASE_SIGNED" == true ]]; then
         want+=("$name-$tag-provenance.sigstore.json")
@@ -246,7 +262,7 @@ files tag dir:
     got=$(ls -A | LC_ALL=C sort) expect=$(printf '%s\n' "${want[@]}" | LC_ALL=C sort)
     [[ "$got" == "$expect" ]] || fail "files differ from a release's:"$'\n'"$(diff <(echo "$expect") <(echo "$got") || true)"
     [[ "$(awk '{print $2}' SHA256SUMS | LC_ALL=C sort)" == "$(printf '%s\n' "${assets[@]}" | LC_ALL=C sort)" ]] \
-        || fail "does not list exactly the tarballs & rpms" SHA256SUMS
+        || fail "does not list exactly the tarballs, rpms & sysext images" SHA256SUMS
     sha256sum --quiet -c SHA256SUMS
     echo "files: ${#want[@]} files"
 

@@ -36,8 +36,8 @@ curl -fsSL https://api.github.com/repos/defrostediceman/cockpit-machined/release
 ```
 
 Log in to Cockpit again to see the pages. See [docs/install.md](docs/install.md)
-for a single package, a pinned version, checking signatures and installing
-from source.
+for a single package, a pinned version, sysext images for bootc hosts,
+checking signatures and installing from source.
 
 ## Develop
 
