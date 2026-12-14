@@ -42,21 +42,57 @@ Where `dnf install` does not last, as on a bootc host, use the
 images in each release: `cockpit-machined-X.Y.Z.raw` and
 `cockpit-nftables-X.Y.Z.raw`.
 
+[systemd-sysupdate](https://www.freedesktop.org/software/systemd/man/latest/systemd-sysupdate.html)
+installs them and keeps them up to date. It reads `SHA256SUMS` of the latest
+release, downloads the newest images and checks them against it. Give it one
+transfer file for each package, as a component of its own:
+
 ```sh
-v=0.7.0
-base=https://github.com/defrostediceman/cockpit-machined/releases/download/v$v
-sudo mkdir -p /var/lib/extensions
+sudo mkdir -p /etc/sysupdate.cockpit-machined.d /var/lib/extensions.d /var/lib/extensions
 for p in cockpit-machined cockpit-nftables; do
-    sudo curl -fsSLo /var/lib/extensions/$p.raw $base/$p-$v.raw
+sudo tee /etc/sysupdate.cockpit-machined.d/$p.transfer > /dev/null <<EOF
+[Transfer]
+Verify=no
+
+[Source]
+Type=url-file
+Path=https://github.com/defrostediceman/cockpit-machined/releases/latest/download/
+MatchPattern=$p-@v.raw
+
+[Target]
+Type=regular-file
+Path=/var/lib/extensions.d/
+MatchPattern=$p-@v.raw
+CurrentSymlink=/var/lib/extensions/$p.raw
+InstancesMax=2
+EOF
 done
+```
+
+Then install the latest release and merge it:
+
+```sh
+sudo /usr/lib/systemd/systemd-sysupdate -C cockpit-machined update
 sudo systemd-sysext refresh
 ```
 
+- `systemd-sysupdate` is in `/usr/lib/systemd`, not on `PATH`.
+- `update` downloads both images of the newest release into
+  `/var/lib/extensions.d` and points `/var/lib/extensions/cockpit-machined.raw`
+  and `cockpit-nftables.raw` at them. It keeps the previous version too.
+- To update, run both commands again. `-C cockpit-machined check-new` prints
+  the newer version if there is one. To update on a schedule, run them from a
+  timer of your own.
+- `Verify=no` because systemd-sysupdate checks only GPG signatures, and
+  releases are signed with Sigstore. Each image is still checked against
+  `SHA256SUMS`. To check that file's signature too, see
+  [Verify a download](#verify-a-download).
 - The images merge into `/usr` at once and again at every boot.
   `systemd-sysext status` lists them.
-- To update, download the new version over the old files and refresh again.
 - To remove, run `sudo systemctl disable --now cockpit-nftables.service`,
-  delete the files and refresh again.
+  delete `/etc/sysupdate.cockpit-machined.d`, the two links in
+  `/var/lib/extensions` and the images in `/var/lib/extensions.d`, and
+  refresh again.
 - They hold the files of the RPMs, with the SELinux labels Fedora gives
   them. What the RPMs would pull in, such as QEMU, `systemd-container` and
   `nft`, has to be on the host already.
