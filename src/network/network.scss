@@ -1,0 +1,27 @@
+// SPDX-License-Identifier: LGPL-2.1-or-later
+@use "ct-card.scss";
+@use "page.scss";
+
+.network-number {
+    text-align: end;
+}
+
+.network-subtle {
+    color: var(--pf-t--global--text--color--subtle);
+}
+
+.network-link-files .pf-v6-c-code-block {
+    margin-block-start: var(--pf-t--global--spacer--xs);
+}
+
+.network-link-actions {
+    margin-block-end: var(--pf-t--global--spacer--md);
+}
+
+.network-dialog-alert {
+    margin-block-end: var(--pf-t--global--spacer--md);
+}
+
+.network-file-text {
+    font-family: var(--pf-t--global--font--family--mono);
+}

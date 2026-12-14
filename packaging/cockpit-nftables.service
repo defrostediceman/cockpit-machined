@@ -1,0 +1,24 @@
+# Shipped by cockpit-nftables
+[Unit]
+Description=Firewall zones of cockpit-nftables
+Documentation=https://github.com/defrostediceman/cockpit-machined
+DefaultDependencies=no
+Wants=network-pre.target
+Before=network-pre.target shutdown.target
+Conflicts=shutdown.target
+After=nftables.service
+PartOf=nftables.service
+ReloadPropagatedFrom=nftables.service
+ConditionPathExists=/etc/nftables/cockpit-nftables.nft
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStartPre=-/usr/bin/rm -f /run/cockpit-nftables/zones.nft
+ExecStart=/usr/sbin/nft -f /etc/nftables/cockpit-nftables.nft
+ExecReload=-/usr/bin/rm -f /run/cockpit-nftables/zones.nft
+ExecReload=/usr/sbin/nft -f /etc/nftables/cockpit-nftables.nft
+ExecStop=-/usr/sbin/nft delete table inet cockpit_nftables
+
+[Install]
+WantedBy=sysinit.target

@@ -1,0 +1,30 @@
+FROM quay.io/fedora/fedora-bootc:45
+ARG VARIANT=networkd
+
+COPY *.rpm /tmp/rpms/
+RUN case "$VARIANT" in \
+        networkd) dnf -y remove NetworkManager firewalld ;; \
+        nm) dnf -y install NetworkManager firewalld ;; \
+        *) echo "unknown VARIANT $VARIANT" >&2; exit 1 ;; \
+    esac && \
+    dnf -y install cockpit-ws cockpit-system openssh-server systemd-resolved /tmp/rpms/*.rpm \
+        qemu-kvm-core swtpm swtpm-tools edk2-ovmf && \
+    dnf clean all && rm -r /tmp/rpms
+
+RUN if [ "$VARIANT" = networkd ]; then \
+        printf '[Match]\nName=en*\n\n[Network]\nDHCP=yes\n' > /usr/lib/systemd/network/80-wired.network; \
+    else \
+        firewall-offline-cmd --add-service=cockpit && \
+        systemctl enable NetworkManager firewalld; \
+    fi && \
+    systemctl enable systemd-networkd systemd-resolved cockpit.socket sshd && \
+    echo 'root:cmtest' | chpasswd && \
+    printf 'PermitRootLogin yes\nPasswordAuthentication yes\n' > /etc/ssh/sshd_config.d/10-cmtest.conf
+
+RUN useradd -M -d /var/home/admin -G wheel admin && \
+    useradd -M -d /var/home/viewer viewer && \
+    echo 'admin:cmtest' | chpasswd && \
+    echo 'viewer:cmtest' | chpasswd && \
+    printf 'd /var/home/admin 0700 admin admin -\nd /var/home/viewer 0700 viewer viewer -\n' > /usr/lib/tmpfiles.d/cmtest-users.conf
+
+RUN bootc container lint

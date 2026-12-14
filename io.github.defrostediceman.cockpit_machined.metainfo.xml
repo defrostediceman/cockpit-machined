@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="addon">
+  <id>io.github.defrostediceman.cockpit_machined</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>LGPL-2.1-or-later</project_license>
+  <name>Virtual machines, containers and networking (systemd)</name>
+  <summary>Manage the virtual machines, containers and network interfaces of systemd</summary>
+  <description>
+    <p>
+      This tool shows the virtual machines and containers that
+      systemd-machined keeps track of, such as those of systemd-vmspawn
+      and systemd-nspawn.  With it, you can create, start, stop and inspect
+      them, and manage their images.
+    </p>
+    <p>
+      It also has a page for the network of hosts where systemd-networkd
+      sets it up: interfaces, bridges, bonds and VLANs, and their
+      configuration files.
+    </p>
+  </description>
+  <extends>org.cockpit_project.cockpit</extends>
+  <launchable type="cockpit-manifest">machined</launchable>
+  <url type="homepage">https://github.com/defrostediceman/cockpit-machined</url>
+  <url type="bugtracker">https://github.com/defrostediceman/cockpit-machined/issues</url>
+  <developer id="io.github.defrostediceman">
+    <name>The cockpit-machined maintainers</name>
+  </developer>
+</component>

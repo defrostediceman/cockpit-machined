@@ -1,0 +1,55 @@
+// SPDX-License-Identifier: LGPL-2.1-or-later
+@use "page.scss";
+@use "ct-card.scss";
+
+.pf-v6-c-table {
+    .btn-group {
+        align-items: center;
+    }
+
+    > tbody > tr:not(.pf-v6-c-table__expandable-row) > [data-label="Actions"] .pf-v6-c-button {
+        // vertical: compensate for padding; fixing alignment
+        // horizontal: add some needed padding
+        margin-block: -0.25rem;
+        margin-inline: 0.25rem;
+    }
+}
+
+// Do not add a box-shadow to a "subsection", while it's technically correct it looks weird.
+.pf-v6-c-page__main-section.pf-m-light.actions-pagesection {
+    box-shadow: none;
+}
+
+.overview-tab.pf-v6-l-flex {
+    gap: var(--pf-t--global--spacer--lg);
+}
+
+.consoles-card {
+    .pf-v6-c-card__body {
+        display: flex;
+        flex-direction: column;
+    }
+
+    .machine-terminal {
+        flex: auto;
+        min-block-size: 24rem;
+        display: flex;
+        flex-direction: column;
+        justify-content: center;
+
+        // the terminal fills the card
+        > .console-ct {
+            flex: auto;
+        }
+    }
+}
+
+// The sentence about what cannot be done here: across the list, and below
+// the name and the buttons of a machine
+.pf-v6-l-gallery > .vm-problem {
+    grid-column: 1 / -1;
+}
+
+.actions-pagesection .vm-problem {
+    margin-block-start: var(--pf-t--global--spacer--md);
+}

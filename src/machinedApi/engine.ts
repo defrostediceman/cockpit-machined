@@ -1,0 +1,1633 @@
+/*
+ * SPDX-License-Identifier: LGPL-2.1-or-later
+ */
+
+/*
+ * The systemd-machined engine.
+ *
+ * This is the only place that knows how machines are listed, started and
+ * stopped; it takes the place of src/libvirtApi in cockpit-machines.  The
+ * rest of the UI only sees the types from ../types.
+ *
+ * API reference: org.freedesktop.machine1(5), org.freedesktop.systemd1(5)
+ */
+
+import cockpit from 'cockpit';
+import ipaddr from 'ipaddr.js';
+
+import type { ConnectionInfo, ConnectionName, ImageInfo, Machine, MachineState, Runner, RunningInfo } from '../types';
+import { errorMessage, errorName, isVm, logDebug } from '../helpers';
+import { call, get, getAll, known, machined, num, str, systemd } from './client';
+
+const _ = cockpit.gettext;
+
+const MANAGER_PATH = "/org/freedesktop/machine1";
+const MANAGER = "org.freedesktop.machine1.Manager";
+const MACHINE = "org.freedesktop.machine1.Machine";
+const IMAGE = "org.freedesktop.machine1.Image";
+
+const SYSTEMD_PATH = "/org/freedesktop/systemd1";
+const SYSTEMD_MANAGER = "org.freedesktop.systemd1.Manager";
+
+/* Copying a large image can take a while */
+const CLONE_TIMEOUT = 30 * 60 * 1000;
+
+/* No usage polling beyond this many running machines, to keep traffic down */
+const MAX_POLLED_MACHINES = 20;
+
+const SIGINT = 2;
+const SIGKILL = 9;
+/* glibc reserves the first two real-time signals, so SIGRTMIN is 34 */
+const SIGRTMIN = 34;
+
+/* The only kind of extra drive that this knows about */
+const CDROM_OPTION = "--extra-drive=raw:scsi-cd:";
+const EXTRA_DRIVE_OPTION = "--extra-drive=";
+const NETWORK_TAP_OPTIONS = ["--network-tap", "-n"];
+
+/* A second, third, ... disk of a VM */
+export interface ExtraDisk {
+    /* the option of systemd-vmspawn, as it is */
+    arg: string;
+    path: string;
+    format: "raw" | "qcow2";
+}
+
+/* How a VM gets to the network: with a tap interface on the host that
+ * systemd-networkd is supposed to take care of, through QEMU itself without
+ * anything on the host, or not at all.
+ */
+export type VmNetwork = "tap" | "user" | "none";
+
+const RUNNERS: Runner[] = ["nspawn", "vmspawn"];
+
+/* What this page writes for a VM needs systemd 261: "--console=headless" and
+ * CDs are new in that version, and so is the control socket.
+ */
+export const VM_SYSTEMD_VERSION = 261;
+
+/* "262.2-1.fc45" and "257~rc1" are 262 and 257 */
+export function parseSystemdVersion(version: unknown): number | null {
+    const match = typeof version == "string" ? /^v?(\d+)/.exec(version) : null;
+    return match ? Number(match[1]) : null;
+}
+
+/* Can VMs be made and changed with this version of systemd?  A version that
+ * is not known is not held against the host.
+ */
+export const canConfigureVms = (version: number | null | undefined): boolean =>
+    !version || version >= VM_SYSTEMD_VERSION;
+
+/* Why not, in one sentence */
+export const vmVersionProblem = (version: number | null | undefined): string =>
+    cockpit.format(_("Creating and changing virtual machines needs systemd $0 or later; this host has systemd $1."),
+                   VM_SYSTEMD_VERSION, version);
+
+/* The version of the system, as initConnection() found it */
+let systemVersion: number | null = null;
+
+function runnerUnit(runner: Runner, name: string): string {
+    // Same as "machinectl start": machine names are valid host names, which
+    // are valid unit instance names as they are
+    return `systemd-${runner}@${name}.service`;
+}
+
+/*
+ * Connections
+ */
+
+/* Find out what a connection can do.  This never fails; a bus without
+ * systemd-machined is reported as not available.  That is the normal case
+ * for the session bus before systemd 259.
+ */
+export async function initConnection(connectionName: ConnectionName): Promise<ConnectionInfo> {
+    const info: ConnectionInfo = {
+        available: false,
+        problem: null,
+        runners: { nspawn: false, vmspawn: false },
+        systemdVersion: null,
+    };
+
+    try {
+        await call(machined(connectionName), MANAGER_PATH, MANAGER, "ListMachines");
+        info.available = true;
+    } catch (ex) {
+        logDebug("no machined on", connectionName, ex);
+        info.problem = errorMessage(ex);
+        return info;
+    }
+
+    // Read once: it only changes with an update of systemd, and the page is
+    // loaded again long before the next one
+    try {
+        const version = await get(systemd(connectionName), SYSTEMD_PATH, SYSTEMD_MANAGER, "Version");
+        info.systemdVersion = parseSystemdVersion(version.v);
+    } catch (ex) {
+        logDebug("no version of systemd on", connectionName, ex);
+    }
+    if (connectionName == "system")
+        systemVersion = info.systemdVersion;
+
+    // "machinectl start" starts these templates.  They are not there on
+    // every systemd version and for every service manager, so check instead
+    // of assuming.
+    await Promise.all(RUNNERS.map(async runner => {
+        try {
+            await call(systemd(connectionName), SYSTEMD_PATH, SYSTEMD_MANAGER, "GetUnitFileState", "s",
+                       [`systemd-${runner}@.service`]);
+            info.runners[runner] = true;
+        } catch (ex) {
+            logDebug("no unit template for", runner, "on", connectionName, ex);
+        }
+    }));
+
+    return info;
+}
+
+/* Call back whenever a machine appears or goes away.  machined has no
+ * signals for images, so those need polling.
+ */
+export function watch(connectionName: ConnectionName, callback: () => void): () => void {
+    const subscriptions = ["MachineNew", "MachineRemoved"].map(member =>
+        machined(connectionName).subscribe({ path: MANAGER_PATH, interface: MANAGER, member }, callback));
+    return () => subscriptions.forEach(s => s.remove());
+}
+
+/*
+ * Listing
+ */
+
+function formatAddress(family: number, base64: string): string | null {
+    const bytes = Array.from(window.atob(base64), c => c.charCodeAt(0));
+    // AF_INET and AF_INET6
+    if ((family == 2 && bytes.length == 4) || (family == 10 && bytes.length == 16))
+        return ipaddr.fromByteArray(bytes).toString();
+    return null;
+}
+
+async function getAddresses(connectionName: ConnectionName, name: string): Promise<string[]> {
+    try {
+        const [addresses] = await call<[[number, string][]]>(
+            machined(connectionName), MANAGER_PATH, MANAGER, "GetMachineAddresses", "s", [name]);
+        return addresses.map(([family, bytes]) => formatAddress(family, bytes)).filter(a => a !== null);
+    } catch (ex) {
+        // Expected for machines that machined cannot look into, such as most VMs
+        logDebug("no addresses for", name, ex);
+        return [];
+    }
+}
+
+/* The OS inside a machine does not change while it runs, and asking for it
+ * makes machined enter the machine, so remember the answer.
+ */
+const osReleaseCache = new Map<string, Record<string, string>>();
+
+async function getOSRelease(connectionName: ConnectionName, name: string, cacheKey: string): Promise<Record<string, string>> {
+    const cached = osReleaseCache.get(cacheKey);
+    if (cached)
+        return cached;
+
+    let osRelease: Record<string, string> = {};
+    try {
+        [osRelease] = await call<[Record<string, string>]>(
+            machined(connectionName), MANAGER_PATH, MANAGER, "GetMachineOSRelease", "s", [name]);
+    } catch (ex) {
+        logDebug("no os-release for", name, ex);
+    }
+    osReleaseCache.set(cacheKey, osRelease);
+    return osRelease;
+}
+
+/* Resource usage comes from the systemd unit that the machine lives in */
+
+type Usage = Pick<RunningInfo, "memoryCurrent" | "cpuUsage">;
+type Config = Pick<RunningInfo, "vcpus" | "memoryTotal" | "consoles">;
+
+/* The size of a VM, from the command line of systemd-vmspawn.
+ *
+ * ponytail: only knows --cpus= and --ram= with "=", and vmspawn's defaults of 1
+ * CPU and 2 GiB; ask vmspawn when it can tell (systemd 263 has that).
+ */
+export function parseVmConfig(argv: string[]): Config & { cdrom: string | null, disks: ExtraDisk[], network: VmNetwork } {
+    const option = (name: string) => argv.find(a => a.startsWith(name + "="))?.slice(name.length + 1);
+    const ram = /^(\d+)([KMGT]?)/.exec(option("--ram") ?? "2G");
+    return {
+        vcpus: parseInt(option("--cpus") ?? "1") || 1,
+        memoryTotal: ram ? Number(ram[1]) * 1024 ** " KMGT".indexOf(ram[2] || " ") : null,
+        consoles: argv.includes("--console=headless"),
+        cdrom: argv.find(a => a.startsWith(CDROM_OPTION))?.slice(CDROM_OPTION.length) ?? null,
+        disks: argv.filter(a => a.startsWith(EXTRA_DRIVE_OPTION) && !a.startsWith(CDROM_OPTION)).map(arg => {
+            // [FORMAT:][DISKTYPE:]PATH, with an absolute path
+            const value = arg.slice(EXTRA_DRIVE_OPTION.length);
+            const start = Math.max(value.indexOf("/"), 0);
+            const qcow2 = value.slice(0, start).split(":")
+                    .includes("qcow2");
+            return { arg, path: value.slice(start), format: qcow2 ? "qcow2" : "raw" };
+        }),
+        network: argv.includes("--network-user-mode") ? "user" : NETWORK_TAP_OPTIONS.some(o => argv.includes(o)) ? "tap" : "none",
+    };
+}
+
+async function getUnitProperty(connectionName: ConnectionName, unit: string, name: string): Promise<unknown> {
+    const client = systemd(connectionName);
+    // unlike GetUnit, this works for stopped units
+    const [unitPath] = await call<[string]>(client, SYSTEMD_PATH, SYSTEMD_MANAGER, "LoadUnit", "s", [unit]);
+    return (await get(client, unitPath, "org.freedesktop.systemd1.Service", name)).v;
+}
+
+/* The command line that the unit will use the next time it starts */
+async function getUnitArgv(connectionName: ConnectionName, unit: string): Promise<string[]> {
+    const exec = await getUnitProperty(connectionName, unit, "ExecStart") as [string, string[]][];
+    return exec[0]?.[1] ?? [];
+}
+
+/* What a VM has configured, which a running one might not have yet */
+export async function getVmSettings(machine: Pick<Machine, "connectionName" | "name">): Promise<ReturnType<typeof parseVmConfig>> {
+    return parseVmConfig(await getUnitArgv(machine.connectionName, runnerUnit("vmspawn", machine.name)));
+}
+
+/* What a running VM was started with */
+async function getVmConfig(connectionName: ConnectionName, unit: string): Promise<Config> {
+    try {
+        const pid = await getUnitProperty(connectionName, unit, "MainPID");
+        // Cockpit replaces NUL bytes in text
+        const cmdline = await cockpit.file(`/proc/${pid}/cmdline`, { binary: true }).read();
+        if (!cmdline)
+            throw new Error("no command line for process " + pid);
+        return parseVmConfig(new TextDecoder().decode(cmdline)
+                .split("\0"));
+    } catch (ex) {
+        logDebug("no VM config for", unit, ex);
+        return { vcpus: null, memoryTotal: null, consoles: false };
+    }
+}
+
+const cpuSamples = new Map<string, { nsec: number, at: number }>();
+
+async function getUsage(connectionName: ConnectionName, unit: string, sampleKey: string): Promise<Usage> {
+    const usage: Usage = { memoryCurrent: null, cpuUsage: null };
+    const iface = "org.freedesktop.systemd1." + (unit.endsWith(".scope") ? "Scope" : "Service");
+
+    try {
+        const client = systemd(connectionName);
+        const [unitPath] = await call<[string]>(client, SYSTEMD_PATH, SYSTEMD_MANAGER, "GetUnit", "s", [unit]);
+        const [memory, cpu] = await Promise.all([
+            get(client, unitPath, iface, "MemoryCurrent"),
+            get(client, unitPath, iface, "CPUUsageNSec"),
+        ]);
+
+        usage.memoryCurrent = known(memory.v);
+
+        const nsec = known(cpu.v);
+        if (nsec !== null) {
+            const at = performance.now();
+            const previous = cpuSamples.get(sampleKey);
+            if (previous && at > previous.at && nsec >= previous.nsec)
+                usage.cpuUsage = (nsec - previous.nsec) / ((at - previous.at) * 1e6) * 100;
+            cpuSamples.set(sampleKey, { nsec, at });
+        }
+    } catch (ex) {
+        logDebug("no usage for", unit, ex);
+    }
+
+    return usage;
+}
+
+async function getRunning(
+    connectionName: ConnectionName,
+    name: string,
+    objectPath: string,
+    pollUsage: boolean,
+    userId: number
+): Promise<{ state: MachineState, running: RunningInfo } | null> {
+    let props;
+    try {
+        props = await getAll(machined(connectionName), objectPath, MACHINE);
+    } catch (ex) {
+        // it went away between listing and looking
+        logDebug("machine vanished", name, ex);
+        return null;
+    }
+
+    const state = str(props, "State");
+    const unit = str(props, "Unit");
+    const leader = num(props, "Leader");
+    const uid = props.UID?.v;
+    const started = num(props, "Timestamp");
+    // identifies this run of the machine; names and PIDs get used again
+    const key = `${connectionName}:${objectPath}:${leader}:${started}`;
+
+    // The system instance can also know about machines of unprivileged users,
+    // and then has the service manager of that user as the unit.  The numbers
+    // of that would be for more than the machine.  (A "Subgroup" alone says
+    // nothing: systemd-nspawn has its "payload" in one of its own unit.)
+    const ownUnit = unit && !/^user@\d+\.service$/.test(unit);
+
+    const isVmspawn = str(props, "Service") == "systemd-vmspawn";
+    // "Service" is whatever the one who registered the machine said
+    const control = isVmspawn && ownsControlSocket(connectionName, name, unit, uid, userId);
+
+    const [addresses, osRelease, usage, config, paused] = await Promise.all([
+        getAddresses(connectionName, name),
+        // a machine that is still starting has nothing useful to say yet
+        state == "running" ? getOSRelease(connectionName, name, key) : Promise.resolve({}),
+        pollUsage && ownUnit
+            ? getUsage(connectionName, unit, key)
+            : Promise.resolve<Usage>({ memoryCurrent: null, cpuUsage: null }),
+        isVmspawn && unit
+            ? getVmConfig(connectionName, unit)
+            : Promise.resolve<Config>({ vcpus: null, memoryTotal: null, consoles: false }),
+        control && pollUsage && state == "running" ? isPaused(connectionName, name) : Promise.resolve(false),
+    ]);
+
+    return {
+        state: state == "opening" || state == "closing" ? state : paused ? "paused" : "running",
+        running: {
+            objectPath,
+            class: str(props, "Class"),
+            service: str(props, "Service"),
+            unit,
+            leader,
+            uid: typeof uid == "number" ? uid : null,
+            rootDirectory: str(props, "RootDirectory"),
+            started,
+            addresses,
+            osRelease,
+            ...usage,
+            ...config,
+            control,
+        },
+    };
+}
+
+interface ImageFile { path: string, capacity: number | null }
+const imageCache = new Map<string, { stamp: string, file: ImageFile }>();
+
+/* Where an image is and how large it can get.  This is remembered for as
+ * long as the image has not changed: the stamp is what the listing says
+ * about when it was made and modified.  The object path alone is the same
+ * for a new image with the name of a deleted one, and for a disk image that
+ * has grown.
+ */
+async function getImageFile(connectionName: ConnectionName, objectPath: string, stamp: string): Promise<ImageFile | null> {
+    const key = connectionName + ":" + objectPath;
+    const cached = imageCache.get(key);
+    if (cached && cached.stamp == stamp)
+        return cached.file;
+
+    try {
+        const props = await getAll(machined(connectionName), objectPath, IMAGE);
+        const file = { path: str(props, "Path"), capacity: known(props.Limit?.v) };
+        if (file.path) {
+            imageCache.set(key, { stamp, file });
+            return file;
+        }
+    } catch (ex) {
+        logDebug("no path for image", objectPath, ex);
+    }
+    imageCache.delete(key);
+    return null;
+}
+
+// name, class, service, object path
+type ListedMachine = [string, string, string, string];
+// name, type, read-only, creation time, modification time, disk usage, object path
+type ListedImage = [string, string, boolean, number, number, number, string];
+// name, description, load state, active state, sub state, followed unit, object path, job id, job type, job path
+type ListedUnit = [string, string, string, string, string, string, string, number, string, string];
+
+/* The units of VMs that have failed: one that did not start, or that ended
+ * badly.  Without them such a VM looks like one that was shut down.
+ */
+async function getFailedVmUnits(connectionName: ConnectionName): Promise<Set<string>> {
+    try {
+        const [units] = await call<[ListedUnit[]]>(systemd(connectionName), SYSTEMD_PATH, SYSTEMD_MANAGER,
+                                                   "ListUnitsByPatterns", "asas",
+                                                   [["failed"], [runnerUnit("vmspawn", "*")]]);
+        return new Set(units.map(([name]) => name));
+    } catch (ex) {
+        logDebug("no failed units on", connectionName, ex);
+        return new Set();
+    }
+}
+
+/* Everything machined knows on one connection: the registered machines,
+ * the images, and both combined where they have the same name.
+ */
+export async function listMachines(connectionName: ConnectionName): Promise<Machine[]> {
+    const client = machined(connectionName);
+
+    const [[listedMachines], listedImages, failedUnits, user] = await Promise.all([
+        call<[ListedMachine[]]>(client, MANAGER_PATH, MANAGER, "ListMachines"),
+        call<[ListedImage[]]>(client, MANAGER_PATH, MANAGER, "ListImages")
+                .then(([images]) => images)
+                .catch(ex => {
+                    console.warn("Failed to list machine images:", errorMessage(ex));
+                    return [] as ListedImage[];
+                }),
+        getFailedVmUnits(connectionName),
+        cockpit.user(),
+    ]);
+
+    // Names with a leading dot are special, like ".host" for the host itself
+    const visibleMachines = listedMachines.filter(([name]) => !name.startsWith("."));
+    // machined takes the TPM state directory that systemd-vmspawn keeps next
+    // to a disk image, such as "foo.raw.tpmstate" for "foo.raw", for an image
+    // as well.  Hide it, unless the disk is gone and it is a leftover.
+    const disks = new Set(listedImages.map(([name]) => name));
+    const isTpmState = (name: string, type: string) => type != "raw" && name.endsWith(".tpmstate") &&
+        disks.has(name.replace(/(\.[^.]+)?\.tpmstate$/, ""));
+    const visibleImages = listedImages.filter(([name, type]) => !name.startsWith(".") && !isTpmState(name, type));
+    const pollUsage = visibleMachines.length <= MAX_POLLED_MACHINES;
+
+    const machines = new Map<string, Machine>();
+
+    await Promise.all(visibleImages.map(async ([name, type, readOnly, created, modified, usage, objectPath]) => {
+        const file = await getImageFile(connectionName, objectPath, created + ":" + modified);
+        const image: ImageInfo = {
+            objectPath,
+            type,
+            fsPath: file?.path ?? null,
+            capacity: file?.capacity ?? null,
+            readOnly,
+            created,
+            modified,
+            usage: known(usage),
+        };
+        machines.set(name, {
+            connectionName,
+            id: name,
+            name,
+            state: "shut off",
+            running: null,
+            image,
+            ...(failedUnits.has(runnerUnit("vmspawn", name)) ? { failed: true } : {}),
+        });
+    }));
+
+    await Promise.all(visibleMachines.map(async ([name, , , objectPath]) => {
+        const result = await getRunning(connectionName, name, objectPath, pollUsage, user.id);
+        if (!result)
+            return;
+        const machine = machines.get(name) ??
+            { connectionName, id: name, name, state: "shut off", running: null, image: null };
+        // what has failed is the run before this one
+        machines.set(name, { ...machine, ...result, failed: false });
+    }));
+
+    return [...machines.values()];
+}
+
+/*
+ * Actions
+ */
+
+const spawnOptions = (connectionName: ConnectionName): cockpit.SpawnOptions & { binary?: false } => ({
+    err: "message",
+    ...(connectionName == "system" ? { superuser: "try" } : {}),
+});
+
+/* What to say about a start that failed: systemctl only knows that the job
+ * failed and points to the journal, so this is its first line and the last
+ * that the unit wrote there.  What systemd itself says about the unit is
+ * left out when there is more.
+ */
+export function startFailure(message: string, journal: string, unit: string): string {
+    const lines = journal.split("\n").map(line => line.trim())
+            .filter(line => line);
+    const own = lines.filter(line => !line.startsWith(unit + ": ") && !/^(Starting|Started|Stopped|Failed to start) /.test(line));
+    return [message.split("\n")[0], ...(own.length > 0 ? own : lines).slice(-3)].join("\n");
+}
+
+/* Start an image with systemd-nspawn or systemd-vmspawn, as "machinectl
+ * start" does.  Unlike a StartUnit call, systemctl waits for the start job
+ * and fails when that fails.
+ */
+export async function machineStart(machine: Machine, runner: Runner): Promise<void> {
+    const system = machine.connectionName == "system";
+    const unit = runnerUnit(runner, machine.name);
+    try {
+        await cockpit.spawn(["systemctl", ...(system ? [] : ["--user"]), "start", "--job-mode=fail", unit],
+                            spawnOptions(machine.connectionName));
+    } catch (ex) {
+        const message = errorMessage(ex);
+        // only when the unit ran at all: otherwise the journal has an earlier run
+        if (!message.startsWith("Job for "))
+            throw ex;
+        // "-I" is the last run of the unit, since systemd 257; nothing is added without it
+        const journal = await cockpit.spawn(["journalctl", ...(system ? ["--unit=" + unit] : ["--user", "--user-unit=" + unit]),
+            "-I", "--lines=10", "--output=cat", "--no-pager"],
+                                            { ...spawnOptions(machine.connectionName), err: "ignore" }).catch(() => "");
+        throw new Error(startFailure(message, journal, unit));
+    }
+}
+
+/* May the control socket of a VM be used?  Only that of a machine that the
+ * system's own unit runs, or of a machine of the logged in user in the
+ * instance of that user.  Everybody with a session on the host can register
+ * a machine with the system instance, as a VM of systemd-vmspawn and with
+ * any path as its control socket.
+ */
+export function ownsControlSocket(connectionName: ConnectionName, name: string, unit: unknown, uid: unknown, userId: number): boolean {
+    return connectionName == "system"
+        ? unit === runnerUnit("vmspawn", name) && uid === 0
+        : uid === userId;
+}
+
+/* The control socket of a VM as an address for varlinkctl, from what
+ * machined lists for the machine.  machined took the unit from the control
+ * group of the machine, and the user from who registered it.
+ *
+ * varlinkctl runs a plain path that is a program; with "unix:" it can only
+ * connect to it.
+ */
+export function vmControlAddress(
+    connectionName: ConnectionName,
+    name: string,
+    listed: { unit?: unknown, UID?: unknown, controlAddress?: unknown },
+    userId: number
+): string {
+    const address = listed.controlAddress;
+    if (!address)
+        throw new Error(_("This virtual machine has no control socket; that needs systemd 261 or later"));
+    if (!ownsControlSocket(connectionName, name, listed.unit, listed.UID, userId))
+        throw new Error(_("This virtual machine was not started by the system or by you, so its control socket is not used"));
+    if (typeof address != "string" || !address.startsWith("/") || hasControlCharacters(address))
+        throw new Error(_("The control socket of this virtual machine has an address that cannot be used"));
+    return "unix:" + address;
+}
+
+/* systemd-vmspawn has a control socket for each of its VMs, since systemd
+ * 261.  This fails on older versions, which have no control address.
+ */
+async function vmControl(
+    connectionName: ConnectionName, name: string, method: string, leader?: number
+): Promise<{ status?: string } | null> {
+    const options = spawnOptions(connectionName);
+    const userId = (await cockpit.user()).id;
+    const runtimeDir = connectionName == "system" ? "/run" : `/run/user/${userId}`;
+    const varlink = (address: string, method: string, args: object): Promise<string> =>
+        cockpit.spawn(["varlinkctl", "--json=short", "call", address, method, JSON.stringify(args)], options);
+
+    let listed;
+    try {
+        listed = JSON.parse(await varlink(
+            "unix:" + runtimeDir + "/systemd/machine/io.systemd.Machine", "io.systemd.Machine.List", { name }));
+    } catch (ex) {
+        if (leader !== undefined && errorMessage(ex).includes("io.systemd.Machine.NoSuchMachine"))
+            return null;
+        throw ex;
+    }
+    // only that very VM, and not one that was started again since
+    if (leader !== undefined && leaderPid(listed.leader) != leader)
+        return null;
+    return JSON.parse(await varlink(vmControlAddress(connectionName, name, listed, userId),
+                                    "io.systemd.MachineInstance." + method, {}));
+}
+
+/* machined gives the leader as a number, or in newer versions as an
+ * object with the number in it
+ */
+const leaderPid = (leader: unknown): number | null =>
+    typeof leader == "number"
+        ? leader
+        : (typeof leader == "object" && leader && typeof (leader as { pid?: unknown }).pid == "number"
+            ? (leader as { pid: number }).pid
+            : null);
+
+async function isPaused(connectionName: ConnectionName, name: string): Promise<boolean> {
+    try {
+        return (await vmControl(connectionName, name, "Describe"))?.status == "paused";
+    } catch (ex) {
+        // Expected without administrative access, and for older systemd
+        logDebug("no status for", name, ex);
+        return false;
+    }
+}
+
+/* Can the machine be asked to power off or reboot?  Not libvirt's VMs: the
+ * signals for a container would just kill those.  And of the VMs of
+ * systemd-vmspawn only those with a control socket that is ours to use.
+ */
+export function canShutDown(machine: Machine): boolean {
+    return machine.running?.class == "container" || !!machine.running?.control;
+}
+
+function kill(machine: Machine, signal: number): Promise<[]> {
+    return call(machined(machine.connectionName), MANAGER_PATH, MANAGER, "KillMachine", "ssi",
+                [machine.name, "leader", signal]);
+}
+
+/* Ask the machine to power off.  For a container, this only means something
+ * to an init system that follows the container interface, such as systemd.
+ */
+export async function machinePowerOff(machine: Machine): Promise<void> {
+    if (machine.running?.class == "vm")
+        await vmControl(machine.connectionName, machine.name, "PowerOff");
+    else
+        await kill(machine, SIGRTMIN + 4);
+}
+
+/* A guest only hears the ACPI power button that systemd-vmspawn presses for
+ * it once it has booted far enough, and a press before is lost: the VM just
+ * keeps running.  So after machinePowerOff() this presses it again after
+ * each of these delays, in seconds, while that same VM runs, and then tells
+ * whether it stopped.
+ */
+export async function vmPowerOffRetry(machine: Machine, delays: number[] = [10, 10, 10, 15, 15, 20]): Promise<boolean> {
+    const leader = machine.running?.leader;
+    if (machine.running?.class != "vm" || !leader)
+        return true;
+    for (const [index, delay] of delays.entries()) {
+        await new Promise(resolve => setTimeout(resolve, delay * 1000));
+        const method = index < delays.length - 1 ? "PowerOff" : "Describe";
+        try {
+            if (await vmControl(machine.connectionName, machine.name, method, leader) === null)
+                return true;
+        } catch (ex) {
+            // such as when it went away right after it was looked up
+            logDebug("could not press the power button of", machine.name, ex);
+        }
+    }
+    return false;
+}
+
+/* Ask the machine to reboot */
+export async function machineReboot(machine: Machine): Promise<void> {
+    if (machine.running?.class == "vm")
+        await vmControl(machine.connectionName, machine.name, "Reboot");
+    else
+        await kill(machine, SIGINT);
+}
+
+export async function vmPause(machine: Machine): Promise<void> {
+    await vmControl(machine.connectionName, machine.name, "Pause");
+}
+
+export async function vmResume(machine: Machine): Promise<void> {
+    await vmControl(machine.connectionName, machine.name, "Resume");
+}
+
+/* Take the machine down right away, without asking what runs in it.
+ *
+ * Terminating a machine stops its unit.  systemd-vmspawn then first asks the
+ * guest to power off, and a guest that takes the request and hangs holds the
+ * stop up until the unit runs out of time.  So for a VM in a unit of its own
+ * QEMU is killed, which is the leader of the machine; systemd-vmspawn cleans
+ * up after it and exits.
+ */
+export async function machineTerminate(machine: Machine): Promise<void> {
+    const terminate = () =>
+        call(machined(machine.connectionName), MANAGER_PATH, MANAGER, "TerminateMachine", "s", [machine.name]);
+    const unit = machine.running?.unit;
+
+    if (unit != runnerUnit("vmspawn", machine.name)) {
+        await terminate();
+        return;
+    }
+
+    try {
+        await kill(machine, SIGKILL);
+    } catch (ex) {
+        logDebug("could not kill the leader of", machine.name, ex);
+        await terminate();
+    }
+
+    const systemctl = ["systemctl", ...(machine.connectionName == "system" ? [] : ["--user"])];
+    // wait for it to be gone
+    await cockpit.spawn([...systemctl, "stop", unit], spawnOptions(machine.connectionName));
+    // vmspawn counts this as a failure, which would show up on the Services page
+    try {
+        await cockpit.spawn([...systemctl, "reset-failed", unit], spawnOptions(machine.connectionName));
+    } catch (ex) {
+        // Expected when it did not fail
+        logDebug("nothing to reset for", unit, ex);
+    }
+}
+
+/* Containers and the images that they are made from belong to the page
+ * for containers, which keeps settings, a unit and layers for them that
+ * this page knows nothing of.  So nothing here changes or deletes them.
+ */
+function refuseContainer(machine: Machine): void {
+    if (!isVm(machine))
+        throw new Error(cockpit.format(_("$0 is not a virtual machine; containers and their images are managed on the Containers page"), machine.name));
+}
+
+/* Copy the image of a machine.  The copy of a VM of the system gets the
+ * vCPUs, the memory and the network of the original; its other disks and
+ * its CD are not copied.
+ */
+export async function imageClone(machine: Machine, newName: string): Promise<void> {
+    refuseContainer(machine);
+    await call(machined(machine.connectionName), MANAGER_PATH, MANAGER, "CloneImage", "ssb",
+               [machine.name, newName, false], CLONE_TIMEOUT);
+    // an older systemd runs the copy as it runs the original, without a configuration of this page
+    if (machine.connectionName == "system" && canConfigureVms(systemVersion)) {
+        try {
+            const { vcpus, memoryTotal, network } = await getVmSettings(machine);
+            await vmConfigure(newName, {
+                ...(vcpus ? { cpus: vcpus } : {}),
+                ...(memoryTotal ? { memory: Math.round(memoryTotal / 1024 ** 2) } : {}),
+                // a VM without a network must not get a copy with one
+                network,
+            }, true);
+        } catch (ex) {
+            // no copy is better than one with other settings than its original
+            await vmDiscard(newName).catch(ex2 => logDebug("could not remove the copy", newName, ex2));
+            throw ex;
+        }
+    }
+}
+
+/* Delete the image of a VM, and of a VM of the system also what this page
+ * keeps for it.  The disks in its directory are only deleted when they are
+ * named here, and nothing else uses them; those that stay are returned.  The
+ * directory stays when something is left in it.
+ */
+/* ponytail: the SELinux policy of Fedora 45 keeps the helper that machined
+ * starts to remove an image (sd-imgrm) out of a directory below /run, and
+ * RemoveImage fails with "access denied" for every image.  The image file of
+ * a VM of the system that does not run is then removed here, with its EFI
+ * variables, as machined would.
+ */
+const REMOVE_VM_IMAGE = `
+cd "$2"
+case "$1" in */*|.*|"") exit 1;; esac
+[ -f "$1.raw" ] && [ ! -L "$1.raw" ] || exit 1
+rm -f -- "$1.raw" "$1.raw.efinvramstate"
+`;
+
+async function removeImage(name: string, connectionName: ConnectionName = "system", raw = true): Promise<void> {
+    try {
+        await call(machined(connectionName), MANAGER_PATH, MANAGER, "RemoveImage", "s", [name]);
+    } catch (ex) {
+        if (connectionName != "system" || !raw || !errorName(ex).endsWith("AccessDenied"))
+            throw ex;
+        const running = await cockpit.spawn(["machinectl", "show", "--", name], { err: "ignore", superuser: "try" })
+                .then(() => true, () => false);
+        if (running)
+            throw ex;
+        logDebug("machined could not remove", name, ex);
+        await cockpit.spawn(["sh", "-ec", REMOVE_VM_IMAGE, "sh", name, "/var/lib/machines"], spawnOptions("system"))
+                .catch(() => { throw ex });
+    }
+}
+
+export async function imageRemove(machine: Machine, disks: string[] = []): Promise<string[]> {
+    refuseContainer(machine);
+    const system = machine.connectionName == "system";
+    if (disks.some(path => !system || !isVmDiskFile(machine.name, path)))
+        throw new Error(_("Only disks in the directory of this virtual machine can be deleted with it"));
+
+    await removeImage(machine.name, machine.connectionName,
+                      machine.image?.type == "raw" && machine.image.fsPath == `/var/lib/machines/${machine.name}.raw`);
+    // Leave nothing behind that a new VM with the same name would pick up
+    if (system) {
+        await setAutostart(machine, "vmspawn", false).catch(ex => logDebug("nothing to disable", ex));
+        await vmForget(machine.name);
+        const kept = await removeVmDiskFiles(machine.name, disks);
+        // machined removes the EFI variables, but not the TPM state
+        if (machine.image?.type == "raw" && machine.image.fsPath?.startsWith("/var/lib/machines/"))
+            await cockpit.spawn(["rm", "-rf", machine.image.fsPath + ".tpmstate"], spawnOptions("system"));
+        return kept;
+    }
+    return [];
+}
+
+/* Take back the image of a new VM that could not be configured */
+export async function vmDiscard(name: string): Promise<void> {
+    await removeImage(name);
+    await vmForget(name);
+}
+
+/*
+ * New virtual machines, only for the system
+ */
+
+export type ImageVerification = "signature" | "checksum" | "no";
+
+/* Put a disk image into /var/lib/machines, unpacked and converted from qcow2.
+ *
+ * ponytail: local files skip systemd-importd and run its helper directly, as
+ * the SELinux policy of Fedora 45 does not let importd execute that; use
+ * "importctl import-raw" when it does.
+ */
+export function vmImageInstall(
+    name: string,
+    source: { url: string, verify: ImageVerification } | { path: string },
+    onProgress: (line: string) => void
+): { done: Promise<void>, cancel: () => Promise<void> } {
+    let output = "";
+    // The helper says who it is first, to be stopped by that: closing the
+    // channel does not stop it, and it would go on to finish the image.
+    const proc = cockpit.spawn("url" in source
+        ? ["importctl", "--class=machine", "--no-ask-password", "--keep-download=no", "--verify=" + source.verify,
+            "pull-raw", "--", source.url, name]
+        : ["sh", "-c", 'echo "pid $$"; exec "$0" "$@"', "/usr/lib/systemd/systemd-import", "--class=machine", "raw", "--", source.path, name],
+                               { err: "out", superuser: "require" });
+    let pid: string | null = null;
+    let saidPid = () => {};
+    const pidSaid = new Promise<void>(resolve => { saidPid = resolve });
+    const lines = () => output.split(/[\r\n]+/).filter(l => l.trim() && l != "Exiting.");
+    proc.stream(data => {
+        output += data;
+        const said = /^pid (\d+)\n/.exec(output);
+        if (said) {
+            pid = said[1];
+            output = output.slice(said[0].length);
+            saidPid();
+        }
+        onProgress(lines().pop() ?? "");
+    });
+
+    // cockpit.spawn's own promise swallows what its handlers throw
+    const finish = async () => {
+        try {
+            await proc;
+        } catch (ex) {
+            throw new Error(lines().slice(-3)
+                    .join("\n") || errorMessage(ex));
+        }
+    };
+    const done = finish();
+
+    return {
+        done,
+        // Resolves once nothing works on the image anymore.  importd carries
+        // on without its client, so it has to be told.
+        cancel: async () => {
+            if ("url" in source) {
+                const json = await cockpit.spawn(["importctl", "list-transfers", "--json=short"],
+                                                 { err: "message", superuser: "require" });
+                const transfers: { id: number, local: string }[] = JSON.parse(json.trim() || "[]");
+                await Promise.all(transfers.filter(t => t.local == name).map(t =>
+                    cockpit.spawn(["importctl", "cancel-transfer", String(t.id)], { err: "message", superuser: "require" })));
+            } else {
+                // a cancel can come before the helper has said who it is
+                await Promise.race([pidSaid, done.catch(() => null)]);
+                if (pid)
+                    await cockpit.spawn(["kill", "-TERM", pid], { err: "ignore", superuser: "require" }).catch(() => null);
+            }
+            await done.catch(() => null);
+        },
+    };
+}
+
+/* Make an empty disk, to install an operating system on from an ISO image.
+ * The size is in MiB.
+ */
+export async function vmCreateDisk(name: string, size: number, iso: string): Promise<void> {
+    const options: cockpit.SpawnOptions & { binary?: false } = { err: "message", superuser: "require" };
+    checkName(name);
+    checkPath(iso);
+    try {
+        await cockpit.spawn(["test", "-f", iso], options);
+    } catch {
+        throw new Error(cockpit.format(_("$0 is not a file"), iso));
+    }
+    // "set -C" makes this fail instead of overwriting an existing disk
+    await cockpit.spawn(["sh", "-ec", 'mkdir -p -m 700 /var/lib/machines; set -C; : > "$1"; truncate -s "$2" "$1"', "sh",
+        `/var/lib/machines/${name}.raw`, size + "M"], options);
+}
+
+const CONFIG_FILE = "/50-cockpit.conf";
+const KEYS_FILE = "/cockpit-authorized-keys";
+const vmConfigDir = (name: string) => `/etc/systemd/system/${runnerUnit("vmspawn", name)}.d`;
+
+export interface VmConfig {
+    cpus?: number;
+    /* MiB */
+    memory?: number;
+    /* MiB */
+    diskSize?: number;
+    /* as in authorized_keys */
+    sshKeys?: string;
+    /* path of an ISO image, null to eject it */
+    cdrom?: string | null;
+    /* a disk image or block device to add */
+    addDisk?: { path: string, format: ExtraDisk["format"] };
+    /* the option of a disk to remove */
+    removeDisk?: string;
+    network?: VmNetwork;
+}
+
+/* Where QEMU listens; only root can get there */
+const vmSocket = (name: string, what: "vnc" | "serial") => `/run/cockpit-vm-${name}/${what}`;
+
+// eslint-disable-next-line no-control-regex
+const hasControlCharacters = (text: string) => /[\x00-\x1f\x7f]/.test(text);
+
+/* A unit file is read line by line, and no quoting carries a value over to
+ * the next line: what follows a line break in the name of a file would be
+ * read as settings of the unit.
+ */
+function checkPath(path: string): void {
+    if (hasControlCharacters(path))
+        throw new Error(cockpit.format(_("$0 has a line break or another control character in its name and cannot be used"),
+                                       JSON.stringify(path)));
+}
+
+/* The name of a VM becomes part of paths and of settings of its unit */
+function checkName(name: string): void {
+    if (!validMachineName(name))
+        throw new Error(cockpit.format(_("$0 cannot be configured here: its name has other characters than letters, digits, dashes, underscores and single dots"),
+                                       JSON.stringify(name)));
+}
+
+/* A word of a setting in a unit file, as systemd reads it: inside double
+ * quotes a backslash escapes, and "%" starts a specifier everywhere.  In a
+ * command line "$" starts a variable as well.
+ */
+function quoteWord(word: string, variables: boolean): string {
+    checkPath(word);
+    if (/^[\w@+=:,./-]+$/.test(word))
+        return word;
+    const escaped = word.replace(/[\\"]/g, "\\$&").replace(/%/g, "%%");
+    return '"' + (variables ? escaped.replace(/\$/g, "$$$$") : escaped) + '"';
+}
+
+/* An argument of the command line in ExecStart= */
+export const quoteArg = (arg: string) => quoteWord(arg, true);
+
+/* The command line of a VM after a change: the one that its unit has now,
+ * without what the change sets or takes away, and with what it sets.
+ */
+export function vmCommandLine(current: string[], config: VmConfig, keysFile: string): string[] {
+    const options: Record<string, string | null> = {
+        "--console=": "headless",
+        // Otherwise systemd kills what does not report that it has booted
+        // within two minutes, such as installers and other operating systems
+        "--notify-ready=": "no",
+    };
+    if (config.cpus)
+        options["--cpus="] = String(config.cpus);
+    if (config.memory)
+        options["--ram="] = config.memory + "M";
+    if (config.diskSize)
+        options["--grow-image="] = config.diskSize + "M";
+    if (config.cdrom !== undefined)
+        options[CDROM_OPTION] = config.cdrom;
+    if (config.sshKeys)
+        options["--load-credential=ssh.authorized_keys.root:"] = keysFile;
+
+    const argv = current.filter(arg => !Object.keys(options).some(option => arg.startsWith(option)) &&
+                                       arg !== config.removeDisk &&
+                                       !(config.network && [...NETWORK_TAP_OPTIONS, "--network-user-mode"].includes(arg)))
+            .concat(Object.entries(options).flatMap(([option, value]) => value === null ? [] : option + value));
+    // always with the format: without it systemd-vmspawn takes every image for a raw one
+    if (config.addDisk)
+        argv.push(EXTRA_DRIVE_OPTION + config.addDisk.format + ":" + config.addDisk.path);
+    if (config.network == "tap")
+        argv.push("--network-tap");
+    else if (config.network == "user")
+        argv.push("--network-user-mode");
+    return argv;
+}
+
+/* The drop-in for the unit of a VM that makes it run this command line */
+export function vmDropin(name: string, argv: string[]): string {
+    const qemu = [
+        `-vnc unix:${vmSocket(name, "vnc")}`,
+        "-device virtio-vga",
+        // a tablet, for a mouse pointer that is where the one of the browser is
+        "-device qemu-xhci,id=cockpit-usb -device usb-tablet,bus=cockpit-usb.0",
+        `-chardev socket,id=cockpit-serial,path=${vmSocket(name, "serial")},server=on,wait=off`,
+        "-device virtio-serial-pci,id=cockpit-vs -device virtconsole,bus=cockpit-vs.0,chardev=cockpit-serial",
+    ];
+
+    // The unit lets its processes open only a few devices, and
+    // systemd-vmspawn opens the disks of the VM itself
+    const { cdrom, disks } = parseVmConfig(argv);
+    const devices = [...(cdrom ? [cdrom] : []), ...disks.map(disk => disk.path)]
+            .filter((path, index, paths) => path.startsWith("/dev/") && paths.indexOf(path) == index);
+
+    return [
+        "# Written by Cockpit",
+        "[Service]",
+        `RuntimeDirectory=cockpit-vm-${name}`,
+        "RuntimeDirectoryMode=0700",
+        `Environment="SYSTEMD_VMSPAWN_QEMU_EXTRA=${qemu.join(" ")}"`,
+        ...devices.map(path => `DeviceAllow=${quoteWord(path, false)} rw`),
+        "ExecStart=",
+        "ExecStart=" + argv.map(quoteArg).join(" "),
+    ].join("\n") + "\n";
+}
+
+/* Remove what this page wrote for the unit of a VM */
+async function vmForget(name: string): Promise<void> {
+    const script = 'rm -f "$1$2" "$1$3"; test ! -d "$1" || rmdir --ignore-fail-on-non-empty "$1"; systemctl daemon-reload';
+    await cockpit.spawn(["sh", "-ec", script, "sh", vmConfigDir(name), CONFIG_FILE, KEYS_FILE],
+                        { err: "message", superuser: "require" });
+}
+
+/* Is there an image of this name in /var/lib/machines, of any kind? */
+const IMAGE_EXISTS = 'cd "$2" || exit 1; for f in "$1" "$1.raw" "$1.mstack" ".#$1"*; do [ ! -e "$f" ] || exit 0; done; exit 1';
+
+const imageExists = (name: string) =>
+    cockpit.spawn(["sh", "-c", IMAGE_EXISTS, "sh", name, "/var/lib/machines"], { err: "ignore", superuser: "require" })
+            .then(() => true, () => false);
+
+/* Settings for a VM whose image is still to come, written before its download
+ * starts: importd finishes a download also when the page has gone away, and
+ * then the VM is complete all the same.  The name must have no image yet;
+ * the settings of an earlier VM of that name are replaced.  What it resolves
+ * to takes them back when no image came, and leaves them to an image that
+ * is there, which may be somebody else's by then.  After a cancel the image
+ * is the one that came all the same, as a cancel can be too late, and goes
+ * as well.
+ */
+export async function vmConfigureAhead(name: string, config: VmConfig): Promise<(cancelled: boolean) => Promise<void>> {
+    checkName(name);
+    if (await imageExists(name))
+        throw new Error(cockpit.format(_("VM $0 already exists"), name));
+    await vmConfigure(name, config, true);
+    return async (cancelled: boolean) => {
+        if (cancelled && await imageExists(name))
+            await removeImage(name);
+        if (!await imageExists(name))
+            await vmForget(name);
+    };
+}
+
+/* Change the options of a VM, for the next time it starts.  systemd-vmspawn
+ * has no configuration files, so this is a drop-in for the unit that replaces
+ * the command line, and keeps what it does not know about.
+ *
+ * This always adds a VNC and a serial console.  vmspawn's own console only
+ * goes to the journal in a service, so that is off then.
+ *
+ * A new VM is "fresh": what an earlier VM of the same name left behind is
+ * removed first, so that the new one does not get its disks, its SSH keys
+ * and its network.
+ */
+export async function vmConfigure(name: string, config: VmConfig, fresh: boolean = false): Promise<void> {
+    if (!canConfigureVms(systemVersion))
+        throw new Error(vmVersionProblem(systemVersion));
+    checkName(name);
+    for (const path of [config.cdrom, config.addDisk?.path]) {
+        if (path)
+            checkPath(path);
+    }
+
+    const dir = vmConfigDir(name);
+    const replace = (path: string, content: string) =>
+        cockpit.file(path, { superuser: "require" }).replace(content);
+
+    if (fresh)
+        await vmForget(name);
+    const argv = vmCommandLine(await getUnitArgv("system", runnerUnit("vmspawn", name)), config, dir + KEYS_FILE);
+    // this refuses what cannot be written, before anything is
+    const dropin = vmDropin(name, argv);
+
+    await cockpit.spawn(["mkdir", "-p", dir], { err: "message", superuser: "require" });
+    if (config.sshKeys)
+        await replace(dir + KEYS_FILE, config.sshKeys + "\n");
+    const previous = await cockpit.file(dir + CONFIG_FILE, { superuser: "require" }).read();
+    await replace(dir + CONFIG_FILE, dropin);
+    const reload = () => cockpit.spawn(["systemctl", "daemon-reload"], { err: "message", superuser: "require" });
+    try {
+        await reload();
+    } catch (ex) {
+        // Put the drop-in back as it was.  Until that is loaded, systemd may
+        // still have the new one, and the error says so.
+        let restored = false;
+        try {
+            await replace(dir + CONFIG_FILE, previous);
+            await reload();
+            restored = true;
+        } catch (ex2) {
+            logDebug("could not put back the drop-in of", name, ex2);
+        }
+        throw Object.assign(new Error(errorMessage(ex)), { unitRestored: restored });
+    }
+}
+
+/* Disks that this page makes for a VM.  Not in /var/lib/machines, where
+ * systemd-machined would take them for machines of their own.
+ */
+const vmDiskDir = (name: string) => `/var/lib/cockpit-machined/disks/${name}`;
+
+export const vmOwnsDisk = (name: string, disk: ExtraDisk) => disk.path.startsWith(vmDiskDir(name) + "/");
+
+/* Is this a file right in the directory of the disks of a VM? */
+function isVmDiskFile(name: string, path: string): boolean {
+    const dir = vmDiskDir(name) + "/";
+    const file = path.slice(dir.length);
+    return path.startsWith(dir) && file != "" && file != "." && file != ".." && !file.includes("/") &&
+        !hasControlCharacters(path);
+}
+
+/* Where units are configured, to find out who else uses a disk */
+const UNIT_DIRS = ["/etc/systemd/system", "/run/systemd/system"];
+
+/* Does another unit than the one of the VM name the file?  It could be a
+ * disk of another VM, which got it with "Use existing", also by another path
+ * to it: a symbolic link, or one with ".." in it.  So the paths in the units
+ * are also compared by the file that they lead to.  When a unit cannot be
+ * read, the file counts as used: it is not known that it is not.
+ */
+const DISK_IN_USE = `
+in_use() {
+    file=$1
+    set --
+    for d in "$etc" "$run"; do
+        if test -d "$d"; then set -- "$@" "$d"; fi
+    done
+    test $# -gt 0 || return 1
+    grep -rqsF --exclude-dir="$unit.d" --exclude="$unit" -e "$file" "$@"
+    case $? in 1) ;; *) return 0 ;; esac
+    # the words that start with a slash, and the quoted ones
+    words=$(grep -rhoE --exclude-dir="$unit.d" --exclude="$unit" -e '/[^[:space:]"=:,;]+' -e '"[^"]*"' "$@")
+    case $? in [01]) ;; *) return 0 ;; esac
+    # a quoted one from its first slash on
+    paths=$(printf '%s\\n' "$words" | sed 's/^"//; s/"$//; s/^[^/]*//') || return 0
+    while IFS= read -r p; do
+        if test -n "$p" && test "$p" -ef "$file"; then return 0; fi
+    done <<EOF
+$paths
+EOF
+    return 1
+}
+`;
+
+const LIST_DISKS = `
+dir=$1; unit=$2; etc=$3; run=$4
+${DISK_IN_USE}
+test -d "$dir" || exit 0
+for f in "$dir"/*; do
+    test -f "$f" && test ! -L "$f" || continue
+    case $f in *[[:cntrl:]]*) continue ;; esac
+    used=0
+    if in_use "$f"; then used=1; fi
+    printf '%s %s %s\\n' "$(stat -c %s "$f")" "$used" "$f"
+done
+`;
+
+/* Prints the files that stay because another unit uses them */
+const REMOVE_DISKS = `
+dir=$1; unit=$2; etc=$3; run=$4; shift 4
+${DISK_IN_USE}
+for f; do
+    if in_use "$f"; then printf '%s\\n' "$f"; else rm -f -- "$f"; fi
+done
+test ! -d "$dir" || rmdir --ignore-fail-on-non-empty "$dir"
+`;
+
+export interface VmDiskFile {
+    path: string;
+    /* bytes */
+    size: number;
+    /* another unit than the one of the VM uses it */
+    inUse: boolean;
+}
+
+/* The disk images in the directory that this page keeps for a VM: the ones
+ * that it made for the VM, also those that were taken away from it again
+ * and kept.
+ */
+export async function getVmDiskFiles(name: string): Promise<VmDiskFile[]> {
+    const out = await cockpit.spawn(["sh", "-c", LIST_DISKS, "sh", vmDiskDir(name), runnerUnit("vmspawn", name), ...UNIT_DIRS],
+                                    { err: "message", superuser: "require" });
+    return out.split("\n").flatMap(line => {
+        const match = /^(\d+) ([01]) (.+)$/.exec(line);
+        return match && isVmDiskFile(name, match[3]) ? [{ path: match[3], size: +match[1], inUse: match[2] == "1" }] : [];
+    });
+}
+
+/* Delete disk images in the directory of a VM, and the directory once it is
+ * empty.  A file that another unit uses stays; those are returned.
+ */
+async function removeVmDiskFiles(name: string, paths: string[]): Promise<string[]> {
+    const out = await cockpit.spawn(["sh", "-ec", REMOVE_DISKS, "sh", vmDiskDir(name), runnerUnit("vmspawn", name), ...UNIT_DIRS,
+        ...paths.filter(path => isVmDiskFile(name, path))], { err: "message", superuser: "require" });
+    return out.split("\n").filter(line => line);
+}
+
+/* What a file is as the disk of a VM: "raw", "qcow2" or "block".  Many qcow2
+ * images are called ".img", so this looks at the first bytes and not at the
+ * name: those of a qcow2 image are "QFI" and 0xfb.
+ */
+const DISK_KIND = `
+if test -b "$1"; then
+    echo block
+elif test -f "$1"; then
+    if test "$(head -c 4 "$1" | od -An -tx1 | tr -d ' \\n')" = 514649fb; then echo qcow2; else echo raw; fi
+else
+    exit 1
+fi
+`;
+
+/* Give a VM another disk, for the next time it starts: a new empty one of
+ * that many MiB, or an image or block device that is there already.
+ */
+export async function vmAddDisk(name: string, disk: { size: number } | { path: string }): Promise<void> {
+    const options: cockpit.SpawnOptions & { binary?: false } = { err: "message", superuser: "require" };
+    checkName(name);
+    if ("size" in disk) {
+        const script = `
+            mkdir -p -m 700 "$1"
+            n=1; while [ -e "$1/disk$n.raw" ]; do n=$((n + 1)); done
+            truncate -s "$2" "$1/disk$n.raw"
+            echo "$1/disk$n.raw"`;
+        const path = (await cockpit.spawn(["sh", "-ec", script, "sh", vmDiskDir(name), disk.size + "M"], options)).trim();
+        try {
+            await vmConfigure(name, { addDisk: { path, format: "raw" } });
+        } catch (ex) {
+            // systemd may still have the drop-in that names it
+            if ((ex as { unitRestored?: boolean }).unitRestored === false)
+                throw new Error(errorMessage(ex) + "\n" +
+                    cockpit.format(_("The new disk $0 was kept, as the virtual machine may still use it."), path));
+            // the VM did not get it, so nobody has a use for it
+            await removeVmDiskFiles(name, [path]).catch(ex2 => logDebug("could not remove", path, ex2));
+            throw ex;
+        }
+        return;
+    }
+
+    const path = disk.path;
+    checkPath(path);
+    // the option of systemd-vmspawn separates with colons
+    if (!path.startsWith("/") || path.includes(":"))
+        throw new Error(_("Enter the absolute path of a disk image, without colons"));
+    let kind;
+    try {
+        kind = (await cockpit.spawn(["sh", "-c", DISK_KIND, "sh", path], options)).trim();
+    } catch {
+        throw new Error(cockpit.format(_("$0 is not a file or block device"), path));
+    }
+    // the unit of the VM can only be allowed to open devices that are in /dev
+    if (kind == "block" && !path.startsWith("/dev/"))
+        throw new Error(cockpit.format(_("$0 is a block device outside of /dev; use its path in /dev"), path));
+    if ((await getVmSettings({ connectionName: "system", name })).disks.some(d => d.path == path))
+        throw new Error(cockpit.format(_("$0 is already a disk of this VM"), path));
+    await vmConfigure(name, { addDisk: { path, format: kind == "qcow2" ? "qcow2" : "raw" } });
+}
+
+/*
+ * A first login for VMs from cloud images
+ */
+
+/* A user name that cloud-init and useradd take as it is */
+export const validLoginName = (user: string) => /^[a-z_][a-z0-9_-]{0,31}$/.test(user);
+
+/* The password as /etc/shadow keeps it, SHA-512 crypt.  It goes to openssl
+ * on its input and never on a command line, where others could read it.
+ */
+export async function hashPassword(password: string): Promise<string> {
+    if (!password || /[\r\n]/.test(password))
+        throw new Error(_("The password must not be empty or have a line break"));
+    const proc = cockpit.spawn(["openssl", "passwd", "-6", "-stdin"], { err: "message" });
+    proc.input(password + "\n");
+    const hash = (await proc).trim();
+    if (!/^\$6\$[^\s:]+$/.test(hash))
+        throw new Error(_("The password could not be hashed"));
+    return hash;
+}
+
+/* The user-data of cloud-init for the first user: root with this password,
+ * or a user who may become root with theirs, with sudo or doas, as the
+ * default user of a cloud image does with a key.  Every value is a JSON string, which YAML reads as
+ * it is.
+ */
+export function cloudUserData(user: string, hash: string, sshKeys: string[] = []): string {
+    if (!validLoginName(user))
+        throw new Error(cockpit.format(_("$0 is not a user name that can be used"), JSON.stringify(user)));
+    const lines = [
+        "#cloud-config",
+        ...(user == "root" ? ["disable_root: false"] : []),
+        "users:",
+        `  - name: ${JSON.stringify(user)}`,
+        "    lock_passwd: false",
+        `    hashed_passwd: ${JSON.stringify(hash)}`,
+        // the shell is the one that the image gives its users: not every image has bash
+        // sudo or doas, whichever the image has, with the password
+        ...(user == "root" ? [] : ['    sudo: "ALL=(ALL) ALL"', `    doas: [${JSON.stringify("permit persist " + user + " as root")}]`]),
+        ...(sshKeys.length > 0 ? ["    ssh_authorized_keys:", ...sshKeys.map(key => "      - " + JSON.stringify(key))] : []),
+    ];
+    return lines.join("\n") + "\n";
+}
+
+const SEED_FILE = "cloud-init-seed.img";
+
+/* A NoCloud seed of cloud-init: a FAT file system called CIDATA with
+ * user-data, which comes on the input, and meta-data.  It is filled in a
+ * mount namespace of its own, which ends with the script, so the mount is
+ * never seen elsewhere.  Only root may read it, as it has the hash.
+ */
+const SEED_SCRIPT = `
+img=$1; meta=$2
+mkdir -p -m 700 "$(dirname "$img")"
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp" "$img.new"' EXIT
+cat > "$tmp/user-data"
+printf '%s' "$meta" > "$tmp/meta-data"
+mkdir "$tmp/mnt"
+rm -f "$img.new"
+mkfs.vfat -n CIDATA -C "$img.new" 1024 >/dev/null
+unshare -m sh -ec 'mount -o loop "$1" "$2"; cp "$3/user-data" "$3/meta-data" "$2/"; umount "$2"' sh "$img.new" "$tmp/mnt" "$tmp"
+chmod 600 "$img.new"
+mv -f "$img.new" "$img"
+`;
+
+/* Give a VM from a cloud image its first user, for the next time it starts:
+ * cloud-init reads the seed at the first boot of an instance.  Images
+ * without cloud-init do nothing with it.  The seed is a disk of the VM that
+ * this page made, which goes with the VM.
+ */
+export async function vmAddFirstLogin(name: string, user: string, hash: string, sshKeys: string[] = []): Promise<void> {
+    checkName(name);
+    const userData = cloudUserData(user, hash, sshKeys);
+    const path = vmDiskDir(name) + "/" + SEED_FILE;
+    // a name such as 123 or null is a string here too
+    const meta = `instance-id: cockpit-${name}-${Date.now()}\nlocal-hostname: ${JSON.stringify(name)}\n`;
+    let attached = false;
+    try {
+        const proc = cockpit.spawn(["sh", "-ec", SEED_SCRIPT, "sh", path, meta], { err: "message", superuser: "require" });
+        proc.input(userData);
+        await proc;
+        attached = (await getVmSettings({ connectionName: "system", name })).disks.some(d => d.path == path);
+        if (!attached)
+            await vmConfigure(name, { addDisk: { path, format: "raw" } });
+    } catch (ex) {
+        // nothing is left behind that holds the hash of the password
+        if (!attached && (ex as { unitRestored?: boolean }).unitRestored !== false)
+            await removeVmDiskFiles(name, [path]).catch(ex2 => logDebug("could not remove", path, ex2));
+        throw ex;
+    }
+}
+
+/* Take a disk away from a VM, and delete it if this page made it and that
+ * is asked for.
+ */
+export async function vmRemoveDisk(name: string, disk: ExtraDisk, deleteFile: boolean): Promise<void> {
+    await vmConfigure(name, { removeDisk: disk.arg });
+    if (deleteFile && vmOwnsDisk(name, disk)) {
+        const kept = await removeVmDiskFiles(name, [disk.path]);
+        if (kept.length > 0)
+            throw new Error(cockpit.format(_("The disk was removed from this VM, but $0 was not deleted: another unit uses it, or that could not be checked"), disk.path));
+    }
+}
+
+export interface DiskSize { capacity: number, usage: number }
+
+/* Size and allocation in bytes of disk images, by path; block devices and
+ * what is not there are left out.
+ */
+export async function getDiskSizes(paths: string[]): Promise<Record<string, DiskSize>> {
+    const sizes: Record<string, DiskSize> = {};
+    if (paths.length == 0)
+        return sizes;
+    const out = await cockpit.spawn(["sh", "-c", 'for f; do test -f "$f" && stat -L -c "%s %b %B %n" "$f"; done; true', "sh", ...paths],
+                                    { err: "ignore", superuser: "try" });
+    for (const line of out.split("\n")) {
+        const match = /^(\d+) (\d+) (\d+) (.*)$/.exec(line);
+        if (match)
+            sizes[match[4]] = { capacity: +match[1], usage: +match[2] * +match[3] };
+    }
+    return sizes;
+}
+
+/* The address of the VNC server, for a WebSocket */
+export function vmVncPath(machine: Machine): string {
+    const prefix = new URL(cockpit.transport.uri("channel/" + cockpit.transport.csrf_token)).pathname;
+    return prefix.slice(1) + "?" + window.btoa(JSON.stringify({
+        payload: "stream",
+        binary: "raw",
+        unix: vmSocket(machine.name, "vnc"),
+        superuser: "require",
+        host: cockpit.transport.host,
+    }));
+}
+
+export function vmSerialChannel(machine: Machine): cockpit.Channel<string> {
+    const channel = cockpit.channel({ payload: "stream", unix: vmSocket(machine.name, "serial"), superuser: "require" });
+    // The terminal announces its size, and a socket channel gives up on that
+    channel.control = () => {};
+    return channel;
+}
+
+export async function imageSetReadOnly(machine: Machine, readOnly: boolean): Promise<void> {
+    refuseContainer(machine);
+    await call(machined(machine.connectionName), MANAGER_PATH, MANAGER, "MarkImageReadOnly", "sb",
+               [machine.name, readOnly]);
+}
+
+/* A shell in a running container.  machined hands out the pty as a file
+ * descriptor, which cannot travel through Cockpit's D-Bus channel, so this
+ * runs machinectl on a pty instead.
+ */
+export function machineShellChannel(machine: Machine): cockpit.Channel<string> {
+    const system = machine.connectionName == "system";
+    return cockpit.channel({
+        payload: "stream",
+        // machinectl has --user since systemd 259, like the instance it is for
+        spawn: ["machinectl", ...(system ? [] : ["--user"]), "shell", machine.name],
+        pty: true,
+        ...(system ? { superuser: "try" } : {}),
+    });
+}
+
+/* What a VM prints on its console.  vmspawn forwards that to the journal when
+ * it runs as a service, so there is no typing into it.
+ */
+export function vmConsoleChannel(machine: Machine): cockpit.Channel<string> {
+    const system = machine.connectionName == "system";
+    return cockpit.channel({
+        payload: "stream",
+        spawn: ["journalctl", ...(system ? [] : ["--user"]), "--follow", "--output=cat", "--all", "--lines=500",
+            "--unit=" + machine.running?.unit, "_COMM=systemd-vmspawn"],
+        pty: true,
+        ...(system ? { superuser: "try" } : {}),
+    });
+}
+
+/* Start at boot */
+
+export async function getAutostart(machine: Machine, runner: Runner): Promise<boolean> {
+    const [state] = await call<[string]>(systemd(machine.connectionName), SYSTEMD_PATH, SYSTEMD_MANAGER,
+                                         "GetUnitFileState", "s", [runnerUnit(runner, machine.name)]);
+    return state == "enabled";
+}
+
+/* "systemctl enable" of a unit does not start machines.target at boot, so
+ * that is enabled as well, as "machinectl enable" does.  It is never disabled
+ * again here: systemd's own preset enables it, and other units than those
+ * of this page count on it.
+ */
+export async function setAutostart(machine: Machine, runner: Runner, enable: boolean): Promise<void> {
+    const unit = runnerUnit(runner, machine.name);
+    await cockpit.spawn(["systemctl", ...(machine.connectionName == "system" ? [] : ["--user"]),
+        ...(enable ? ["enable", "machines.target"] : ["disable", "--quiet"]), unit], spawnOptions(machine.connectionName));
+}
+
+export interface Neighbor { ip: string, mac: string }
+
+/* SipHash-2-4, which systemd uses for names that it has to make up */
+export function siphash24(data: Uint8Array, key: Uint8Array): bigint {
+    const mask = (1n << 64n) - 1n;
+    const rotl = (x: bigint, bits: bigint) => ((x << bits) | (x >> (64n - bits))) & mask;
+    const le64 = (bytes: Uint8Array, at: number) => {
+        let value = 0n;
+        for (let i = 7; i >= 0; i--)
+            value = (value << 8n) | BigInt(bytes[at + i] ?? 0);
+        return value;
+    };
+
+    const k0 = le64(key, 0);
+    const k1 = le64(key, 8);
+    let v0 = k0 ^ 0x736f6d6570736575n;
+    let v1 = k1 ^ 0x646f72616e646f6dn;
+    let v2 = k0 ^ 0x6c7967656e657261n;
+    let v3 = k1 ^ 0x7465646279746573n;
+    const round = () => {
+        v0 = (v0 + v1) & mask; v1 = rotl(v1, 13n) ^ v0; v0 = rotl(v0, 32n);
+        v2 = (v2 + v3) & mask; v3 = rotl(v3, 16n) ^ v2;
+        v0 = (v0 + v3) & mask; v3 = rotl(v3, 21n) ^ v0;
+        v2 = (v2 + v1) & mask; v1 = rotl(v1, 17n) ^ v2; v2 = rotl(v2, 32n);
+    };
+
+    const whole = data.length - data.length % 8;
+    for (let at = 0; at < whole; at += 8) {
+        const m = le64(data, at);
+        v3 ^= m; round(); round(); v0 ^= m;
+    }
+    // the rest, with the length in the last byte
+    const last = le64(data.subarray(whole), 0) | (BigInt(data.length & 0xff) << 56n);
+    v3 ^= last; round(); round(); v0 ^= last;
+    v2 ^= 0xffn; round(); round(); round(); round();
+    return v0 ^ v1 ^ v2 ^ v3;
+}
+
+/* The kernel takes names of up to 15 characters for an interface */
+const IFNAME_MAX = 15;
+const IFNAME_HASH_KEY = [0xe1, 0x90, 0xa4, 0x04, 0xa8, 0xef, 0x4b, 0x51, 0x8c, 0xcc, 0xc3, 0x3a, 0x9f, 0x11, 0xfc, 0xa2];
+const BASE64URL = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+
+/* The name of the tap interface that systemd-vmspawn makes on the host for
+ * a VM: "vt-" and the name of the machine.  A name that is too long for the
+ * kernel keeps its first 11 characters and gets four more from a hash of
+ * all of it, as net_shorten_ifname() of systemd does it.
+ */
+export function vmTapName(name: string): string {
+    const full = "vt-" + name;
+    if (full.length <= IFNAME_MAX)
+        return full;
+    const hash = siphash24(new TextEncoder().encode(full), new Uint8Array(IFNAME_HASH_KEY));
+    return full.slice(0, IFNAME_MAX - 4) +
+        [18n, 12n, 6n, 0n].map(shift => BASE64URL[Number((hash >> shift) & 63n)]).join("");
+}
+
+/* The tap interface of a VM among the interfaces of the host, null when it
+ * is not there: a VM with user mode networking or without a network has
+ * none.  Only the exact name counts; the interface of another VM can start
+ * with the same characters.
+ */
+export function findVmTap(name: string, interfaces: string[]): string | null {
+    const tap = vmTapName(name);
+    return interfaces.includes(tap) ? tap : null;
+}
+
+export interface VmLink {
+    /* The tap interface of the VM on the host; null when there is none */
+    dev: string | null;
+    /* What the kernel says about it: "UP", "DOWN", ... */
+    state: string | null;
+    neighbors: Neighbor[];
+}
+
+/* The interface of a VM on the host and the addresses of the VM, as seen
+ * from the host; machined only knows those of containers.  The interface of
+ * the VM might be in a bridge, and then the addresses are on that.
+ *
+ * A guest that has not talked to the host yet is not among the neighbors, so
+ * also look at the leases of the DHCP servers of systemd-networkd.
+ */
+export async function getVmNeighbors(machine: Machine): Promise<VmLink> {
+    const query = async (fallback: string, ...argv: string[]) =>
+        JSON.parse(await cockpit.spawn(argv, { err: "ignore" }).catch(() => "") || fallback);
+
+    const links: { ifname: string, operstate?: string }[] = await query("[]", "ip", "-json", "link", "show");
+    const dev = findVmTap(machine.name, links.map(link => link.ifname));
+    if (!dev)
+        return { dev: null, state: null, neighbors: [] };
+
+    interface Lease { Address?: number[], AddressString?: string, HardwareAddress?: number[], ExpirationUSec?: number, ExpirationRealtimeUSec?: number }
+    const [fdb, neighbors, networkd]: [
+        { mac: string, state?: string }[],
+        { dst: string, dev: string, lladdr?: string, state?: string[] }[],
+        { Interfaces?: { Name?: string, DHCPServer?: { Leases?: Lease[] } }[] },
+    ] = await Promise.all([
+        query("[]", "bridge", "-json", "fdb", "show", "dev", dev),
+        query("[]", "ip", "-json", "neighbor", "show"),
+        query("{}", "networkctl", "status", "--json=short"),
+    ]);
+    const macs = fdb.filter(entry => entry.state != "permanent").map(entry => entry.mac);
+    // an address that did not answer is none
+    const dead = (n: { state?: string[] }) => n.state?.some(state => state == "FAILED" || state == "INCOMPLETE");
+    const found = neighbors.flatMap(n => n.lladdr && (n.dev == dev || macs.includes(n.lladdr)) && !dead(n)
+        ? [{ ip: n.dst, mac: n.lladdr }]
+        : []);
+    /* The DHCP server on the tap interface itself only serves this VM; one on
+     * a bridge serves every port, so there the lease must be for a MAC that
+     * the bridge learned on the tap interface.  Only the newest lease of a
+     * MAC counts: the one that expires last.  A VM gets the MAC of an earlier
+     * one of its name, whose lease is still there, and a guest that asks
+     * with another client ID gets another address.
+     */
+    const newest = new Map<string, { ip: string, expires: number }>();
+    const leased = new Set<string>();
+    for (const iface of networkd.Interfaces ?? []) {
+        for (const lease of iface.DHCPServer?.Leases ?? []) {
+            const mac = (lease.HardwareAddress ?? []).map(byte => byte.toString(16).padStart(2, "0")).join(":");
+            const ip = lease.AddressString ?? (lease.Address?.length == 4 ? lease.Address.join(".") : null);
+            const expires = lease.ExpirationRealtimeUSec ?? lease.ExpirationUSec ?? 0;
+            const before = newest.get(mac);
+            if (!ip || (iface.Name != dev && !macs.includes(mac)))
+                continue;
+            leased.add(mac + " " + ip);
+            if (!before || before.expires < expires)
+                newest.set(mac, { ip, expires });
+        }
+    }
+    /* The host keeps a neighbour that is never asked for again as long as it
+     * has few of them: an address that an older lease gave the MAC, to an
+     * earlier VM of the name, is not one of this VM.
+     */
+    const current = found.filter(n => !leased.has(n.mac + " " + n.ip) || newest.get(n.mac)?.ip == n.ip);
+    for (const [mac, { ip }] of newest) {
+        if (!current.some(n => n.ip == ip))
+            current.push({ ip, mac });
+    }
+    return { dev, state: links.find(link => link.ifname == dev)?.operstate ?? null, neighbors: current };
+}
+
+/* Does systemd-networkd run?  Nothing else sets up the interface that a VM
+ * gets on the host, and gives the VM an address.
+ */
+export async function networkdActive(): Promise<boolean> {
+    try {
+        await cockpit.spawn(["systemctl", "is-active", "--quiet", "systemd-networkd.service"], { err: "ignore" });
+        return true;
+    } catch {
+        return false;
+    }
+}
+
+/* What to warn about before an image is downloaded, if anything.  The
+ * checksum is in a file next to the image: over https that is as good as
+ * the server, over http it is as good as everybody between here and there.
+ */
+export function downloadWarning(url: string, verify: ImageVerification): string | null {
+    if (verify == "no")
+        return _("The download is not checked");
+    if (verify == "checksum" && /^http:/i.test(url))
+        return _("This address is not encrypted, and the checksum comes from the same place: whoever is between this host and the server can replace both. Use an https address, or verify the signature.");
+    return null;
+}
+
+/* Can this machine name be used for a new image? */
+export function validMachineName(name: string): boolean {
+    return name.length > 0 && name.length <= 64 &&
+        /^[a-zA-Z0-9_-]+(\.[a-zA-Z0-9_-]+)*$/.test(name);
+}

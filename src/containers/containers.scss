@@ -1,0 +1,148 @@
+// SPDX-License-Identifier: LGPL-2.1-or-later
+// The looks of cockpit-podman
+@use "ct-card.scss";
+@use "page.scss";
+@use "global-variables" as *;
+@use "@patternfly/patternfly/sass-utilities/mixins.scss";
+@use "@patternfly/patternfly/utilities/Sizing/sizing.css";
+
+#app .pf-v6-c-card.containers-containers, #app .pf-v6-c-card.containers-images {
+    @extend .ct-card;
+}
+
+#containers-images, #containers-containers {
+    // Decrease padding for the image/container toggle button list
+    .pf-v6-c-table.pf-m-compact .pf-v6-c-table__toggle {
+        padding-inline-start: 0;
+    }
+
+    // don't make the columns too narrow
+    th .pf-v6-c-table__text {
+        min-inline-size: fit-content;
+    }
+}
+
+.container-block {
+    display: flex;
+    flex-direction: column;
+    word-break: break-all;
+}
+
+.container-block small {
+    @include pf-v6-line-clamp("1");
+
+    color: var(--pf-t--global--text--color--subtle);
+}
+
+.container-name {
+    font-size: var(--pf-t--global--font--size--lg);
+    font-weight: 400;
+}
+
+.pf-v6-c-alert__description {
+    overflow-wrap: anywhere;
+}
+
+.ct-badge-container-running {
+    background-color: var(--pf-t--global--color--status--info--default);
+    color: var(--pf-t--global--text--color--status--on-info--default);
+}
+
+.ct-badge-container-unhealthy {
+    background-color: var(--pf-t--global--border--color--status--danger--default);
+    color: var(--pf-t--global--text--color--status--on-danger--default);
+}
+
+.container-busy {
+    margin-inline-end: var(--pf-t--global--spacer--xs);
+}
+
+.ct-badge-service {
+    background-color: var(--pf-t--global--color--nonstatus--blue--default);
+    color: var(--pf-t--global--text--color--nonstatus--on-blue--default);
+}
+
+.ct-grey-text {
+    color: var(--pf-t--global--text--color--subtle);
+}
+
+.ct-numeric-column {
+    text-align: end;
+
+    .pf-v6-c-table__button {
+        // right-justify the button inside of the th
+        flex-direction: row-reverse;
+        margin-inline-start: 0;
+    }
+}
+
+.content-action {
+    text-align: end;
+    white-space: nowrap !important;
+}
+
+@media (max-width: $pf-v6-global--breakpoint--md - 1) {
+    .show-only-when-wide {
+        display: none;
+    }
+}
+
+@media (min-width: $pf-v6-global--breakpoint--md) {
+    .show-only-when-narrow {
+        display: none;
+    }
+}
+
+.containers-containers .pf-v6-c-toolbar__content-section {
+    gap: var(--pf-t--global--spacer--sm);
+}
+
+// What a download says is one line, however long
+.download-progress {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    min-inline-size: 0;
+}
+
+.container-terminal {
+    block-size: 24rem;
+    display: flex;
+    flex-direction: column;
+
+    > .console-ct {
+        flex: auto;
+    }
+}
+
+// The "Create container" dialog
+
+.ct-input-group-spacer-sm.pf-v6-l-flex {
+    // Limit width for select entries and inputs in the input groups otherwise they take up the whole space
+    > .pf-v6-c-form-control {
+        max-inline-size: 10ch;
+    }
+}
+
+@media (min-width: $pf-v6-global--breakpoint--md) {
+    .pf-v6-c-form__group.ct-m-horizontal,
+    .pf-v6-c-form__section.pf-m-horizontal > .pf-v6-c-form__group {
+        display: grid;
+        column-gap: var(--pf-v6-c-form--m-horizontal__group-label--md--GridColumnGap);
+        grid-template-columns: var(--pf-v6-c-form--m-horizontal__group-label--md--GridColumnWidth) var(--pf-v6-c-form--m-horizontal__group-control--md--GridColumnWidth);
+    }
+}
+
+#run-image-dialog .pf-v6-c-tab-content {
+    padding-block-start: var(--pf-t--global--spacer--md);
+}
+
+.dynamic-form-group .remove-button-group {
+    display: flex;
+    flex-direction: row;
+    align-items: flex-end;
+
+    button {
+        margin-block-end: var(--pf-t--global--spacer--xs);
+    }
+}

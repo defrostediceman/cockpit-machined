@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="addon">
+  <id>io.github.defrostediceman.cockpit_nftables</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>LGPL-2.1-or-later</project_license>
+  <name>Firewall (nftables)</name>
+  <summary>A firewall of zones on nftables</summary>
+  <description>
+    <p>
+      This tool is a firewall with zones, as firewalld has them: an
+      interface is in a zone, and a zone says which services and ports of
+      the host are open, which other zones it may reach through the host,
+      and whether to do NAT.
+    </p>
+    <p>
+      The zones are one table of nftables in a plain file that a unit
+      loads at boot.  Nothing but nft runs on the host.
+    </p>
+  </description>
+  <extends>org.cockpit_project.cockpit</extends>
+  <launchable type="cockpit-manifest">nftables</launchable>
+  <url type="homepage">https://github.com/defrostediceman/cockpit-machined</url>
+  <url type="bugtracker">https://github.com/defrostediceman/cockpit-machined/issues</url>
+  <developer id="io.github.defrostediceman">
+    <name>The cockpit-machined maintainers</name>
+  </developer>
+</component>

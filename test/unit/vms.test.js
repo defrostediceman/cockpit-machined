@@ -1,0 +1,1137 @@
+/* The engine of the page for virtual machines: what it writes into the unit
+ * of a VM, what it reads from there, which control sockets it talks to and
+ * what it deletes.  The shell scripts that it generates run for real, on
+ * a temporary directory in the place of /etc, /run and /var.
+ */
+
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, test } from 'node:test';
+
+import cockpit from 'cockpit';
+
+import {
+    canConfigureVms, cloudUserData, downloadWarning, hashPassword, vmAddFirstLogin, vmConfigureAhead, findVmTap, getVmDiskFiles, getVmNeighbors, imageClone, imageRemove,
+    imageSetReadOnly, initConnection, listMachines, machineStart, machineTerminate, ownsControlSocket,
+    parseSystemdVersion, parseVmConfig, quoteArg, setAutostart, siphash24, startFailure, vmAddDisk,
+    vmCommandLine, vmConfigure, vmControlAddress, vmCreateDisk, vmDropin, vmPause, vmPowerOffRetry, vmRemoveDisk, vmTapName,
+} from '../../src/machinedApi/engine.ts';
+
+const stub = globalThis.cockpitStub;
+
+/* What was given to a command on its standard input, by its argv */
+const stdin = new Map();
+const spawn = cockpit.spawn;
+cockpit.spawn = (argv, options) => {
+    const promise = spawn(argv, options);
+    promise.input = data => { stdin.set(argv, data); return promise };
+    return promise;
+};
+
+/* D-Bus is not in the stand-in for Cockpit.  Every call comes here: a test
+ * says what the bus answers, and sees what was asked of it.
+ */
+let busCalls = [];
+let onBusCall = () => undefined;
+cockpit.dbus = (service, options) => ({
+    options,
+    call: async (objectPath, iface, method, args) => {
+        const call = { bus: options.bus, objectPath, iface, method, args };
+        busCalls.push(call);
+        const reply = onBusCall(call);
+        if (reply instanceof Error)
+            throw reply;
+        if (reply === undefined)
+            throw new Error(`no answer for ${iface}.${method}`);
+        return reply;
+    },
+    subscribe: () => ({ remove: () => {} }),
+});
+
+const UNIT = "systemd-vmspawn@web.service";
+const DROPIN_DIR = `/etc/systemd/system/${UNIT}.d`;
+const DROPIN = DROPIN_DIR + "/50-cockpit.conf";
+const KEYS = DROPIN_DIR + "/cockpit-authorized-keys";
+const DISKS = "/var/lib/cockpit-machined/disks/web";
+/* What the unit of systemd runs */
+const TEMPLATE = ["systemd-vmspawn", "--quiet", "--register=yes", "--keep-unit", "--network-tap", "--machine=web"];
+
+const machine = (extra = {}) => ({
+    connectionName: "system",
+    id: "web",
+    name: "web",
+    state: "shut off",
+    running: null,
+    image: { objectPath: "/image/web", type: "raw", fsPath: "/var/lib/machines/web.raw", readOnly: false, created: 1, modified: 1, usage: 1, capacity: 1 },
+    ...extra,
+});
+
+const running = (extra = {}) => ({
+    objectPath: "/machine/web",
+    class: "vm",
+    service: "systemd-vmspawn",
+    unit: UNIT,
+    leader: 4242,
+    uid: 0,
+    rootDirectory: "",
+    started: 1,
+    addresses: [],
+    osRelease: {},
+    memoryCurrent: null,
+    cpuUsage: null,
+    vcpus: 1,
+    memoryTotal: null,
+    consoles: true,
+    control: true,
+    ...extra,
+});
+
+/* The unit of a VM, as systemd would answer about it */
+let unitArgv = TEMPLATE;
+const unitBus = call => {
+    if (call.method == "LoadUnit")
+        return ["/unit/" + call.args[0]];
+    if (call.method == "Get" && call.args[1] == "ExecStart")
+        return [{ v: [["systemd-vmspawn", unitArgv, false, 0, 0, 0, 0, 0, 0, 0]] }];
+    if (call.method == "RemoveImage" || call.method == "CloneImage" || call.method == "MarkImageReadOnly")
+        return [];
+    return undefined;
+};
+
+let tmp;
+
+/* Run the shell scripts of the engine, with the temporary directory in the
+ * place of the root directory and a systemctl that does nothing.
+ */
+function runScripts() {
+    stub.onSpawn(argv => {
+        if (argv[0] != "sh")
+            return undefined;
+        const args = argv.slice(1).map((arg, index) => index > 2 && /^\/(etc|run|var)\//.test(arg) ? tmp + arg : arg);
+        const result = spawnSync("sh", args, {
+            encoding: "utf8", input: stdin.get(argv) ?? "", env: { PATH: `${tmp}/bin:${process.env.PATH}` }
+        });
+        if (result.status != 0)
+            return stub.fail({ exit_status: result.status, message: result.stderr.trim() });
+        return result.stdout.replaceAll(tmp, "");
+    });
+}
+
+const write = (file, content = "") => {
+    fs.mkdirSync(path.dirname(tmp + file), { recursive: true });
+    fs.writeFileSync(tmp + file, content);
+};
+const exists = file => fs.existsSync(tmp + file);
+const scripts = () => stub.spawns.filter(s => s.argv[0] == "sh");
+
+beforeEach(() => {
+    stub.reset();
+    busCalls = [];
+    onBusCall = unitBus;
+    unitArgv = TEMPLATE;
+    tmp = fs.mkdtempSync(path.join(os.tmpdir(), "cmtest-vms-"));
+    fs.mkdirSync(`${tmp}/bin`);
+    fs.writeFileSync(`${tmp}/bin/systemctl`, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+});
+
+afterEach(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+/*
+ * What goes into the unit
+ */
+
+describe("the command line in the unit", () => {
+    test("arguments are quoted as systemd reads them", () => {
+        assert.equal(quoteArg("--machine=web"), "--machine=web");
+        assert.equal(quoteArg("--extra-drive=raw:/srv/my disk.raw"), '"--extra-drive=raw:/srv/my disk.raw"');
+        assert.equal(quoteArg('a"b\\c'), '"a\\"b\\\\c"');
+        assert.equal(quoteArg("100%"), '"100%%"');
+        assert.equal(quoteArg("$HOME/x"), '"$$HOME/x"');
+        assert.equal(quoteArg(""), '""');
+    });
+
+    test("a line break or another control character cannot be written", () => {
+        for (const arg of ["x\nExecStart=sh -c 'sh p'\n.iso", "a\rb", "a\tb", "a\0b", "a\x7fb"])
+            assert.throws(() => quoteArg(arg), /control character/);
+    });
+
+    test("a change keeps what it does not know about", () => {
+        const current = [...TEMPLATE, "--cpus=1", "--ram=2G", "--bind=/srv", "--console=gui"];
+        assert.deepEqual(vmCommandLine(current, { cpus: 4, memory: 1536 }, KEYS),
+                         ["systemd-vmspawn", "--quiet", "--register=yes", "--keep-unit", "--network-tap", "--machine=web",
+                             "--bind=/srv", "--console=headless", "--notify-ready=no", "--cpus=4", "--ram=1536M"]);
+    });
+
+    test("disks are added with the format that they have, and removed by their option", () => {
+        const added = vmCommandLine(TEMPLATE, { addDisk: { path: "/srv/images/data.img", format: "qcow2" } }, KEYS);
+        assert.equal(added.at(-1), "--extra-drive=qcow2:/srv/images/data.img");
+        const more = vmCommandLine(added, { addDisk: { path: "/dev/vg0/data", format: "raw" } }, KEYS);
+        assert.deepEqual(more.filter(a => a.startsWith("--extra-drive=")),
+                         ["--extra-drive=qcow2:/srv/images/data.img", "--extra-drive=raw:/dev/vg0/data"]);
+        const removed = vmCommandLine(more, { removeDisk: "--extra-drive=qcow2:/srv/images/data.img" }, KEYS);
+        assert.deepEqual(removed.filter(a => a.startsWith("--extra-drive=")), ["--extra-drive=raw:/dev/vg0/data"]);
+    });
+
+    test("the CD, the size, the keys and the network", () => {
+        const argv = vmCommandLine(TEMPLATE, { cdrom: "/srv/install.iso", diskSize: 20480, sshKeys: "ssh-ed25519 AAAA", network: "user" }, KEYS);
+        assert.ok(argv.includes("--extra-drive=raw:scsi-cd:/srv/install.iso"));
+        assert.ok(argv.includes("--grow-image=20480M"));
+        assert.ok(argv.includes("--load-credential=ssh.authorized_keys.root:" + KEYS));
+        assert.ok(argv.includes("--network-user-mode"));
+        assert.ok(!argv.includes("--network-tap"));
+
+        const ejected = vmCommandLine(argv, { cdrom: null, network: "none" }, KEYS);
+        assert.ok(!ejected.some(a => a.includes("scsi-cd")));
+        assert.ok(!ejected.includes("--network-user-mode") && !ejected.includes("--network-tap"));
+        // what was not asked for stays as it is
+        assert.ok(ejected.includes("--grow-image=20480M"));
+        assert.ok(vmCommandLine(ejected, { network: "tap" }, KEYS).includes("--network-tap"));
+        assert.ok(vmCommandLine(["systemd-vmspawn", "-n"], { network: "none" }, KEYS).every(a => a != "-n"));
+    });
+
+    test("the drop-in replaces the command line", () => {
+        const text = vmDropin("web", [...TEMPLATE, "--extra-drive=raw:/srv/my disk.raw"]);
+        const lines = text.split("\n");
+        assert.equal(lines[0], "# Written by Cockpit");
+        assert.equal(lines[1], "[Service]");
+        assert.ok(lines.includes("RuntimeDirectory=cockpit-vm-web"));
+        assert.deepEqual(lines.slice(-3), [
+            "ExecStart=",
+            'ExecStart=systemd-vmspawn --quiet --register=yes --keep-unit --network-tap --machine=web "--extra-drive=raw:/srv/my disk.raw"',
+            "",
+        ]);
+        assert.ok(!text.includes("DeviceAllow"));
+        assert.ok(text.endsWith("\n"));
+    });
+
+    test("the unit is allowed to open the block devices among the disks", () => {
+        const text = vmDropin("web", [...TEMPLATE,
+            "--extra-drive=raw:/dev/vg0/data", "--extra-drive=raw:/srv/a.raw", "--extra-drive=raw:scsi-cd:/dev/sr0",
+            "--extra-drive=raw:/dev/vg0/data", "--extra-drive=raw:/dev/mapper/a $b"]);
+        assert.deepEqual(text.split("\n").filter(l => l.startsWith("DeviceAllow=")),
+                         ["DeviceAllow=/dev/sr0 rw", "DeviceAllow=/dev/vg0/data rw", 'DeviceAllow="/dev/mapper/a $b" rw']);
+        // and it comes before the command line that needs it
+        assert.ok(text.indexOf("DeviceAllow=") < text.indexOf("ExecStart="));
+    });
+
+    test("a line break in a path never reaches the drop-in", () => {
+        assert.throws(() => vmDropin("web", [...TEMPLATE, "--extra-drive=raw:/srv/x\nExecStart=/bin/sh\n.raw"]), /control character/);
+        assert.throws(() => vmDropin("web", [...TEMPLATE, "--extra-drive=raw:/dev/x\nDeviceAllow=block-* rw"]), /control character/);
+    });
+
+    test("the command line of a unit is read back", () => {
+        const config = parseVmConfig([...TEMPLATE, "--cpus=4", "--ram=1536M", "--console=headless",
+            "--extra-drive=raw:scsi-cd:/srv/install.iso", "--extra-drive=qcow2:/srv/a.img", "--extra-drive=/srv/b.raw",
+            "--extra-drive=virtio-scsi:qcow2:/srv/c.qcow2"]);
+        assert.equal(config.vcpus, 4);
+        assert.equal(config.memoryTotal, 1536 * 1024 ** 2);
+        assert.equal(config.consoles, true);
+        assert.equal(config.cdrom, "/srv/install.iso");
+        assert.deepEqual(config.disks.map(d => [d.path, d.format]),
+                         [["/srv/a.img", "qcow2"], ["/srv/b.raw", "raw"], ["/srv/c.qcow2", "qcow2"]]);
+        assert.equal(config.disks[0].arg, "--extra-drive=qcow2:/srv/a.img");
+        assert.equal(config.network, "tap");
+
+        // the defaults of systemd-vmspawn
+        const plain = parseVmConfig(["systemd-vmspawn", "--machine=web"]);
+        assert.deepEqual([plain.vcpus, plain.memoryTotal, plain.consoles, plain.cdrom, plain.disks, plain.network],
+                         [1, 2 * 1024 ** 3, false, null, [], "none"]);
+        assert.equal(parseVmConfig(["systemd-vmspawn", "-n"]).network, "tap");
+        assert.equal(parseVmConfig(["systemd-vmspawn", "--network-user-mode"]).network, "user");
+    });
+});
+
+describe("configuring a VM", () => {
+    test("writes the drop-in for the unit and loads it", async () => {
+        await vmConfigure("web", { cpus: 2, memory: 2048, sshKeys: "ssh-ed25519 AAAA" });
+        assert.equal(stub.replaced[KEYS], "ssh-ed25519 AAAA\n");
+        assert.match(stub.replaced[DROPIN], /\nExecStart=\nExecStart=systemd-vmspawn .* --cpus=2 --ram=2048M /);
+        assert.deepEqual(stub.spawns.map(s => s.argv), [["mkdir", "-p", DROPIN_DIR], ["systemctl", "daemon-reload"]]);
+        assert.ok(stub.spawns.every(s => s.options.superuser == "require"));
+    });
+
+    test("a path with a line break is refused before anything is written", async () => {
+        const bad = "/srv/x\nExecStart=sh -c 'sh p'\n.iso";
+        await assert.rejects(vmConfigure("web", { cdrom: bad }), /control character/);
+        await assert.rejects(vmConfigure("web", { addDisk: { path: bad, format: "raw" } }), /control character/);
+        await assert.rejects(vmCreateDisk("web", 1024, bad), /control character/);
+        await assert.rejects(vmAddDisk("web", { path: bad }), /control character/);
+        // one that the unit has already is not written back either
+        unitArgv = [...TEMPLATE, "--extra-drive=raw:" + bad];
+        await assert.rejects(vmConfigure("web", { cpus: 2 }), /control character/);
+        assert.deepEqual(stub.spawns, []);
+        assert.deepEqual(stub.replaced, {});
+    });
+
+    test("a name that does not fit into a unit is refused", async () => {
+        for (const name of ["my vm", "a%b", "x\ny", "../x", ""])
+            await assert.rejects(vmConfigure(name, { cpus: 2 }), /cannot be configured here/);
+        assert.deepEqual(stub.spawns, []);
+    });
+
+    test("a new VM does not start from what an earlier one of its name left behind", async () => {
+        runScripts();
+        write(DROPIN, "old\n");
+        write(KEYS, "old keys\n");
+        await vmConfigure("web", { cpus: 2 }, true);
+        // gone before the unit is asked for its command line
+        assert.equal(stub.calls[0].argv[0], "sh");
+        assert.equal(exists(DROPIN), false);
+        assert.equal(exists(KEYS), false);
+        assert.equal(exists(DROPIN_DIR), false);
+        assert.equal(busCalls[0].method, "LoadUnit");
+        assert.match(stub.replaced[DROPIN], /--cpus=2/);
+        assert.equal(KEYS in stub.replaced, false);
+    });
+
+    test("an existing VM keeps its files when it is changed", async () => {
+        runScripts();
+        write(KEYS, "keys\n");
+        await vmConfigure("web", { cpus: 2 });
+        assert.equal(exists(KEYS), true);
+        assert.deepEqual(scripts(), []);
+    });
+});
+
+describe("a VM whose image is still to come", () => {
+    test("gets its settings before the download, and loses them when no image came", async () => {
+        runScripts();
+        fs.mkdirSync(tmp + "/var/lib/machines", { recursive: true });
+        const takeBack = await vmConfigureAhead("web", { cpus: 2 });
+        assert.match(stub.replaced[DROPIN], /--cpus=2/);
+        write(DROPIN, stub.replaced[DROPIN]);
+        await takeBack(false);
+        assert.equal(exists(DROPIN), false);
+    });
+
+    test("an image that came keeps them", async () => {
+        runScripts();
+        const takeBack = await vmConfigureAhead("web", { cpus: 2 });
+        write(DROPIN, stub.replaced[DROPIN]);
+        // importd finished, or somebody else took the name meanwhile
+        write("/var/lib/machines/web.raw");
+        await takeBack(false);
+        assert.equal(exists(DROPIN), true);
+        assert.equal(busCalls.some(c => c.method == "RemoveImage"), false);
+    });
+
+    test("a cancel that came too late: the image that came goes with its settings", async () => {
+        runScripts();
+        const takeBack = await vmConfigureAhead("web", { cpus: 2 });
+        write(DROPIN, stub.replaced[DROPIN]);
+        write("/var/lib/machines/web.raw");
+        onBusCall = (call) => {
+            if (call.method == "RemoveImage")
+                fs.rmSync(tmp + "/var/lib/machines/web.raw");
+            return unitBus(call);
+        };
+        await takeBack(true);
+        assert.deepEqual(busCalls.filter(c => c.method == "RemoveImage").map(c => c.args), [["web"]]);
+        assert.equal(exists(DROPIN), false);
+    });
+
+    test("a name with an image is refused before anything is written", async () => {
+        runScripts();
+        for (const image of ["/var/lib/machines/web.raw", "/var/lib/machines/web/x", "/var/lib/machines/.#webf00"]) {
+            fs.rmSync(tmp + "/var/lib/machines", { recursive: true, force: true });
+            write(image);
+            stub.calls.length = 0;
+            await assert.rejects(vmConfigureAhead("web", { cpus: 2 }), /VM web already exists/);
+            assert.deepEqual(stub.replaced, {});
+            assert.equal(stub.calls.length, 1);
+        }
+    });
+});
+
+/*
+ * Disks
+ */
+
+/*
+ * The first user of a VM from a cloud image
+ */
+
+describe("first user", () => {
+    const HASH = "$6$salt$abc/def.";
+
+    test("the user-data makes a user who may become root, or sets the password of root", () => {
+        assert.equal(cloudUserData("anna", HASH, ["ssh-ed25519 AAAA anna@desk"]),
+                     '#cloud-config\nusers:\n  - name: "anna"\n    lock_passwd: false\n    hashed_passwd: "$6$salt$abc/def."\n' +
+                     '    sudo: "ALL=(ALL) ALL"\n    doas: ["permit persist anna as root"]\n    ssh_authorized_keys:\n      - "ssh-ed25519 AAAA anna@desk"\n');
+        assert.equal(cloudUserData("root", HASH),
+                     '#cloud-config\ndisable_root: false\nusers:\n  - name: "root"\n    lock_passwd: false\n    hashed_passwd: "$6$salt$abc/def."\n');
+    });
+
+    test("a name that cloud-init would read otherwise is refused", () => {
+        for (const bad of ["Anna", "an na", "-x", "a:b", "x\n- name: evil", "", "a".repeat(33)])
+            assert.throws(() => cloudUserData(bad, HASH), /not a user name/);
+    });
+
+    test("the password goes to openssl on its input, and not one with a line break", async () => {
+        stub.onSpawn(argv => argv[0] == "openssl" ? HASH + "\n" : undefined);
+        assert.equal(await hashPassword("secret pw"), HASH);
+        const call = stub.spawns.find(s => s.argv[0] == "openssl");
+        assert.deepEqual(call.argv, ["openssl", "passwd", "-6", "-stdin"]);
+        assert.equal(stdin.get(call.argv), "secret pw\n");
+        assert.ok(!call.options.superuser);
+        await assert.rejects(hashPassword("a\nb"), /line break/);
+        await assert.rejects(hashPassword(""), /empty/);
+        stub.onSpawn(argv => argv[0] == "openssl" ? "nonsense\n" : undefined);
+        await assert.rejects(hashPassword("x"), /could not be hashed/);
+    });
+
+    test("the seed is a disk of the VM that only root may read, once", async () => {
+        runScripts();
+        // mkfs.vfat and the mount stand in for what they make: the files in the image
+        fs.writeFileSync(`${tmp}/bin/mkfs.vfat`, '#!/bin/sh\nwhile [ "$1" != -C ]; do shift; done\n: > "$2"\n', { mode: 0o755 });
+        fs.writeFileSync(`${tmp}/bin/unshare`, '#!/bin/sh\ncat "$8/meta-data" "$8/user-data" > "$6"\n', { mode: 0o755 });
+        await vmAddFirstLogin("web", "anna", HASH);
+        const seed = DISKS + "/cloud-init-seed.img";
+        const content = fs.readFileSync(tmp + seed, "utf8");
+        assert.match(content, /^instance-id: cockpit-web-\d+\nlocal-hostname: "web"\n#cloud-config\n/);
+        assert.match(content, /hashed_passwd: "\$6\$salt\$abc\/def\."/);
+        assert.equal(fs.statSync(tmp + seed).mode & 0o777, 0o600);
+        assert.match(stub.replaced[DROPIN], new RegExp(` --extra-drive=raw:${seed}\n`));
+
+        // again: a new seed, and no second disk
+        unitArgv = [...TEMPLATE, "--extra-drive=raw:" + seed];
+        stub.replaced = {};
+        await vmAddFirstLogin("web", "root", HASH);
+        assert.match(fs.readFileSync(tmp + seed, "utf8"), /name: "root"/);
+        assert.deepEqual(stub.replaced, {});
+    });
+
+    test("a seed that could not be made or added leaves nothing behind", async () => {
+        runScripts();
+        fs.writeFileSync(`${tmp}/bin/mkfs.vfat`, '#!/bin/sh\nwhile [ "$1" != -C ]; do shift; done\necho hash > "$2"\n', { mode: 0o755 });
+        fs.writeFileSync(`${tmp}/bin/unshare`, '#!/bin/sh\necho "no loop devices" >&2\nexit 1\n', { mode: 0o755 });
+        await assert.rejects(vmAddFirstLogin("web", "anna", HASH), /no loop devices/);
+        const dir = tmp + DISKS;
+        assert.deepEqual(fs.existsSync(dir) ? fs.readdirSync(dir) : [], []);
+        assert.deepEqual(stub.replaced, {});
+    });
+});
+
+describe("disks", () => {
+    test("a qcow2 image is one by its content, whatever it is called", async () => {
+        runScripts();
+        write("/var/images/data.img", Buffer.concat([Buffer.from([0x51, 0x46, 0x49, 0xfb]), Buffer.alloc(60)]));
+        write("/var/images/raw.qcow2", Buffer.alloc(64));
+
+        await vmAddDisk("web", { path: "/var/images/data.img" });
+        assert.match(stub.replaced[DROPIN], / --extra-drive=qcow2:\/var\/images\/data\.img\n/);
+        await vmAddDisk("web", { path: "/var/images/raw.qcow2" });
+        assert.match(stub.replaced[DROPIN], / --extra-drive=raw:\/var\/images\/raw\.qcow2\n/);
+    });
+
+    test("what is not there, has a colon or is there already is refused", async () => {
+        runScripts();
+        write("/var/images/a.raw");
+        await assert.rejects(vmAddDisk("web", { path: "/var/images/nope.raw" }), /is not a file or block device/);
+        await assert.rejects(vmAddDisk("web", { path: "/var/images/a:b.raw" }), /without colons/);
+        await assert.rejects(vmAddDisk("web", { path: "images/a.raw" }), /absolute path/);
+        unitArgv = [...TEMPLATE, "--extra-drive=raw:/var/images/a.raw"];
+        await assert.rejects(vmAddDisk("web", { path: "/var/images/a.raw" }), /already a disk/);
+        assert.deepEqual(stub.replaced, {});
+    });
+
+    test("a new disk gets the next free name", async () => {
+        runScripts();
+        write(DISKS + "/disk1.raw");
+        await vmAddDisk("web", { size: 10 });
+        assert.equal(fs.statSync(tmp + DISKS + "/disk2.raw").size, 10 * 1024 ** 2);
+        assert.match(stub.replaced[DROPIN], new RegExp(` --extra-drive=raw:${DISKS}/disk2\\.raw\\n`));
+    });
+
+    test("a new disk does not stay when the VM did not get it", async () => {
+        runScripts();
+        stub.onSpawn(argv => argv[0] == "mkdir" ? stub.fail({ exit_status: 1, message: "read-only file system" }) : undefined);
+        await assert.rejects(vmAddDisk("web", { size: 10 }), /read-only file system/);
+        assert.equal(exists(DISKS + "/disk1.raw"), false);
+        assert.equal(exists(DISKS), false);
+    });
+
+    test("the disks in the directory of a VM are listed, with who else uses them", async () => {
+        runScripts();
+        write(DISKS + "/disk1.raw", "12345");
+        write(DISKS + "/disk2.raw", "1");
+        write(DISKS + "/kept earlier.raw", "");
+        fs.mkdirSync(tmp + DISKS + "/dir");
+        fs.symlinkSync("/etc/passwd", tmp + DISKS + "/link.raw");
+        // its own unit does not count, the one of another VM does
+        write(DROPIN, vmDropin("web", [...TEMPLATE, `--extra-drive=raw:${tmp}${DISKS}/disk1.raw`]));
+        write("/etc/systemd/system/systemd-vmspawn@other.service.d/50-cockpit.conf",
+              vmDropin("other", [...TEMPLATE, `--extra-drive=raw:${tmp}${DISKS}/disk2.raw`]));
+
+        assert.deepEqual(await getVmDiskFiles("web"), [
+            { path: DISKS + "/disk1.raw", size: 5, inUse: false },
+            { path: DISKS + "/disk2.raw", size: 1, inUse: true },
+            { path: DISKS + "/kept earlier.raw", size: 0, inUse: false },
+        ]);
+        assert.equal(stub.spawns[0].options.superuser, "require");
+    });
+
+    test("an image that machined may not remove is removed here, when its VM does not run", async () => {
+        runScripts();
+        write("/var/lib/machines/web.raw", "disk");
+        write("/var/lib/machines/web.raw.efinvramstate", "efi");
+        const denied = Object.assign(new Error("Permission denied"), { name: "org.freedesktop.DBus.Error.AccessDenied" });
+        let running = false;
+        stub.onSpawn(argv => argv[0] == "machinectl" ? (running ? "Name=web" : stub.fail({ exit_status: 1 })) : undefined);
+        onBusCall = call => call.method == "RemoveImage" ? denied : unitBus(call);
+
+        running = true;
+        await assert.rejects(imageRemove(machine()), /Permission denied/);
+        assert.equal(exists("/var/lib/machines/web.raw"), true);
+
+        running = false;
+        await imageRemove(machine());
+        assert.equal(exists("/var/lib/machines/web.raw"), false);
+        assert.equal(exists("/var/lib/machines/web.raw.efinvramstate"), false);
+    });
+
+    test("a VM without such a directory has no disks there", async () => {
+        runScripts();
+        assert.deepEqual(await getVmDiskFiles("web"), []);
+    });
+
+    test("a disk is deleted with its VM only when that is asked for", async () => {
+        runScripts();
+        write(DISKS + "/disk1.raw");
+        write(DISKS + "/disk2.raw");
+        write(DROPIN, "old\n");
+        write(KEYS, "old keys\n");
+
+        await imageRemove(machine(), [DISKS + "/disk1.raw"]);
+
+        assert.deepEqual(busCalls.map(c => [c.method, c.args]), [["RemoveImage", ["web"]]]);
+        assert.equal(exists(DISKS + "/disk1.raw"), false);
+        assert.equal(exists(DISKS + "/disk2.raw"), true);
+        assert.equal(exists(DROPIN_DIR), false);
+        // never the directory as a whole
+        assert.ok(stub.spawns.every(s => !(s.argv[0] == "rm" && s.argv.includes(DISKS))));
+        assert.ok(scripts().every(s => !/rm -r/.test(s.argv[2])));
+    });
+
+    test("the directory of the disks goes once it is empty", async () => {
+        runScripts();
+        write(DISKS + "/disk1.raw");
+        await imageRemove(machine(), [DISKS + "/disk1.raw"]);
+        assert.equal(exists(DISKS), false);
+    });
+
+    test("a disk that another unit uses is never deleted", async () => {
+        runScripts();
+        write(DISKS + "/disk1.raw");
+        write("/run/systemd/system/other.service", `[Service]\nExecStart=qemu -drive file=${tmp}${DISKS}/disk1.raw\n`);
+
+        assert.deepEqual(await imageRemove(machine(), [DISKS + "/disk1.raw"]), [DISKS + "/disk1.raw"]);
+        assert.equal(exists(DISKS + "/disk1.raw"), true);
+
+        // also when it is taken away from the VM with its file
+        const disk = { arg: `--extra-drive=raw:${DISKS}/disk1.raw`, path: DISKS + "/disk1.raw", format: "raw" };
+        await assert.rejects(vmRemoveDisk("web", disk, true), /another unit uses it/);
+        assert.equal(exists(DISKS + "/disk1.raw"), true);
+    });
+
+    test("another path to the same file is a use of it too", async () => {
+        runScripts();
+        write(DISKS + "/disk1.raw", "in use");
+        write(DISKS + "/disk2.raw", "too");
+        write(DISKS + "/disk3.raw", "free");
+        fs.mkdirSync(tmp + "/var/data", { recursive: true });
+        fs.symlinkSync(tmp + DISKS + "/disk1.raw", tmp + "/var/data/shared.raw");
+        write("/etc/systemd/system/systemd-vmspawn@other.service.d/50-cockpit.conf",
+              vmDropin("other", [...TEMPLATE, `--extra-drive=raw:${tmp}/var/data/shared.raw`,
+                  `--extra-drive=raw:${tmp}${DISKS}/../web/./disk2.raw`]));
+
+        assert.deepEqual((await getVmDiskFiles("web")).map(d => [d.path, d.inUse]), [
+            [DISKS + "/disk1.raw", true],
+            [DISKS + "/disk2.raw", true],
+            [DISKS + "/disk3.raw", false],
+        ]);
+        await imageRemove(machine(), [DISKS + "/disk1.raw", DISKS + "/disk2.raw", DISKS + "/disk3.raw"]);
+        assert.equal(fs.readFileSync(tmp + "/var/data/shared.raw", "utf8"), "in use");
+        assert.ok(exists(DISKS + "/disk2.raw"));
+        // one that nobody else uses still goes
+        assert.ok(!exists(DISKS + "/disk3.raw"));
+    });
+
+    test("a disk stays when it cannot be told whether others use it", async (t) => {
+        if (process.getuid() == 0)
+            return t.skip("root reads every file");
+        runScripts();
+        write(DISKS + "/disk1.raw");
+        write("/etc/systemd/system/secret.service", "[Service]\nExecStart=/bin/true\n");
+        fs.chmodSync(tmp + "/etc/systemd/system/secret.service", 0);
+        assert.deepEqual((await getVmDiskFiles("web")).map(d => d.inUse), [true]);
+        await imageRemove(machine(), [DISKS + "/disk1.raw"]);
+        assert.ok(exists(DISKS + "/disk1.raw"));
+    });
+
+    test("a use that comes up after the disks were listed keeps the disk", async () => {
+        runScripts();
+        write(DISKS + "/disk1.raw");
+        const shown = await getVmDiskFiles("web");
+        assert.deepEqual(shown.map(d => d.inUse), [false]);
+        fs.mkdirSync(tmp + "/srv", { recursive: true });
+        fs.symlinkSync(tmp + DISKS + "/disk1.raw", tmp + "/srv/alias.raw");
+        write("/run/systemd/system/later.service", `[Service]\nExecStart=qemu -drive file=${tmp}/srv/alias.raw,format=raw\n`);
+        await imageRemove(machine(), shown.map(d => d.path));
+        assert.ok(exists(DISKS + "/disk1.raw"));
+    });
+
+    test("a new disk is kept while the unit may still name it", async () => {
+        runScripts();
+        stub.onSpawn(argv => argv[0] == "systemctl" && argv[1] == "daemon-reload"
+            ? stub.fail({ exit_status: 1, message: "reload failed" })
+            : undefined);
+        await assert.rejects(vmAddDisk("web", { size: 10 }), /reload failed/);
+        // what was there before is back, and the file stays
+        assert.equal(stub.files[DROPIN] ?? null, null);
+        assert.ok(exists(DISKS + "/disk1.raw"));
+    });
+
+    test("a new disk goes when the unit is back to what it was", async () => {
+        runScripts();
+        stub.files[DROPIN] = "before\n";
+        let reloads = 0;
+        stub.onSpawn(argv => argv[0] == "systemctl" && argv[1] == "daemon-reload" && ++reloads == 1
+            ? stub.fail({ exit_status: 1, message: "reload failed" })
+            : undefined);
+        await assert.rejects(vmAddDisk("web", { size: 10 }), /reload failed/);
+        assert.equal(stub.files[DROPIN], "before\n");
+        assert.equal(reloads, 2);
+        assert.ok(!exists(DISKS + "/disk1.raw"));
+    });
+
+    test("only files right in the directory of the VM can be deleted with it", async () => {
+        runScripts();
+        write("/var/lib/cockpit-machined/disks/other/disk1.raw");
+        for (const file of ["/var/lib/cockpit-machined/disks/other/disk1.raw", DISKS + "/../other/disk1.raw", DISKS + "/sub/disk.raw",
+            DISKS + "/..", DISKS + "/", "/etc/passwd", DISKS + "/a\nb"])
+            await assert.rejects(imageRemove(machine(), [file]), /Only disks in the directory/);
+        // refused before anything is removed
+        assert.deepEqual(busCalls, []);
+        assert.deepEqual(stub.spawns, []);
+        await assert.rejects(imageRemove(machine({ connectionName: "session" }), [DISKS + "/disk1.raw"]), /Only disks/);
+    });
+
+    test("deleting a VM leaves machines.target alone", async () => {
+        await imageRemove(machine());
+        const systemctl = stub.spawns.filter(s => s.argv[0] == "systemctl").map(s => s.argv);
+        assert.deepEqual(systemctl, [["systemctl", "disable", "--quiet", UNIT]]);
+        assert.ok(stub.spawns.every(s => !s.argv.join(" ").includes("machines.target")));
+        assert.deepEqual(stub.spawns.at(-1).argv, ["rm", "-rf", "/var/lib/machines/web.raw.tpmstate"]);
+    });
+});
+
+describe("start at boot", () => {
+    test("machines.target is enabled with a machine, and never disabled", async () => {
+        await setAutostart(machine(), "vmspawn", true);
+        await setAutostart(machine(), "vmspawn", false);
+        await setAutostart(machine({ connectionName: "session" }), "nspawn", false);
+        assert.deepEqual(stub.spawns.map(s => s.argv), [
+            ["systemctl", "enable", "machines.target", UNIT],
+            ["systemctl", "disable", "--quiet", UNIT],
+            ["systemctl", "--user", "disable", "--quiet", "systemd-nspawn@web.service"],
+        ]);
+    });
+});
+
+/*
+ * Containers have a page of their own
+ */
+
+describe("what the page for containers manages", () => {
+    const tree = machine({ image: { ...machine().image, type: "directory", fsPath: "/var/lib/machines/web" } });
+    const container = machine({ running: running({ class: "container", service: "systemd-nspawn" }) });
+
+    test("is not deleted, cloned or changed here", async () => {
+        for (const ct of [tree, container]) {
+            await assert.rejects(imageRemove(ct), /not a virtual machine/);
+            await assert.rejects(imageClone(ct, "copy"), /not a virtual machine/);
+            await assert.rejects(imageSetReadOnly(ct, true), /not a virtual machine/);
+        }
+        assert.deepEqual(busCalls, []);
+        assert.deepEqual(stub.spawns, []);
+    });
+});
+
+describe("cloning a VM", () => {
+    test("the copy gets the vCPUs, the memory and the network of the original", async () => {
+        unitArgv = ["systemd-vmspawn", "--quiet", "--machine=web", "--cpus=3", "--ram=1536M", "--network-user-mode",
+            "--extra-drive=raw:/srv/data.raw", "--extra-drive=raw:scsi-cd:/srv/install.iso"];
+        // the unit of the copy is the one of systemd
+        onBusCall = call => call.method == "Get" && call.objectPath.includes("copy")
+            ? [{ v: [["systemd-vmspawn", ["systemd-vmspawn", "--quiet", "--network-tap", "--machine=copy"]]] }]
+            : unitBus(call);
+
+        await imageClone(machine(), "copy");
+
+        const dropin = stub.replaced["/etc/systemd/system/systemd-vmspawn@copy.service.d/50-cockpit.conf"];
+        assert.match(dropin, /\nExecStart=systemd-vmspawn --quiet --machine=copy --console=headless --notify-ready=no --cpus=3 --ram=1536M --network-user-mode\n/);
+        // on top of nothing that an earlier VM called "copy" has left
+        assert.equal(scripts().length, 1);
+    });
+
+    test("a copy that cannot be configured is taken back", async () => {
+        stub.onSpawn(argv => argv[0] == "mkdir" ? stub.fail({ exit_status: 1, message: "read-only file system" }) : undefined);
+        await assert.rejects(imageClone(machine(), "copy"), /read-only file system/);
+        assert.deepEqual(busCalls.filter(c => c.method.endsWith("Image")).map(c => [c.method, c.args[0]]),
+                         [["CloneImage", "web"], ["RemoveImage", "copy"]]);
+    });
+});
+
+/*
+ * The control socket
+ */
+
+describe("the control socket of a VM", () => {
+    test("is that of a machine in the system's own unit, or of the user's own", () => {
+        assert.equal(ownsControlSocket("system", "web", UNIT, 0, 1000), true);
+        // a machine that somebody registered, whatever it calls itself
+        assert.equal(ownsControlSocket("system", "web", "user@1000.service", 1000, 1000), false);
+        assert.equal(ownsControlSocket("system", "web", "session-3.scope", 1000, 1000), false);
+        assert.equal(ownsControlSocket("system", "web", UNIT, 1000, 1000), false);
+        assert.equal(ownsControlSocket("system", "web", "systemd-vmspawn@other.service", 0, 1000), false);
+        assert.equal(ownsControlSocket("system", "web", UNIT, undefined, 0), false);
+        assert.equal(ownsControlSocket("system", "web", "", 0, 0), false);
+
+        assert.equal(ownsControlSocket("session", "web", "user@1000.service", 1000, 1000), true);
+        assert.equal(ownsControlSocket("session", "web", "user@1000.service", 1001, 1000), false);
+        assert.equal(ownsControlSocket("session", "web", "user@1000.service", undefined, 1000), false);
+    });
+
+    test("is given to varlinkctl as an address that it can only connect to", () => {
+        const listed = { unit: UNIT, UID: 0, controlAddress: "/run/systemd/vmspawn/web/control" };
+        assert.equal(vmControlAddress("system", "web", listed, 1000), "unix:/run/systemd/vmspawn/web/control");
+        assert.equal(vmControlAddress("session", "web", { ...listed, UID: 1000 }, 1000), "unix:/run/systemd/vmspawn/web/control");
+
+        assert.throws(() => vmControlAddress("system", "web", { ...listed, controlAddress: undefined }, 1000), /no control socket/);
+        assert.throws(() => vmControlAddress("system", "web", { ...listed, UID: 1000 }, 1000), /not started by the system/);
+        assert.throws(() => vmControlAddress("system", "web", { ...listed, unit: "user@1000.service" }, 1000), /not started by the system/);
+        for (const controlAddress of ["exec:/home/u/x", "ssh-exec:host:/x", "run/x", "./x", "/run/x\n/y", 5, ["/x"]])
+            assert.throws(() => vmControlAddress("system", "web", { ...listed, controlAddress }, 1000), /cannot be used/);
+    });
+
+    test("a VM of the system is paused through its socket", async () => {
+        stub.onSpawn(argv => argv[4].endsWith(".List")
+            ? JSON.stringify({ name: "web", unit: UNIT, UID: 0, controlAddress: "/run/systemd/vmspawn/web/control" })
+            : "{}");
+        await vmPause(machine({ running: running() }));
+        assert.deepEqual(stub.spawns.map(s => s.argv), [
+            ["varlinkctl", "--json=short", "call", "unix:/run/systemd/machine/io.systemd.Machine", "io.systemd.Machine.List", '{"name":"web"}'],
+            ["varlinkctl", "--json=short", "call", "unix:/run/systemd/vmspawn/web/control", "io.systemd.MachineInstance.Pause", "{}"],
+        ]);
+    });
+
+    test("the socket that a user named is never given to varlinkctl", async () => {
+        stub.onSpawn(() => JSON.stringify({ name: "web", unit: "user@1000.service", UID: 1000, controlAddress: "/home/u/x" }));
+        await assert.rejects(vmPause(machine({ running: running() })), /not started by the system/);
+        assert.equal(stub.spawns.length, 1);
+        assert.ok(stub.spawns.every(s => !s.argv.includes("/home/u/x") && !s.argv.includes("unix:/home/u/x")));
+    });
+
+    test("a VM of the user is reached in the directory of that user", async () => {
+        stub.user = { id: 1000, name: "admin" };
+        stub.onSpawn(argv => argv[4].endsWith(".List")
+            ? JSON.stringify({ name: "web", unit: "user@1000.service", UID: 1000, controlAddress: "/run/user/1000/systemd/vmspawn/web/control" })
+            : "{}");
+        await vmPause(machine({ connectionName: "session", running: running({ uid: 1000 }) }));
+        assert.equal(stub.spawns[0].argv[3], "unix:/run/user/1000/systemd/machine/io.systemd.Machine");
+        assert.equal(stub.spawns[1].argv[3], "unix:/run/user/1000/systemd/vmspawn/web/control");
+        assert.equal(stub.spawns[1].options.superuser, undefined);
+    });
+});
+
+/*
+ * Listing
+ */
+
+describe("the list of machines", () => {
+    /* machined with one image and two running VMs of systemd-vmspawn: "web"
+     * in the unit of the system, and "fake" that the user 1000 registered.
+     */
+    let image;
+    let failed;
+
+    const listBus = call => {
+        const props = {
+            "/machine/web": { State: "running", Unit: UNIT, Leader: 10, UID: 0, Timestamp: 5, Class: "vm", Service: "systemd-vmspawn", RootDirectory: "" },
+            "/machine/fake": { State: "running", Unit: "user@1000.service", Leader: 11, UID: 1000, Timestamp: 6, Class: "vm", Service: "systemd-vmspawn", RootDirectory: "" },
+            "/image/web": { Path: image.path, Limit: image.limit },
+        };
+        const variants = values => Object.fromEntries(Object.entries(values).map(([key, v]) => [key, { v }]));
+        switch (call.method) {
+        case "ListMachines": return [[["web", "vm", "systemd-vmspawn", "/machine/web"], ["fake", "vm", "systemd-vmspawn", "/machine/fake"]]];
+        case "ListImages": return [[["web", "raw", false, 1, image.modified, 100, "/image/web"]]];
+        case "ListUnitsByPatterns": return [failed.map(name => [name, "", "loaded", "failed", "failed", "", "/unit", 0, "", "/"])];
+        case "GetAll": return [variants(props[call.objectPath])];
+        case "GetMachineAddresses": return [[]];
+        case "GetMachineOSRelease": return [{}];
+        case "GetUnit": return ["/unit/" + call.args[0]];
+        case "Get": return [{ v: call.args[1] == "MainPID" ? 10 : 0 }];
+        default: return undefined;
+        }
+    };
+
+    beforeEach(() => {
+        image = { path: "/var/lib/machines/web.raw", limit: 5 * 1024 ** 3, modified: 1 };
+        failed = [];
+        onBusCall = listBus;
+        stub.onSpawn(argv => argv[0] == "varlinkctl" && argv[4].endsWith(".List")
+            ? JSON.stringify({ name: "web", unit: UNIT, UID: 0, controlAddress: "/run/systemd/vmspawn/web/control" })
+            : argv[0] == "varlinkctl" ? '{"status":"paused"}' : undefined);
+    });
+
+    test("only the control socket of the system's own VM is asked", async () => {
+        const machines = await listMachines("system");
+        const web = machines.find(m => m.name == "web");
+        const fake = machines.find(m => m.name == "fake");
+
+        assert.equal(web.running.control, true);
+        assert.equal(web.state, "paused");
+        assert.equal(fake.running.control, false);
+        assert.equal(fake.state, "running");
+        // not even machined is asked about the other one
+        const varlink = stub.spawns.filter(s => s.argv[0] == "varlinkctl");
+        assert.equal(varlink.length, 2);
+        assert.ok(varlink.every(s => !s.argv.join(" ").includes("fake")));
+        assert.ok(varlink.every(s => s.argv[3].startsWith("unix:/run/systemd/")));
+    });
+
+    test("the size of an image is read again when the image has changed", async () => {
+        const capacity = async () => (await listMachines("system")).find(m => m.name == "web").image.capacity;
+        const reads = () => busCalls.filter(c => c.method == "GetAll" && c.objectPath == "/image/web").length;
+
+        image.modified = 10;
+        assert.equal(await capacity(), 5 * 1024 ** 3);
+        assert.equal(await capacity(), 5 * 1024 ** 3);
+        assert.equal(reads(), 1);
+
+        // the first start has grown it
+        image = { path: "/var/lib/machines/web.raw", limit: 20 * 1024 ** 3, modified: 11 };
+        assert.equal(await capacity(), 20 * 1024 ** 3);
+        assert.equal(await capacity(), 20 * 1024 ** 3);
+        assert.equal(reads(), 2);
+    });
+
+    test("a VM whose unit has failed is marked, unless it runs", async () => {
+        onBusCall = call => call.method == "ListMachines" ? [[]] : listBus(call);
+        assert.equal((await listMachines("system"))[0].failed, undefined);
+        failed = [UNIT];
+        assert.equal((await listMachines("system"))[0].failed, true);
+        assert.deepEqual(busCalls.find(c => c.method == "ListUnitsByPatterns").args, [["failed"], ["systemd-vmspawn@*.service"]]);
+
+        onBusCall = listBus;
+        assert.equal((await listMachines("system")).find(m => m.name == "web").failed, false);
+    });
+});
+
+/*
+ * Starting and stopping
+ */
+
+describe("starting a machine", () => {
+    test("a failure says what the unit wrote to the journal", async () => {
+        const job = `Job for ${UNIT} failed because the control process exited with error code.\nSee "systemctl status ${UNIT}" and "journalctl -xeu ${UNIT}" for details.`;
+        stub.onSpawn(argv => argv[0] == "systemctl" ? stub.fail({ exit_status: 1, message: job }) : undefined);
+        stub.onSpawn(argv => argv[0] == "journalctl"
+            ? `Starting ${UNIT} - Virtual Machine web...\nFailed to find QEMU binary: No such file or directory\n${UNIT}: Main process exited, code=exited, status=1/FAILURE\n${UNIT}: Failed with result 'exit-code'.\nFailed to start ${UNIT} - Virtual Machine web.\n`
+            : undefined);
+
+        await assert.rejects(machineStart(machine(), "vmspawn"), {
+            message: `Job for ${UNIT} failed because the control process exited with error code.\nFailed to find QEMU binary: No such file or directory`,
+        });
+        assert.deepEqual(stub.spawns[1].argv, ["journalctl", "--unit=" + UNIT, "-I", "--lines=10", "--output=cat", "--no-pager"]);
+
+        await assert.rejects(machineStart(machine({ connectionName: "session" }), "vmspawn"));
+        assert.deepEqual(stub.spawns[3].argv.slice(0, 4), ["journalctl", "--user", "--user-unit=" + UNIT, "-I"]);
+    });
+
+    test("the journal is left alone when the unit did not run", async () => {
+        stub.onSpawn(argv => argv[0] == "systemctl" ? stub.fail({ exit_status: 4, message: "Failed to start: Access denied" }) : undefined);
+        await assert.rejects(machineStart(machine(), "vmspawn"), /Access denied/);
+        assert.equal(stub.spawns.length, 1);
+    });
+
+    test("what systemd says about the unit is only used when there is nothing else", () => {
+        assert.equal(startFailure("Job failed.\nSee the journal.", `${UNIT}: Failed at step EXEC spawning systemd-vmspawn: No such file or directory\nFailed to start ${UNIT}.`, UNIT),
+                     `Job failed.\n${UNIT}: Failed at step EXEC spawning systemd-vmspawn: No such file or directory\nFailed to start ${UNIT}.`);
+        assert.equal(startFailure("Job failed.", "", UNIT), "Job failed.");
+        assert.equal(startFailure("Job failed.", "a\nb\nc\nd\n", UNIT), "Job failed.\nb\nc\nd");
+    });
+});
+
+describe("shutting a VM down", () => {
+    const control = "/run/systemd/vmspawn/web/control";
+    const listed = (leader = 4242) => JSON.stringify({ name: "web", unit: UNIT, UID: 0, leader: { pid: leader }, controlAddress: control });
+    const presses = () => stub.spawns.filter(s => s.argv[4] == "io.systemd.MachineInstance.PowerOff").length;
+
+    test("the power button is pressed again while the guest does not react", async () => {
+        let lists = 0;
+        stub.onSpawn(argv => {
+            if (!argv[4].endsWith(".List"))
+                return "{}";
+            // gone after the third look
+            return ++lists > 3 ? stub.fail({ exit_status: 1, message: "io.systemd.Machine.NoSuchMachine" }) : listed();
+        });
+        assert.equal(await vmPowerOffRetry(machine({ running: running() }), [0, 0, 0, 0, 0]), true);
+        assert.equal(presses(), 3);
+    });
+
+    test("one that keeps running is reported", async () => {
+        stub.onSpawn(argv => argv[4].endsWith(".List") ? listed() : "{}");
+        assert.equal(await vmPowerOffRetry(machine({ running: running() }), [0, 0, 0]), false);
+        assert.equal(presses(), 2);
+    });
+
+    test("a VM that was started again in the meantime is left alone", async () => {
+        stub.onSpawn(argv => argv[4].endsWith(".List") ? listed(5555) : "{}");
+        assert.equal(await vmPowerOffRetry(machine({ running: running() }), [0, 0, 0]), true);
+        assert.equal(presses(), 0);
+    });
+});
+
+describe("forcing a machine off", () => {
+    test("QEMU of a VM in its own unit is killed, and the unit waited for", async () => {
+        onBusCall = () => [];
+        await machineTerminate(machine({ running: running() }));
+        assert.deepEqual(busCalls.map(c => [c.method, c.args]), [["KillMachine", ["web", "leader", 9]]]);
+        assert.deepEqual(stub.spawns.map(s => s.argv), [["systemctl", "stop", UNIT], ["systemctl", "reset-failed", UNIT]]);
+    });
+
+    test("a VM that cannot be killed is terminated as before", async () => {
+        onBusCall = call => call.method == "KillMachine" ? new Error("not now") : [];
+        await machineTerminate(machine({ running: running() }));
+        assert.deepEqual(busCalls.map(c => c.method), ["KillMachine", "TerminateMachine"]);
+        assert.deepEqual(stub.spawns.map(s => s.argv[1]), ["stop", "reset-failed"]);
+    });
+
+    test("other machines are terminated by machined", async () => {
+        onBusCall = () => [];
+        await machineTerminate(machine({ running: running({ class: "container", service: "systemd-nspawn", unit: "systemd-nspawn@web.service" }) }));
+        assert.deepEqual(busCalls.map(c => [c.method, c.args]), [["TerminateMachine", ["web"]]]);
+        assert.deepEqual(stub.spawns, []);
+    });
+});
+
+/*
+ * The network
+ */
+
+describe("the interface of a VM on the host", () => {
+    test("SipHash-2-4 gives what its authors say it gives", () => {
+        const key = Uint8Array.from({ length: 16 }, (_, i) => i);
+        const data = Uint8Array.from({ length: 15 }, (_, i) => i);
+        assert.equal(siphash24(data, key), 0xa129ca6149be45e5n);
+        assert.equal(siphash24(data.subarray(0, 0), key), 0x726fdb47dd0e0e31n);
+        assert.equal(siphash24(data.subarray(0, 8), key), 0x93f5f5799a932462n);
+    });
+
+    test("a short name is kept, a long one is cut and gets a hash", () => {
+        assert.equal(vmTapName("web"), "vt-web");
+        assert.equal(vmTapName("fedora43-vm1"), "vt-fedora43-vm1");
+
+        // what net_shorten_ifname() of systemd 262 makes of these names
+        assert.equal(vmTapName("fedora43-clone"), "vt-fedora43Bnk7");
+        assert.equal(vmTapName("web-server-01"), "vt-web-servEyEQ");
+        assert.equal(vmTapName("web-server-02"), "vt-web-servtfJr");
+        assert.equal(vmTapName("a-very-long-name-of-a-machine.example"), "vt-a-very-lCxsw");
+    });
+
+    test("it is found among the interfaces of the host", () => {
+        const one = vmTapName("web-server-01");
+        const two = vmTapName("web-server-02");
+        assert.equal(findVmTap("web", ["lo", "eth0", "vt-web"]), "vt-web");
+        assert.equal(findVmTap("web", ["lo", "eth0", "vt-web2"]), null);
+        assert.equal(findVmTap("web-server-01", ["lo", two, one]), one);
+        // the interface of another VM is not the one of this VM, which might have none
+        assert.equal(findVmTap("web-server-01", ["lo", two]), null);
+        assert.equal(findVmTap("web-server-01", ["lo", "vt-web-server-01"]), null);
+    });
+
+    test("the addresses are those of what is behind the interface", async () => {
+        const tap = vmTapName("fedora43-clone");
+        stub.onSpawn(argv => {
+            const command = argv.join(" ");
+            if (command == "ip -json link show")
+                return JSON.stringify([{ ifname: "lo", operstate: "UNKNOWN" }, { ifname: tap, operstate: "UP" }]);
+            if (command == `bridge -json fdb show dev ${tap}`)
+                return JSON.stringify([{ mac: "52:54:00:00:00:01" }, { mac: "33:33:00:00:00:01", state: "permanent" }]);
+            if (command == "ip -json neighbor show")
+                return JSON.stringify([{ dst: "192.168.5.9", dev: "br0", lladdr: "52:54:00:00:00:01" }, { dst: "192.168.5.1", dev: "eth0", lladdr: "aa:aa:aa:aa:aa:aa" }]);
+            if (command == "networkctl status --json=short")
+                return JSON.stringify({ Interfaces: [{ DHCPServer: { Leases: [{ AddressString: "192.168.5.10", HardwareAddress: [0x52, 0x54, 0, 0, 0, 1] }] } }] });
+            return undefined;
+        });
+
+        assert.deepEqual(await getVmNeighbors(machine({ name: "fedora43-clone" })), {
+            dev: tap,
+            state: "UP",
+            neighbors: [{ ip: "192.168.5.9", mac: "52:54:00:00:00:01" }, { ip: "192.168.5.10", mac: "52:54:00:00:00:01" }],
+        });
+    });
+
+    test("a lease from the server on the interface itself is the VM's", async () => {
+        const tap = vmTapName("alp");
+        stub.onSpawn(argv => {
+            const command = argv.join(" ");
+            if (command == "ip -json link show")
+                return JSON.stringify([{ ifname: tap, operstate: "UP" }]);
+            // not a bridge port: nothing learned, the entry has aged out or the guest is quiet
+            if (command == `bridge -json fdb show dev ${tap}`)
+                return JSON.stringify([{ mac: "33:33:00:00:00:01", state: "permanent" }]);
+            if (command == "ip -json neighbor show")
+                return JSON.stringify([{ dst: "fe80::1", dev: tap, lladdr: "52:54:00:00:00:02" }]);
+            if (command == "networkctl status --json=short")
+                return JSON.stringify({
+                    Interfaces: [
+                        { Name: tap, DHCPServer: { Leases: [{ Address: [10, 0, 7, 20], HardwareAddress: [0x52, 0x54, 0, 0, 0, 2] }] } },
+                        // another VM's server: not this one
+                        { Name: "vt-other", DHCPServer: { Leases: [{ AddressString: "10.0.8.20", HardwareAddress: [0x52, 0x54, 0, 0, 0, 3] }] } },
+                    ]
+                });
+            return undefined;
+        });
+
+        assert.deepEqual((await getVmNeighbors(machine({ name: "alp" }))).neighbors,
+                         [{ ip: "fe80::1", mac: "52:54:00:00:00:02" }, { ip: "10.0.7.20", mac: "52:54:00:00:00:02" }]);
+    });
+
+    test("of the leases of a MAC only the newest counts, and an address that did not answer is none", async () => {
+        const tap = vmTapName("fu");
+        const mac = [0x52, 0x54, 0x00, 0x08, 0x42, 0x7d];
+        stub.onSpawn(argv => {
+            const command = argv.join(" ");
+            if (command == "ip -json link show")
+                return JSON.stringify([{ ifname: tap, operstate: "UP" }]);
+            if (command == `bridge -json fdb show dev ${tap}`)
+                return "[]";
+            if (command == "ip -json neighbor show")
+                return JSON.stringify([
+                    { dst: "192.0.2.80", dev: tap, lladdr: "52:54:00:08:42:7d", state: ["FAILED"] },
+                    // the address of the earlier VM, which nobody asked for since
+                    { dst: "192.0.2.91", dev: tap, lladdr: "52:54:00:08:42:7d", state: ["STALE"] },
+                    { dst: "fe80::5054:ff:fe08:427d", dev: tap, lladdr: "52:54:00:08:42:7d", state: ["STALE"] },
+                ]);
+            if (command == "networkctl status --json=short")
+                return JSON.stringify({
+                    Interfaces: [{
+                        Name: tap,
+                        DHCPServer: {
+                            // an earlier VM of the name had the MAC, and its lease is still there
+                            Leases: [
+                                { AddressString: "192.0.2.91", HardwareAddress: mac, ExpirationRealtimeUSec: 1000 },
+                                { AddressString: "192.0.2.87", HardwareAddress: mac, ExpirationRealtimeUSec: 2000 },
+                                { AddressString: "192.0.2.90", HardwareAddress: mac, ExpirationRealtimeUSec: 1500 },
+                            ]
+                        }
+                    }]
+                });
+            return undefined;
+        });
+
+        assert.deepEqual((await getVmNeighbors(machine({ name: "fu" }))).neighbors, [
+            { ip: "fe80::5054:ff:fe08:427d", mac: "52:54:00:08:42:7d" }, { ip: "192.0.2.87", mac: "52:54:00:08:42:7d" },
+        ]);
+    });
+
+    test("without the interface nothing is looked up", async () => {
+        stub.onSpawn(argv => argv[0] == "ip" ? JSON.stringify([{ ifname: "lo" }]) : undefined);
+        assert.deepEqual(await getVmNeighbors(machine()), { dev: null, state: null, neighbors: [] });
+        assert.equal(stub.spawns.length, 1);
+    });
+});
+
+/*
+ * Small things
+ */
+
+test("downloads that nobody vouches for come with a warning", () => {
+    assert.match(downloadWarning("https://example.com/a.qcow2", "no"), /not checked/);
+    assert.match(downloadWarning("http://example.com/a.qcow2", "checksum"), /not encrypted/);
+    assert.match(downloadWarning("HTTP://example.com/a.qcow2", "checksum"), /not encrypted/);
+    assert.equal(downloadWarning("https://example.com/a.qcow2", "checksum"), null);
+    assert.equal(downloadWarning("http://example.com/a.qcow2", "signature"), null);
+    assert.equal(downloadWarning("", "checksum"), null);
+});
+
+describe("the version of systemd", () => {
+    test("is the number at its start", () => {
+        assert.equal(parseSystemdVersion("262.2-1.fc45"), 262);
+        assert.equal(parseSystemdVersion("257~rc1"), 257);
+        assert.equal(parseSystemdVersion("261"), 261);
+        assert.equal(parseSystemdVersion("v260.1"), 260);
+        assert.equal(parseSystemdVersion(""), null);
+        assert.equal(parseSystemdVersion(undefined), null);
+        assert.equal(parseSystemdVersion(262), null);
+    });
+
+    test("has to be 261 for making and changing VMs", () => {
+        assert.equal(canConfigureVms(260), false);
+        assert.equal(canConfigureVms(261), true);
+        assert.equal(canConfigureVms(262), true);
+        // not known: not held against the host
+        assert.equal(canConfigureVms(null), true);
+        assert.equal(canConfigureVms(undefined), true);
+    });
+
+    // last, as it changes what the engine knows about the host
+    test("is read once, and an older one keeps the unit of a VM as it is", async () => {
+        let version = "257.9-1.fc42";
+        onBusCall = call => {
+            if (call.method == "ListMachines")
+                return [[]];
+            if (call.method == "Get" && call.args[1] == "Version")
+                return [{ v: version }];
+            if (call.method == "GetUnitFileState")
+                return ["static"];
+            return unitBus(call);
+        };
+
+        const info = await initConnection("system");
+        assert.deepEqual(info, { available: true, problem: null, runners: { nspawn: true, vmspawn: true }, systemdVersion: 257 });
+        assert.equal(busCalls.filter(c => c.args[1] == "Version").length, 1);
+
+        await assert.rejects(vmConfigure("web", { cpus: 2 }), /needs systemd 261 or later; this host has systemd 257/);
+        await assert.rejects(vmAddDisk("web", { path: "/srv/a.raw" }), /needs systemd 261/);
+        assert.deepEqual(stub.replaced, {});
+        // a clone is a copy of the image and no more
+        await imageClone(machine(), "copy");
+        assert.deepEqual(stub.replaced, {});
+
+        // the instance of the user says nothing about the system
+        version = "262.2";
+        assert.equal((await initConnection("session")).systemdVersion, 262);
+        await assert.rejects(vmConfigure("web", { cpus: 2 }), /needs systemd 261/);
+
+        assert.equal((await initConnection("system")).systemdVersion, 262);
+        await vmConfigure("web", { cpus: 2 });
+        assert.match(stub.replaced[DROPIN], /--cpus=2/);
+    });
+});
+
+test("a second VM using a disk through a symlink should keep the backing file", async () => {
+    runScripts();
+    write(DISKS + "/disk1.raw", "in use");
+    fs.mkdirSync(tmp + "/var/data", { recursive: true });
+    fs.symlinkSync(tmp + DISKS + "/disk1.raw", tmp + "/var/data/shared.raw");
+    const argv = ["systemd-vmspawn", "--machine=second", "--extra-drive=raw:" + tmp + "/var/data/shared.raw"];
+    write("/etc/systemd/system/systemd-vmspawn@second.service.d/50-cockpit.conf", vmDropin("second", argv));
+    assert.equal(fs.readFileSync(tmp + "/var/data/shared.raw", "utf8"), "in use");
+    const shown = await getVmDiskFiles("web");
+    await imageRemove(machine(), shown.filter(d => !d.inUse).map(d => d.path));
+    assert.ok(exists("/var/data/shared.raw"), "the second VM cannot open its file anymore");
+});
+
+test("a failed reload must not leave a disk reference to a missing file", async () => {
+    runScripts();
+    stub.onSpawn(argv => argv[0] == "systemctl" && argv[1] == "daemon-reload" ? stub.fail({ exit_status: 1, message: "reload failed" }) : undefined);
+    await assert.rejects(vmAddDisk("web", { size: 10 }), /reload failed/);
+    assert.ok(!stub.files[DROPIN]?.includes(DISKS + "/disk1.raw") || exists(DISKS + "/disk1.raw"), "drop-in points at a deleted disk");
+});

@@ -1,0 +1,920 @@
+playwright_image := "mcr.microsoft.com/playwright:v1.49.1-noble"
+harness := env("CMTEST_HARNESS", root / "test/browser")
+
+_qemu := '''
+out=$1
+[ "${2:-}" = keep ] && snapshot= || snapshot=-snapshot
+[ -e "$out/vars.fd" ] || cp /usr/share/edk2/ovmf/OVMF_VARS.fd "$out/vars.fd"
+exec qemu-kvm -name cmtest-host -machine q35,accel=kvm -cpu host -smp 2 -m 2048 $snapshot \
+    -drive if=pflash,format=raw,readonly=on,file=/usr/share/edk2/ovmf/OVMF_CODE.fd \
+    -drive if=pflash,format=raw,file="$out/vars.fd" \
+    -drive if=virtio,format=raw,file="$out/disk.raw" \
+    -netdev user,id=n0,hostfwd=tcp:127.0.0.1:29090-:9090,hostfwd=tcp:127.0.0.1:29022-:22 \
+    -device virtio-net-pci,netdev=n0 \
+    -netdev user,id=n1,net=10.0.3.0/24,hostfwd=tcp:127.0.0.1:29122-:22 -device virtio-net-pci,netdev=n1 \
+    -display none -serial file:"$out/console.log" -monitor none
+'''
+
+[group('vm')]
+vm-build rpmdir outdir key variant="networkd":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    echo "the test host as a disk image from the RPMs in $1, root logs in with $3; the variant $4 is networkd, or nm"
+    echo "with NetworkManager and firewalld (see test/vm/Containerfile); give each variant an outdir of its own, and"
+    echo "some 5 GB of /var while it is built"
+    cd {{ quote(invocation_directory()) }}
+    rpm=$(realpath "$1") out=$(realpath -m "$2") key=$(realpath "$3") variant=$4
+    sudo=(); (( EUID == 0 )) || sudo=(sudo)
+    ctx=$(mktemp -d)
+    trap 'rm -rf "$ctx"' EXIT
+    cp {{ quote(root / "test/vm/Containerfile") }} "$rpm"/*.rpm "$ctx/"
+    "${sudo[@]}" podman build --build-arg VARIANT="$variant" -t localhost/cmtest-host:"$variant" "$ctx"
+    "${sudo[@]}" mkdir -p "$out"
+    "${sudo[@]}" cp "$key" "$out/root.pub"
+    "${sudo[@]}" rm -f "$out/disk.raw"
+    "${sudo[@]}" truncate -s 12G "$out/disk.raw"
+    "${sudo[@]}" podman run --rm --privileged --pid=host --security-opt label=type:unconfined_t \
+        -v /dev:/dev -v /var/lib/containers:/var/lib/containers -v "$out":/output \
+        localhost/cmtest-host:"$variant" \
+        bootc install to-disk --generic-image --via-loopback --filesystem xfs --wipe \
+            --karg console=ttyS0,115200 --root-ssh-authorized-keys /output/root.pub /output/disk.raw
+    "${sudo[@]}" chown -R "$(id -u):$(id -g)" "$out"
+
+[group('vm')]
+vm-run outdir keep="":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    echo "the test host with 2 GiB: Cockpit on 127.0.0.1:29090, SSH on 127.0.0.1:29022, and SSH on 127.0.0.1:29122 through a"
+    echo "second card, to look at it when a test has cut the first one off; nothing is written to the disk image, each"
+    echo "start is from the image as vm-build made it, unless keep=keep"
+    cd {{ quote(invocation_directory()) }}
+    exec sh -c {{ quote(_qemu) }} sh "$(realpath "$1")" "$2"
+
+[group('vm')]
+vm-deploy key:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    echo "dist/ and dist-nftables/ on the test host, before the installed packages: in ~/.local/share/cockpit of root and of every user"
+    key=$(cd {{ quote(invocation_directory()) }} && realpath "$1")
+    for pair in dist:machined dist-nftables:nftables; do
+        name=${pair##*:}
+        tar -C "${pair%%:*}" -c . | ssh -q -i "$key" -p 29022 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o IdentitiesOnly=yes root@127.0.0.1 "
+            set -e
+            rm -rf /root/.local/share/cockpit/$name && mkdir -p /root/.local/share/cockpit/$name && tar -C /root/.local/share/cockpit/$name -x
+            for home in /home/*; do
+                [ -d \"\$home\" ] || continue
+                mkdir -p \"\$home/.local/share/cockpit\"
+                rm -rf \"\$home/.local/share/cockpit/$name\"
+                cp -r /root/.local/share/cockpit/$name \"\$home/.local/share/cockpit/$name\"
+                chown -R --reference=\"\$home\" \"\$home/.local\"
+            done"
+    done
+
+[group('vm')]
+vm-ci rpmdir workdir *groups:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    echo "what CI runs: the test host from the RPMs in $1, booted with the QEMU of Fedora in a container, and vm-check on it"
+    echo "(all groups for the networkd test host unless some are named); needs KVM, podman and sudo without a password"
+    cd {{ quote(invocation_directory()) }}
+    rpms=$(realpath "$1")
+    mkdir -p "$2"
+    work=$(realpath "$2")
+    shift 2
+    groups=${*:-firewall network containers vms limited}
+    cd {{ quote(root) }}
+    [ -w /dev/kvm ] || { echo "/dev/kvm is not there, or not for $(id -un)" >&2; exit 2; }
+    sudo -n true 2>/dev/null || { echo "sudo has to work without asking for a password" >&2; exit 2; }
+    [ -e "$work/key" ] || ssh-keygen -q -t ed25519 -N "" -f "$work/key"
+    image=nocloud_alpine-3.22.0-x86_64-uefi-cloudinit-r0.qcow2
+    sha512=2ebfc0d515dee0b8a0732d77c99f050bf2a413a5d6bc3634ac94cb48f7b31a3e59431f732810edccf4b39cc0045275a947496aff534804f2cac6e7e9d63c7c74
+    if ! echo "$sha512  $work/alpine-cloud.qcow2" | sha512sum -c --status 2>/dev/null; then
+        curl -fsSL --retry 3 -o "$work/alpine-cloud.qcow2" "https://dl-cdn.alpinelinux.org/alpine/v3.22/releases/cloud/$image"
+        echo "$sha512  $work/alpine-cloud.qcow2" | sha512sum -c --quiet
+    fi
+    (cd "$work" && sha256sum alpine-cloud.qcow2 > SHA256SUMS)
+
+    echo "== building the test host"
+    just vm-build "$rpms" "$work/vm" "$work/key.pub"
+
+    echo "== starting the test host"
+    podman rm -f cmtest-qemu >/dev/null 2>&1 || true
+    trap 'podman logs cmtest-qemu > "$work/qemu.log" 2>&1; podman rm -f cmtest-qemu >/dev/null 2>&1' EXIT
+    trap 'exit 130' INT TERM
+    podman run -d --name cmtest-qemu --network host --device /dev/kvm --security-opt label=disable \
+        -v "$work/vm:/vm" registry.fedoraproject.org/fedora:45 \
+        sh -c 'dnf -y -q install qemu-kvm-core edk2-ovmf >/dev/null && exec sh -c "$1" sh /vm' sh {{ quote(_qemu) }} >/dev/null
+    ssh="ssh -q -i $work/key -p 29022 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o IdentitiesOnly=yes -o ConnectTimeout=5 root@127.0.0.1"
+    up=
+    for i in $(seq 180); do
+        if $ssh true < /dev/null 2>/dev/null; then up=yes; break; fi
+        [ "$(podman inspect -f '{{{{.State.Running}}' cmtest-qemu 2>/dev/null)" = true ] || break
+        sleep 5
+    done
+    [ -n "$up" ] || { echo "the test host did not come up:" >&2; podman logs cmtest-qemu >&2; tail -40 "$work/vm/console.log" >&2; exit 1; }
+
+    echo "== the browser"
+    (cd {{ quote(harness) }} && npm ci --no-audit --no-fund)
+    podman pull -q {{ playwright_image }} >/dev/null
+    CMTEST_IMAGE_FILE="$work/alpine-cloud.qcow2" just vm-check -n "$work/key" $groups
+
+[group('browser')]
+pw-vm script:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    cd {{ quote(harness) }}
+    modules=$(realpath node_modules)
+    exec podman run --pull=never --rm --name cmtest-pw --network=host --userns=keep-id --security-opt label=disable \
+        -e CMTEST_URL=https://127.0.0.1:29090 -e CMTEST_USER -e CMTEST_PASSWORD -e CMTEST_BRIDGE -e CMTEST_STEPS \
+        -e CMTEST_IMAGE_URL -e CMTEST_IMAGE -e CMTEST_ISO -e CMTEST_SSH_KEY -e CMTEST_MACHINES \
+        -v "$PWD":/w -v "$modules":"$modules":ro -w /w {{ playwright_image }} node /w/"$1"
+
+[group('browser')]
+pw-local script:
+    #!/usr/bin/env bash
+    set -uo pipefail
+    cd {{ quote(harness) }}
+    modules=$(realpath node_modules)
+    systemctl --user stop cmtest-cockpit 2>/dev/null; sleep .5
+    systemd-run --user -q --unit=cmtest-cockpit --collect systemd-socket-activate -E XDG_RUNTIME_DIR -E DBUS_SESSION_BUS_ADDRESS \
+        -E HOME -E USER -E PATH -E LANG -l "$XDG_RUNTIME_DIR/cmtest-cockpit.sock" /usr/libexec/cockpit-ws --no-tls --local-session=cockpit-bridge
+    sleep 1
+    proxy='const n=require("net");n.createServer(c=>{const u=n.connect("/ck.sock");c.pipe(u);u.pipe(c);c.on("error",()=>u.destroy());u.on("error",()=>c.destroy())}).listen(9999,"127.0.0.1")'
+    podman run --pull=never --rm --name cmtest-pw --network=none --userns=keep-id --security-opt label=disable \
+        -e CMTEST_LIVE_HOST -e CMTEST_STEPS -v "$XDG_RUNTIME_DIR/cmtest-cockpit.sock:/ck.sock" -v "$PWD":/w \
+        -v "$modules":"$modules":ro -w /w {{ playwright_image }} sh -c 'node -e "$1" & shift; exec node "$@"' sh "$proxy" /w/"$1"
+    rc=$?
+    systemctl --user stop cmtest-cockpit 2>/dev/null
+    exit $rc
+
+[group('vm')]
+vm-check *args:
+    #!/bin/sh
+    set -u
+
+    top={{ quote(root) }}
+    cd {{ quote(invocation_directory()) }}
+    deploy=yes
+    if [ "${1:-}" = -n ]; then deploy=no; shift; fi
+    if [ $# -lt 1 ] || [ ! -r "$1" ]; then
+        cat >&2 <<'USAGE'
+    usage: just vm-check [-n] KEY [GROUP...]
+      KEY    the private key for root on the test host, as given to vm-build
+      GROUP  firewall, network (both when none is named), containers, vms, limited, foreign, or clean to only
+             remove what tests left behind.  containers needs the test host to reach docker.io.  vms serves a disk
+             image to the test host from here: CMTEST_IMAGE_FILE, by default alpine-cloud.qcow2 next to KEY, an
+             Alpine cloud image with cloud-init (see vm-ci).  limited looks at every page as "viewer", who has no
+             administrative access.  foreign is for the nm test host (vm-build VARIANT), where NetworkManager and
+             firewalld run; the other groups are for the networkd one.
+      -n     do not put the builds of dist/ and dist-nftables/ on the test host first
+    The pages are used as the ordinary user "admin", who asks for administrative access, when the test host has
+    that user, and as root on a test host from before there was one.  CMTEST_USER and CMTEST_PASSWORD name
+    someone else.
+    USAGE
+        exit 2
+    fi
+    key=$(realpath "$1"); shift
+    cd "$top"
+    groups=${*:-firewall network}
+    harness=${CMTEST_HARNESS:-$top/test/browser}
+    URL=https://127.0.0.1:29090
+    image_file=${CMTEST_IMAGE_FILE:-$(dirname "$key")/alpine-cloud.qcow2}
+    image_port=8008
+    image_pid=/tmp/cmtest-image-server.$(id -u).pid
+
+    vmport() { port=$1; shift; ssh -q -i "$key" -p "$port" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o IdentitiesOnly=yes -o ConnectTimeout=5 root@127.0.0.1 "$@"; }
+    vm() { vmport 29022 "$@"; }
+    vm2() { vmport 29122 "$@"; }
+
+    die() { echo "FAIL  $*" >&2; exit 1; }
+    note() { echo; echo "== $*"; }
+
+    page() {
+        note "$1: ${2:-}"
+        CMTEST_STEPS="${2:-}" just pw-vm "$1" < /dev/null || die "$1 ${2:-}"
+    }
+
+    host() {
+        what=$1; shift
+        if vm "$@" < /dev/null; then echo "ok        $what"; else die "$what"; fi
+    }
+
+    soon() {
+        what=$1; shift
+        for i in $(seq 60); do
+            if vm "$@" < /dev/null 2>/dev/null; then echo "ok        $what"; return; fi
+            sleep 0.5
+        done
+        die "$what"
+    }
+
+    web() {
+        for i in $(seq 60); do
+            if curl -ksS -m 5 -o /dev/null "$URL/" 2>/dev/null; then echo "ok        Cockpit answers"; return; fi
+            sleep 0.5
+        done
+        die "Cockpit does not answer on $URL"
+    }
+
+    traffic() {
+        vm sh /run/cmtest/fwnet2.sh expect || die "traffic is not filtered as it should be"
+    }
+
+    rules() { vm 'nft list table inet cockpit_nftables 2>&1' < /dev/null; }
+
+    undone() {
+        vm2 systemctl -q is-active "$1.timer" < /dev/null || die "the undo is not armed: $1.timer"
+        echo "ok        the undo is armed"
+        for i in $(seq 90); do
+            if ! vm2 systemctl -q is-active "$1.timer" "$1.service" < /dev/null; then
+                vm2 "! systemctl -q is-failed $1.service" < /dev/null || die "the undo failed: $(vm2 journalctl -n 20 --no-pager -o cat -u "$1.service" < /dev/null)"
+                vm2 test ! -e "$2" < /dev/null || die "the undo left $2 behind"
+                echo "ok        the host has undone the change"
+                return
+            fi
+            sleep 0.5
+        done
+        die "the undo did not run: $1"
+    }
+
+    cleanup() {
+        trap - EXIT INT TERM
+        note "cleaning up"
+        podman kill cmtest-pw >/dev/null 2>&1
+        [ ! -r "$image_pid" ] || { kill "$(cat "$image_pid")" 2>/dev/null; rm -f "$image_pid"; }
+        for port in 29122 29022; do
+            vmport $port sh -s <<'EOF' && return 0
+    systemctl stop 'cockpit-*-rollback.timer' 'cockpit-*-rollback.service' 2>/dev/null
+    rm -rf /run/cockpit-nftables/zones-rollback* /run/cockpit-machined/net-rollback*
+    [ ! -e /run/cmtest/fwnet2.sh ] || sh /run/cmtest/fwnet2.sh down
+    nft delete table inet cockpit_nftables 2>/dev/null
+    systemctl stop cockpit-nftables.service 2>/dev/null
+    systemctl disable cockpit-nftables.service 2>/dev/null
+    rm -f /etc/nftables/cockpit-nftables.nft /run/cockpit-nftables/zones.nft /run/cockpit-nftables/zones.check /etc/systemd/system/cockpit-nftables.service
+    systemctl daemon-reload
+    rm -rf /etc/systemd/network/*cmtest* /run/systemd/network/*cmtest* /etc/systemd/network/*-cockpit-enp0s* /run/systemd/network/*-cockpit-enp0s*
+    for link in $(ip -o link | sed -n 's/^[0-9]*: \(cmtest-[^:@]*\).*/\1/p'); do ip link del "$link" 2>/dev/null; done
+    for ns in $(ip netns | sed -n 's/^\(cmtest-[^ ]*\).*/\1/p'); do ip netns del "$ns"; done
+    networkctl reload
+    systemctl stop 'cmtest-*' 2>/dev/null
+    for m in $(machinectl list --no-legend 2>/dev/null | awk '$1 ~ /^cmtest-/ {print $1}'); do machinectl terminate "$m" 2>/dev/null; done
+    systemctl stop 'systemd-nspawn@cmtest-*' 'systemd-vmspawn@cmtest-*' 2>/dev/null
+    systemctl disable 'systemd-nspawn@cmtest-*' 'systemd-vmspawn@cmtest-*' 2>/dev/null
+    for f in /var/lib/machines/cmtest-* /var/lib/machines/.#cmtest-*; do [ ! -e "$f" ] || { chattr -i "$f" 2>/dev/null; rm -rf -- "$f"; }; done
+    rm -rf /etc/systemd/nspawn/cmtest-*.nspawn /etc/systemd/system/systemd-nspawn@cmtest-*.service.d /etc/systemd/system/systemd-vmspawn@cmtest-*.service.d \
+        /var/lib/cockpit-machined/images/cmtest-* /var/lib/cockpit-machined/creating/cmtest-* /var/lib/cockpit-machined/disks/cmtest-* /var/tmp/cmtest-*
+    systemctl daemon-reload
+    systemctl reset-failed 'cmtest-*' 'cockpit-*-rollback.*' 'systemd-nspawn@cmtest-*' 'systemd-vmspawn@cmtest-*' 2>/dev/null
+    for d in /run/cockpit-machined/downloads/cmtest-*; do [ -d "$d" ] && systemctl stop "$(cat "$d/unit")" 2>/dev/null; rm -rf "$d"; done
+    rm -rf /run/cmtest /run/cmtest-fwnet2
+    true
+    EOF
+        done
+        echo "FAIL  the test host could not be cleaned up: it does not answer on either card" >&2
+        return 1
+    }
+
+    leftovers() {
+        vm sh -s <<'EOF'
+    links=$(ip -o link) && namespaces=$(ip netns) && tables=$(nft list tables) &&
+        units=$(systemctl list-units --all --no-legend --plain 'cmtest-*' 'cockpit-*-rollback.*') || exit 3
+    {
+        printf '%s\n' "$links" | sed -n 's/^[0-9]*: \(cmtest-[^:@]*\).*/interface \1/p'
+        printf '%s\n' "$namespaces" | sed -n 's/^\(cmtest-[^ ]*\).*/namespace \1/p'
+        printf '%s\n' "$tables" | sed -n 's/^table inet cockpit_nftables$/the zones of the firewall/p'
+        ls -d /etc/nftables/cockpit-nftables.nft /run/cockpit-nftables/zones.nft /etc/systemd/system/cockpit-nftables.service \
+            /etc/systemd/network/*cmtest* /run/systemd/network/*cmtest* /etc/systemd/network/*-cockpit-enp0s* /run/systemd/network/*-cockpit-enp0s* \
+            /run/cockpit-nftables/zones-rollback /run/cockpit-machined/net-rollback /run/cmtest /run/cmtest-fwnet2 \
+            /var/lib/machines/cmtest-* /var/lib/machines/.#cmtest-* /etc/systemd/nspawn/cmtest-* /etc/systemd/system/systemd-nspawn@cmtest-* \
+            /etc/systemd/system/systemd-vmspawn@cmtest-* /var/lib/cockpit-machined/images/cmtest-* /var/lib/cockpit-machined/disks/cmtest-* \
+            /var/tmp/cmtest-* /run/cockpit-machined/downloads/cmtest-* 2>/dev/null
+        machinectl list --no-legend 2>/dev/null | awk '$1 ~ /^cmtest-/ {print "machine " $1}'
+        printf '%s\n' "$units" | sed '/^$/d; s/ .*//'
+        ! systemctl -q is-active cockpit-nftables.service || echo "cockpit-nftables.service, which is active"
+    } | sed 's/^/    /'
+    EOF
+    }
+
+    firewall() {
+        set -e
+        note "namespaces a and b behind the host, and listeners"
+        vm 'mkdir -p /run/cmtest && cat > /run/cmtest/fwnet2.sh' <<'FWNET2'
+    #!/bin/sh
+    set -u
+
+    LISTEN='
+    import socket, sys
+    s = socket.socket()
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    s.bind(("0.0.0.0", int(sys.argv[1])))
+    s.listen(16)
+    while True:
+        c, peer = s.accept()
+        try:
+            c.sendall((peer[0] + "\n").encode())
+        except OSError:
+            pass
+        c.close()
+    '
+
+    PROBE='
+    import socket, sys
+    try:
+        c = socket.create_connection((sys.argv[1], int(sys.argv[2])), timeout=3)
+    except OSError:
+        print("closed")
+        sys.exit(0)
+    if len(sys.argv) > 3:
+        c.settimeout(3)
+        try:
+            print("from=" + c.makefile().readline().strip())
+        except OSError:
+            print("from=")
+    else:
+        print("open")
+    '
+
+    state=/run/cmtest-fwnet2
+
+    case "$1" in
+    up)
+        mkdir -p $state
+        sysctl -n net.ipv4.ip_forward > $state/ip_forward
+        sysctl -q -w net.ipv4.ip_forward=1
+        for n in a b; do
+            [ $n = a ] && net=248 || net=247
+            ip netns add cmtest-ns$n
+            ip link add cmtest-v${n}0 type veth peer name eth0 netns cmtest-ns$n
+            ip addr add 172.31.$net.1/24 dev cmtest-v${n}0
+            ip link set cmtest-v${n}0 up
+            ip -n cmtest-ns$n addr add 172.31.$net.2/24 dev eth0
+            ip -n cmtest-ns$n link set eth0 up
+            ip -n cmtest-ns$n link set lo up
+            ip -n cmtest-ns$n route add default via 172.31.$net.1
+            systemd-run --quiet --collect --unit=cmtest-listen-$n -p NetworkNamespacePath=/run/netns/cmtest-ns$n python3 -c "$LISTEN" 8081
+        done
+        systemd-run --quiet --collect --unit=cmtest-listen-host python3 -c "$LISTEN" 8080
+        for i in $(seq 50); do
+            if ss -Hltn 'sport = :8080' | grep -q . &&
+               ip netns exec cmtest-nsa ss -Hltn 'sport = :8081' | grep -q . &&
+               ip netns exec cmtest-nsb ss -Hltn 'sport = :8081' | grep -q .; then exit 0; fi
+            sleep 0.1
+        done
+        echo "the listeners did not start" >&2
+        exit 1
+        ;;
+    down)
+        systemctl stop cmtest-listen-a cmtest-listen-b cmtest-listen-host 2>/dev/null
+        for n in a b; do ip link del cmtest-v${n}0 2>/dev/null; ip netns del cmtest-ns$n 2>/dev/null; done
+        if [ -e $state/ip_forward ]; then sysctl -q -w net.ipv4.ip_forward="$(cat $state/ip_forward)"; fi
+        rm -rf $state
+        ;;
+    a|b)
+        n=$1; shift
+        ip netns exec cmtest-ns$n "$@"
+        ;;
+    expect)
+        rc=0
+        while read -r from to port want; do
+            case "$from" in ''|'#'*) continue;; esac
+            case "$to" in
+            host) [ $from = a ] && addr=172.31.248.1 || addr=172.31.247.1;;
+            a) addr=172.31.248.2;;
+            b) addr=172.31.247.2;;
+            *) addr=$to;;
+            esac
+            case "$want" in from=*) peer=peer;; *) peer=;; esac
+            got=$(ip netns exec cmtest-ns$from python3 -c "$PROBE" $addr $port $peer < /dev/null)
+            if [ "$got" = "$want" ]; then
+                echo "ok        $from -> $to:$port $got"
+            else
+                echo "MISMATCH  $from -> $to:$port is $got, and should be $want"
+                rc=1
+            fi
+        done
+        exit $rc
+        ;;
+    *)
+        echo "usage: sh fwnet2.sh up|down|a CMD...|b CMD...|expect" >&2
+        exit 2
+        ;;
+    esac
+    FWNET2
+        vm sh /run/cmtest/fwnet2.sh up < /dev/null
+        all_open() {
+            traffic <<'EOF'
+    a host 22 open
+    a host 8080 from=172.31.248.2
+    b host 8080 from=172.31.247.2
+    a b 8081 from=172.31.248.2
+    b a 8081 from=172.31.247.2
+    EOF
+        }
+        no_zones() {
+            host "the zones are not loaded" '! nft list table inet cockpit_nftables 2>/dev/null'
+            host "the unit that loads the zones at boot is not active" '! systemctl -q is-active cockpit-nftables.service'
+            host "no file of the zones is left" '! ls /etc/nftables/cockpit-nftables.nft /run/cockpit-nftables/zones.nft /etc/systemd/system/cockpit-nftables.service 2>/dev/null'
+            all_open
+        }
+        refused() {
+            before=$(rules)
+            page "$1" "$2"
+            [ "$(rules)" = "$before" ] || die "the change that was refused changed the rules"
+            echo "ok        the rules are as they were"
+        }
+        all_open
+
+        page tfw.mjs add
+        traffic <<'EOF'
+    a host 22 closed
+    a host 8080 closed
+    a b 8081 closed
+    b host 8080 open
+    b a 8081 open
+    EOF
+        page tfw.mjs allow
+        traffic <<'EOF'
+    a host 22 open
+    a host 8080 open
+    a host 9090 closed
+    a b 8081 closed
+    EOF
+        page tfw.mjs perm
+        host "the zones are kept for good" 'test -s /etc/nftables/cockpit-nftables.nft && test ! -e /run/cockpit-nftables/zones.nft && systemctl -q is-enabled cockpit-nftables.service && systemctl -q is-active cockpit-nftables.service'
+        traffic <<'EOF'
+    a host 22 open
+    a host 8080 open
+    a host 9090 closed
+    b host 9090 open
+    EOF
+        refused tfw.mjs lock
+        web
+        page tfw.mjs delete
+        no_zones
+
+        page tfw.mjs abandon
+        host "the abandoned change is on the host" 'grep -q cmtest_gone /etc/nftables/cockpit-nftables.nft && nft list table inet cockpit_nftables >/dev/null'
+        undone cockpit-nftables-zones-rollback /run/cockpit-nftables/zones-rollback
+        no_zones
+        web
+
+        page tfwd.mjs ab
+        traffic <<'EOF'
+    a b 8081 from=172.31.248.2
+    b a 8081 closed
+    a host 8080 closed
+    b host 8080 closed
+    EOF
+        page tfwd.mjs nat
+        traffic <<'EOF'
+    a b 8081 from=172.31.247.1
+    b a 8081 closed
+    EOF
+        page tfwd.mjs block
+        traffic <<'EOF'
+    a b 8081 closed
+    b a 8081 closed
+    EOF
+        page tfwd.mjs up
+        web
+        traffic <<'EOF'
+    a b 8081 from=172.31.247.1
+    b a 8081 closed
+    a host 8080 closed
+    EOF
+        refused tfwd.mjs lock
+        web
+        page tfwd.mjs clean
+        no_zones
+
+        page tfwr.mjs src
+        traffic <<'EOF'
+    a host 8080 open
+    a host 22 closed
+    b host 22 open
+    EOF
+        page tfwr.mjs rest
+        web
+        traffic <<'EOF'
+    a host 8080 open
+    a host 22 closed
+    b host 22 open
+    b host 9090 open
+    b host 8080 closed
+    a b 8081 closed
+    b a 8081 closed
+    EOF
+        refused tfwr.mjs restlock
+        page tfwr.mjs restok
+        web
+        traffic <<'EOF'
+    b host 22 open
+    b host 9090 closed
+    EOF
+        page tfwr.mjs fwd
+        traffic <<'EOF'
+    a b 8081 from=172.31.247.1
+    b a 8081 closed
+    EOF
+        page tfwr.mjs clean
+        no_zones
+        page tfwr.mjs overlap
+        traffic <<'EOF'
+    a host 8080 open
+    a host 22 open
+    b host 22 closed
+    b host 8080 closed
+    EOF
+        page tfwr.mjs clean
+        no_zones
+        page tfwlook.mjs look
+        vm sh /run/cmtest/fwnet2.sh down < /dev/null
+    }
+
+    network() {
+        set -e
+        files() { vm 'ls /etc/systemd/network /run/systemd/network' < /dev/null; }
+        before=$(files)
+        page tnet.mjs look
+
+        page tnetw.mjs add
+        soon "cmtest-br1 has its address" 'ip -br addr show cmtest-br1 | grep -q 172.31.251.1/24'
+        host "cmtest-br1 is there until the next boot" 'ls /run/systemd/network/*cmtest-br1.netdev >/dev/null && ! ls /etc/systemd/network/*cmtest-br1.* 2>/dev/null'
+        page tnetw.mjs edit
+        soon "cmtest-br1 has the new address and MTU" 'ip -br addr show cmtest-br1 | grep -q 172.31.252.1/24 && ip link show cmtest-br1 | grep -q "mtu 1400"'
+        page tnetw.mjs "dup vlan bond look"
+        soon "the VLAN and the bond are there" 'ip -d link show cmtest-v10 | grep -q "vlan.* id 10" && ip -d link show cmtest-bd0 | grep -q bond'
+        page tnetw.mjs perm
+        host "cmtest-br1 is kept for good" 'ls /etc/systemd/network/*cmtest-br1.netdev /etc/systemd/network/*cmtest-br1.network >/dev/null && ! ls /run/systemd/network/*cmtest-br1.netdev /run/systemd/network/*cmtest-br1.network 2>/dev/null'
+        page tnetw.mjs "delmore file"
+        soon "the VLAN and the bond are gone, and the interface of the file is there" '! ip link show cmtest-v10 2>/dev/null && ! ip link show cmtest-bd0 2>/dev/null && ip link show cmtest-dm0 >/dev/null'
+        page tnetw.mjs "delfile delete"
+        soon "no interface of the tests is left" '! ip -o link | grep -q cmtest-'
+        [ "$(files)" = "$before" ] || die "files of the tests are left: $(files)"
+        echo "ok        the files of systemd-networkd are as they were"
+
+        page tnetw.mjs abandon
+        host "the abandoned change is on the host" 'ip link show cmtest-br2 >/dev/null'
+        undone cockpit-machined-net-rollback /run/cockpit-machined/net-rollback
+        soon "the abandoned bridge is gone" '! ip link show cmtest-br2 2>/dev/null'
+        [ "$(files)" = "$before" ] || die "files of the abandoned change are left: $(files)"
+        web
+
+        page tvparent.mjs refused
+        host "a VLAN that every en* interface would ask for was not made" '! ip link show cmtest-v12 2>/dev/null'
+        page tvparent.mjs "parent vlan"
+        soon "the VLAN is on enp0s3 and nowhere else" 'ip -d link show cmtest-v12 | grep -q "vlan.* id 12" && ip -o link show cmtest-v12 | grep -q "cmtest-v12@enp0s3:"'
+        page tvparent.mjs clean
+        soon "the VLAN is gone and enp0s3 has its address" '! ip link show cmtest-v12 2>/dev/null && ip -br -4 addr show enp0s3 | grep -q 10.0.3.15/24'
+        [ "$(files)" = "$before" ] || die "files of the tests are left: $(files)"
+
+        vm 'ip link add cmtest-tk0 type dummy && ip link set cmtest-tk0 up &&
+            ip addr add 172.31.241.1/24 dev cmtest-tk0 && ip addr add fd00:cafe::1/64 dev cmtest-tk0 nodad &&
+            ip route add 198.51.100.0/24 via 172.31.241.254 dev cmtest-tk0 &&
+            ip route add 203.0.113.0/24 dev cmtest-tk0 table 100 && ip -6 route add fd00:beef::/64 dev cmtest-tk0 table 100' < /dev/null ||
+            die "cmtest-tk0 could not be set up"
+        held() {
+            vm 'ip -o addr show dev cmtest-tk0 scope global | awk "{print \$3, \$4}"; ip route show table all type unicast dev cmtest-tk0
+                ip -6 route show table all type unicast dev cmtest-tk0 | grep -v "^fe80"' < /dev/null
+        }
+        had=$(held)
+        page ttake.mjs take
+        host "systemd-networkd has taken cmtest-tk0 over" 'ip -br addr show cmtest-tk0 | grep -q 172.31.242.1/24 && ! ip -br addr show cmtest-tk0 | grep -q 172.31.241.1/24'
+        undone cockpit-machined-net-rollback /run/cockpit-machined/net-rollback
+        for i in $(seq 30); do [ "$(held)" = "$had" ] && break; sleep 1; done
+        [ "$(held)" = "$had" ] || die "cmtest-tk0 did not get back what it had: $had -- now: $(held)"
+        echo "ok        cmtest-tk0 has its addresses and its routes back, in every table"
+        [ "$(files)" = "$before" ] || die "files of the takeover are left: $(files)"
+        vm 'ip link del cmtest-tk0' < /dev/null
+        web
+
+        page ttake.mjs dhcp
+        host "a bridge without ports of its own does not hold up systemd-networkd-wait-online" \
+            '/usr/lib/systemd/systemd-networkd-wait-online --timeout=30'
+        vm 'mkdir -p /run/cmtest && cat > /run/cmtest/dhcp-dns.py' <<'DHCPDNS'
+    """Ask the DHCP server on the other side of an interface for an address, and print the DNS servers of its offer,
+    one to a line.  For vm-check, in a network namespace: python3 dhcp-dns.py INTERFACE"""
+    import random
+    import socket
+    import struct
+    import sys
+
+    ifname = sys.argv[1]
+    with open("/sys/class/net/%s/address" % ifname) as f:
+        mac = bytes.fromhex(f.read().strip().replace(":", ""))
+    xid = random.getrandbits(32)
+    packet = struct.pack("!BBBBIHH4s4s4s4s16s64s128s", 1, 1, 6, 0, xid, 0, 0x8000,
+                         bytes(4), bytes(4), bytes(4), bytes(4), mac + bytes(10), bytes(64), bytes(128))
+    packet += b"\x63\x82\x53\x63" + bytes([53, 1, 1, 55, 2, 1, 6, 255])
+
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, ifname.encode())
+    s.bind(("0.0.0.0", 68))
+    s.settimeout(2)
+    for attempt in range(10):
+        s.sendto(packet, ("255.255.255.255", 67))
+        try:
+            while True:
+                reply = s.recv(4096)
+                if len(reply) < 240 or struct.unpack("!I", reply[4:8])[0] != xid:
+                    continue
+                options = reply[240:]
+                i = 0
+                while i < len(options) and options[i] != 255:
+                    if options[i] == 0:
+                        i += 1
+                        continue
+                    code, size = options[i], options[i + 1]
+                    if code == 6:
+                        value = options[i + 2:i + 2 + size]
+                        for j in range(0, size, 4):
+                            print(".".join(str(b) for b in value[j:j + 4]))
+                        sys.exit(0)
+                    i += 2 + size
+                print("no DNS servers in the offer", file=sys.stderr)
+                sys.exit(1)
+        except socket.timeout:
+            pass
+    print("no offer", file=sys.stderr)
+    sys.exit(1)
+    DHCPDNS
+        vm 'ip netns add cmtest-dh && ip link add cmtest-q0 type veth peer name cmtest-qc netns cmtest-dh &&
+            ip link set cmtest-q0 up && ip -n cmtest-dh link set lo up && ip -n cmtest-dh link set cmtest-qc up &&
+            ip -n cmtest-dh route add default dev cmtest-qc' < /dev/null
+        soon "cmtest-q0 is a port of cmtest-br4" '[ "$(basename "$(readlink /sys/class/net/cmtest-q0/master)")" = cmtest-br4 ]'
+        soon "the bridge hands out the DNS servers that it was given" \
+            '[ "$(ip netns exec cmtest-dh python3 /run/cmtest/dhcp-dns.py cmtest-qc | tr "\n" " ")" = "192.0.2.53 192.0.2.54 " ]'
+        page ttake.mjs nodns
+        soon "without DNS servers of its own it hands out those of the host" \
+            'd=$(ip netns exec cmtest-dh python3 /run/cmtest/dhcp-dns.py cmtest-qc | head -n 1); [ -n "$d" ] && [ "$d" != 192.0.2.53 ] && resolvectl dns | grep -qw "$d"'
+        page ttake.mjs clean
+        vm 'ip link del cmtest-q0; ip netns del cmtest-dh' < /dev/null
+        soon "cmtest-br4 is gone" '! ip link show cmtest-br4 2>/dev/null'
+        [ "$(files)" = "$before" ] || die "files of the bridge are left: $(files)"
+
+        address=$(vm 'ip -br -4 addr show enp0s2' < /dev/null)
+        note "tcut.mjs: cut"
+        CMTEST_STEPS=cut just pw-vm tcut.mjs < /dev/null & cut=$!
+        for i in $(seq 120); do
+            if vm2 'ip -br -4 addr show enp0s2 | grep -q 10.0.2.99/24' < /dev/null; then break; fi
+            sleep 0.25
+        done
+        vm2 'ip -br -4 addr show enp0s2 | grep -q 10.0.2.99/24' < /dev/null || die "the change of tcut.mjs did not reach the host"
+        echo "ok        the host is cut off on enp0s2"
+        undone cockpit-machined-net-rollback /run/cockpit-machined/net-rollback
+        wait $cut || die "tcut.mjs cut"
+        for i in $(seq 60); do
+            if [ "$(vm2 'ip -br -4 addr show enp0s2' < /dev/null)" = "$address" ]; then break; fi
+            sleep 0.5
+        done
+        [ "$(vm2 'ip -br -4 addr show enp0s2' < /dev/null)" = "$address" ] || die "enp0s2 did not get its address back: $(vm2 'ip -br -4 addr show enp0s2' < /dev/null)"
+        echo "ok        enp0s2 has its address back"
+        [ "$(files)" = "$before" ] || die "files of the change are left: $(files)"
+        web
+        page tnet.mjs look
+    }
+
+    containers() {
+        set -e
+        page tcont.mjs "pull create details"
+        host "cmtest-c1 runs" 'machinectl show cmtest-c1 -p State --value | grep -qx running'
+        host "its settings are only for root" '[ "$(stat -c %a /etc/systemd/nspawn/cmtest-c1.nspawn)" = 600 ]'
+        host "the shell of the console has the system call filters of the container" \
+            'l=$(machinectl show cmtest-c1 -p Leader --value); grep -q "^Seccomp:[[:space:]]*2" /proc/$l/status && [ "$(grep ^Seccomp /proc/$l/status)" = "$(cat /proc/$l/root/cmtest-seccomp)" ]'
+        page tcont.mjs "stop rename start restart env forcestop"
+        page tcont.mjs "fail delbad delete"
+        host "the containers are gone with their settings" '! ls -d /var/lib/machines/cmtest-c1* /var/lib/machines/cmtest-bad* /etc/systemd/nspawn/cmtest-c1.nspawn /etc/systemd/system/systemd-nspawn@cmtest-c1.service.d 2>/dev/null'
+        page tcont.mjs "repull imgdelete"
+        host "the image is gone" '! ls -d /var/lib/machines/cmtest-alpine* /var/lib/cockpit-machined/images/cmtest-alpine 2>/dev/null'
+
+        page tboot.mjs "pull create look"
+        host "cmtest-b1 boots and starts at boot" 'machinectl show cmtest-b1 -p State --value | grep -qx running && systemctl -q is-enabled systemd-nspawn@cmtest-b1.service'
+        page tforce.mjs
+        host "cmtest-b1 is gone" '! ls -d /var/lib/machines/cmtest-b1* /etc/systemd/nspawn/cmtest-b1.nspawn 2>/dev/null && ! systemctl -q is-enabled systemd-nspawn@cmtest-b1.service 2>/dev/null'
+        page tcontclean.mjs clean
+
+        vm 'systemd-run --quiet --unit=cmtest-lock flock /var/lib/machines/.cockpit-machined.lock sleep 600' < /dev/null
+        soon "the host holds the lock of downloads" 'systemctl -q is-active cmtest-lock && ! flock -n /var/lib/machines/.cockpit-machined.lock true'
+        page tpullbg.mjs start
+        host "both downloads wait in scopes of their own, with the page closed" \
+            'for n in cmtest-bg cmtest-bgc; do systemctl -q is-active "$(cat /run/cockpit-machined/downloads/$n/unit)" || exit 1; done; ! machinectl show-image cmtest-bg 2>/dev/null'
+        page tpullbg.mjs "waiting cancel"
+        soon "the cancelled download left nothing" '! ls -d /run/cockpit-machined/downloads/cmtest-bgc /var/lib/machines/cmtest-bgc* 2>/dev/null && ! systemctl list-units --no-legend "cockpit-machined-download-cmtest-bgc-*" | grep -q .'
+        vm 'systemctl stop cmtest-lock' < /dev/null
+        for i in $(seq 120); do vm 'machinectl show-image cmtest-bg' < /dev/null >/dev/null 2>&1 && break; sleep 1; done
+        host "cmtest-bg came while no page was open, and where it came from is kept" \
+            'machinectl show-image cmtest-bg >/dev/null && [ "$(head -n 1 /var/lib/cockpit-machined/images/cmtest-bg)" = docker.io/library/alpine:latest ]'
+        page tpullbg.mjs "look delete"
+        host "cmtest-bg is gone, and its download is off the list" '! machinectl show-image cmtest-bg 2>/dev/null && ! ls -d /run/cockpit-machined/downloads/cmtest-* 2>/dev/null'
+    }
+
+    vms() {
+        set -e
+        [ -r "$image_file" ] || die "no disk image to serve: $image_file (CMTEST_IMAGE_FILE)"
+        python3 -m http.server "$image_port" --bind 127.0.0.1 --directory "$(dirname "$image_file")" >/dev/null 2>&1 &
+        echo $! > "$image_pid"
+        export CMTEST_IMAGE_URL="http://10.0.2.2:$image_port/$(basename "$image_file")"
+        for i in $(seq 40); do vm "curl -fsI -o /dev/null $CMTEST_IMAGE_URL" < /dev/null && break; sleep 0.25; done
+        host "the test host can download the image" "curl -fsI -o /dev/null $CMTEST_IMAGE_URL"
+
+        page talp.mjs "create look"
+        host "cmtest-alp runs from its own disk" 'machinectl show cmtest-alp -p State --value | grep -qx running && test -f /var/lib/machines/cmtest-alp.raw'
+        page tdev.mjs "off adddisk addbad rmdisk netuser nettap run lease"
+        page talp2.mjs "serial shut-down delete"
+        host "cmtest-alp is gone with its disks and settings" '! ls -d /var/lib/machines/cmtest-alp* /etc/systemd/system/systemd-vmspawn@cmtest-alp.service.d 2>/dev/null'
+
+        vm 'mkdir -p /run/cmtest && rm -f /run/cmtest/fu-key* && ssh-keygen -q -t ed25519 -N "" -f /run/cmtest/fu-key' < /dev/null
+        CMTEST_SSH_KEY=$(vm cat /run/cmtest/fu-key.pub < /dev/null)
+        export CMTEST_SSH_KEY
+        rm -f "$harness/first-ip.txt"
+        page tfirst.mjs "refused create"
+        vm sh -s <<'EOF' || die "the seed of cmtest-fu is not as it should be"
+    set -e
+    f=/var/lib/cockpit-machined/disks/cmtest-fu/cloud-init-seed.img
+    [ "$(stat -c %a "$f")" = 600 ]
+    [ "$(blkid -s LABEL -o value "$f")" = CIDATA ]
+    grep -qF "extra-drive=raw:$f" /etc/systemd/system/systemd-vmspawn@cmtest-fu.service.d/50-cockpit.conf
+    d=$(mktemp -d)
+    trap 'rmdir "$d"; rm -f "$d.out"' EXIT
+    unshare -m sh -ec 'mount -o loop,ro "$1" "$2"; cat "$2/meta-data" "$2/user-data"' sh "$f" "$d" > "$d.out"
+    grep -qx 'local-hostname: "cmtest-fu"' "$d.out"
+    grep -qx '  - name: "anna"' "$d.out"
+    grep -qE '^    hashed_passwd: "\$6\$[^"]+"$' "$d.out"
+    ! grep -q cmtest-pw "$d.out"
+    EOF
+        echo "ok        cmtest-fu has a seed for root only, called CIDATA, with anna and the hash of her password"
+        page tfirst.mjs address
+        ssh="ssh -q -i /run/cmtest/fu-key -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o BatchMode=yes -o ConnectTimeout=5"
+        address=
+        for i in $(seq 60); do
+            for a in $(cat "$harness/first-ip.txt") $(vm 'networkctl status vt-cmtest-fu --no-pager 2>/dev/null' < /dev/null | sed -n 's/.* \([0-9][0-9.]*\) (to .*/\1/p'); do
+                if vm "$ssh anna@$a true" < /dev/null; then address=$a; break 2; fi
+            done
+            sleep 3
+        done
+        [ -n "$address" ] || die "anna cannot log into cmtest-fu with her key"
+        echo "ok        anna logs into cmtest-fu with her key"
+        page tfirst.mjs address
+        [ "$(cat "$harness/first-ip.txt")" = "$address" ] || die "the page shows $(cat "$harness/first-ip.txt") for cmtest-fu, which is at $address"
+        echo "ok        the page shows the address of cmtest-fu"
+        host "anna has the password that was given" \
+            "(sleep 2; echo cmtest-pw; sleep 3) | timeout 20 $ssh -tt anna@$address \"su anna -c 'echo the-password-is-right'\" | grep -q the-password-is-right"
+        unset CMTEST_SSH_KEY
+        page tfirst.mjs delete
+        host "cmtest-fu is gone with its seed" '! ls -d /var/lib/machines/cmtest-fu* /var/lib/cockpit-machined/disks/cmtest-fu /etc/systemd/system/systemd-vmspawn@cmtest-fu.service.d 2>/dev/null'
+
+        vm 'curl -fsS -o /var/tmp/cmtest-image.qcow2 '"$CMTEST_IMAGE_URL" < /dev/null
+        export CMTEST_IMAGE=/var/tmp/cmtest-image.qcow2
+        page t6.mjs "cancel-import import-edit import-runs force-off-delete"
+        host "cmtest-imp is gone, and so is what the cancelled import began, with its settings" \
+            '! ls -d /var/lib/machines/cmtest-imp* /var/lib/machines/cmtest-can2* /etc/systemd/system/systemd-vmspawn@cmtest-can2.service.d /etc/systemd/system/systemd-vmspawn@cmtest-imp.service.d 2>/dev/null'
+        page t7.mjs delete
+    }
+
+    limited() {
+        set -e
+        if ! vm id viewer < /dev/null >/dev/null 2>&1; then
+            vm 'useradd -M -d /var/home/viewer viewer && echo viewer:cmtest | chpasswd 2>/dev/null && install -d -m 0700 -o viewer -g viewer /var/home/viewer' < /dev/null
+            [ $deploy = no ] || just vm-deploy "$key"
+        fi
+        state() { vm 'nft -s list ruleset; ls /etc/systemd/network /run/systemd/network /etc/systemd/nspawn /var/lib/machines; machinectl list --no-legend' < /dev/null 2>&1; }
+        before=$(state)
+        CMTEST_USER=viewer CMTEST_PASSWORD=cmtest page tlimited.mjs
+        [ "$(state)" = "$before" ] || die "the host changed while somebody without administrative access looked"
+        echo "ok        the host is as it was"
+    }
+
+    foreign() {
+        set -e
+        host "NetworkManager and firewalld run on this test host (the nm VARIANT of vm-build)" 'systemctl -q is-active NetworkManager firewalld'
+        vm 'ip link add cmtest-va0 type dummy && ip link set cmtest-va0 up' < /dev/null
+        page tforeign.mjs fw
+        page tforeign.mjs zone
+        host "the zone is loaded beside firewalld" 'nft list table inet cockpit_nftables >/dev/null && nft list table inet firewalld >/dev/null && systemctl -q is-active firewalld'
+        page tforeign.mjs clean
+        host "the zones are gone and firewalld filters as before" '! nft list table inet cockpit_nftables 2>/dev/null && nft list table inet firewalld >/dev/null && systemctl -q is-active firewalld'
+        page tforeign.mjs net
+        host "NetworkManager still has enp0s2, and systemd-networkd no file for it" 'nmcli -t -f DEVICE,STATE device | grep -qx enp0s2:connected && ! ls /etc/systemd/network/*enp0s2* /run/systemd/network/*enp0s2* 2>/dev/null'
+        vm 'ip link del cmtest-va0' < /dev/null
+    }
+
+    command -v podman >/dev/null && command -v curl >/dev/null || { echo "podman and curl are needed" >&2; exit 2; }
+    [ -d "$harness/node_modules/playwright-core" ] || { echo "run npm ci in $harness first" >&2; exit 2; }
+    vm true < /dev/null || { echo "the test host does not answer on port 29022: start it with just vm-run" >&2; exit 2; }
+
+    if [ "$groups" = clean ]; then
+        cleanup || exit 1
+        left=$(leftovers) || { echo "FAIL  the test host could not be checked" >&2; exit 1; }
+        [ -z "$left" ] || { echo "still there:"; echo "$left"; exit 1; }
+        exit 0
+    fi
+
+    if [ -z "${CMTEST_USER:-}" ] && vm id -u admin < /dev/null >/dev/null 2>&1; then CMTEST_USER=admin; fi
+    export CMTEST_USER="${CMTEST_USER:-root}"
+    echo "The pages are used as $CMTEST_USER"
+
+    if ! left=$(leftovers); then
+        echo "The test host could not be checked for things of an earlier run" >&2
+        exit 2
+    fi
+    if [ -n "$left" ]; then
+        echo "The test host has things of an earlier run:" >&2
+        echo "$left" >&2
+        echo "Remove them with: just vm-check $key clean" >&2
+        exit 2
+    fi
+
+    if [ $deploy = yes ]; then
+        [ -e "$top/dist/manifest.json" ] && [ -e "$top/dist-nftables/manifest.json" ] || { echo "build first: just build production" >&2; exit 2; }
+        note "deploying the builds"
+        just vm-deploy "$key" || exit 1
+    fi
+
+    trap cleanup EXIT
+    trap 'exit 1' INT TERM
+    failed=
+    for group in $groups; do
+        case "$group" in
+        firewall|network|containers|vms|limited|foreign)
+            ($group)
+            [ $? -eq 0 ] || failed="$failed $group"
+            ;;
+        *) echo "no group called $group" >&2; failed="$failed $group";;
+        esac
+    done
+    cleanup || failed="$failed cleanup"
+    if ! left=$(leftovers); then
+        echo "FAIL  the test host could not be checked for what the tests left behind"
+        failed="$failed leftovers"
+    elif [ -n "$left" ]; then
+        echo "FAIL  left on the test host:"
+        echo "$left"
+        failed="$failed leftovers"
+    fi
+    echo
+    if [ -n "$failed" ]; then
+        echo "FAILED:$failed"
+        exit 1
+    fi
+    echo "PASSED: $groups"
+
+[group('vm')]
+vm-check-test:
+    #!/bin/sh
+    set -u
+    tmp=$(mktemp -d "${TMPDIR:-/tmp}/cmtest-check-XXXXXX")
+    trap 'rm -rf "$tmp"' EXIT
+
+    mkdir -p "$tmp/harness/node_modules/playwright-core" "$tmp/bin"
+    touch "$tmp/key"
+
+    cat > "$tmp/bin/ssh" <<'EOF'
+    #!/bin/sh
+    calls=$(cat "$STATE/calls" 2>/dev/null || echo 0)
+    echo $((calls + 1)) > "$STATE/calls"
+    script=$(cat)
+    case "$*" in *" sh -s") scripted=yes ;; *) scripted=no ;; esac
+    case $HOST in
+    gone) [ "$calls" -eq 0 ] || exit 255 ;;
+    dirty) case $script in *list-units*) echo "    interface cmtest-br1" ;; esac ;;
+    blind) case $script in *list-units*) exit 3 ;; esac ;;
+    late) [ ! -e "$STATE/paged" ] || [ $scripted = no ] || exit 255 ;;
+    lateblind) [ ! -e "$STATE/paged" ] || case $script in *list-units*) exit 3 ;; esac ;;
+    esac
+    case "$*" in *"is-active "*.timer" "*.service) exit 1 ;; esac
+    exit 0
+    EOF
+    printf '#!/bin/sh\n[ "$1" != run ] || touch "$STATE/paged"\nexit 0\n' > "$tmp/bin/podman"
+    printf '#!/bin/sh\nexit 0\n' > "$tmp/bin/curl"
+    chmod +x "$tmp/bin/ssh" "$tmp/bin/podman" "$tmp/bin/curl"
+
+    failed=0
+    run() {
+        rm -f "$tmp/calls" "$tmp/paged"
+        HOST=$1 STATE=$tmp PATH="$tmp/bin:$PATH" CMTEST_HARNESS=$tmp/harness just vm-check -n "$tmp/key" "$2" > "$tmp/out" 2>&1
+    }
+    expect() {
+        want=$1; host=$2; group=$3
+        run "$host" "$group"
+        status=$?
+        if [ "$status" = "$want" ]; then
+            echo "ok    $group on a $host host exits with $status"
+        else
+            echo "FAIL  $group on a $host host exits with $status, not $want:"
+            sed 's/^/      /' "$tmp/out"
+            failed=1
+        fi
+    }
+
+    expect 0 clean clean
+    expect 1 dirty clean
+    expect 1 gone clean
+    expect 1 blind clean
+    expect 2 gone network
+    expect 2 blind network
+    expect 2 dirty network
+    expect 0 clean network
+    expect 1 late network
+    expect 1 lateblind network
+    exit $failed

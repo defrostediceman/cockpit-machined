@@ -1,0 +1,126 @@
+# SPDX-License-Identifier: LGPL-2.1-or-later
+#
+# Copyright (C) 2021 Red Hat, Inc.
+
+Name:           cockpit-machined
+Version:        %{VERSION}
+Release:        1%{?dist}
+Summary:        Cockpit user interface for systemd-machined containers and virtual machines
+License:        LGPL-2.1-or-later AND MIT AND MPL-2.0 AND 0BSD
+URL:            https://github.com/defrostediceman/cockpit-machined
+
+%if 0%{?fedora} >= 42
+%{!?rebuild_bundle: %define rebuild_bundle 1}
+%endif
+
+Source0: https://github.com/defrostediceman/%{name}/releases/download/v%{version}/%{name}-%{version}.tar.xz
+Source1: https://github.com/defrostediceman/%{name}/releases/download/v%{version}/%{name}-node-%{version}.tar.xz
+
+BuildArch:      noarch
+BuildRequires: libappstream-glib
+BuildRequires: gettext
+BuildRequires: systemd-rpm-macros
+%if 0%{?rebuild_bundle}
+BuildRequires: /usr/bin/node
+BuildRequires: nodejs-esbuild
+%endif
+
+Requires: cockpit-bridge >= 215
+Requires: systemd-container >= 261
+Requires: systemd-networkd
+Requires: iproute
+Requires: qemu-kvm-core
+Requires: qemu-device-display-virtio-vga
+Requires: (edk2-ovmf if qemu-system-x86-core)
+Requires: (edk2-aarch64 if qemu-system-aarch64-core)
+Recommends: swtpm
+Recommends: swtpm-tools
+Requires: python3
+Requires: openssl
+Requires: dosfstools
+Requires: procps-ng
+Requires: e2fsprogs
+Requires: util-linux-core
+Requires: findutils
+
+%{NPM_PROVIDES}
+
+%description
+Cockpit component for managing the containers and virtual machines that
+systemd-machined keeps track of, such as those of systemd-nspawn and
+systemd-vmspawn.
+
+%package -n cockpit-nftables
+Summary:        Cockpit user interface for a firewall of zones on nftables
+License:        LGPL-2.1-or-later AND MIT AND 0BSD
+Requires: cockpit-bridge >= 215
+Requires: nftables
+Requires: iproute
+Requires: gawk
+%{?systemd_requires}
+
+%{NPM_PROVIDES_NFTABLES}
+
+%description -n cockpit-nftables
+Cockpit component for a firewall with zones, as firewalld has them, that is
+one table of nftables in a plain file.  Nothing but nft runs on the host.
+
+%prep
+%setup -q -n %{name}
+%if 0%{?rebuild_bundle}
+%setup -q -D -T -a 1 -n %{name}
+%endif
+
+%build
+%if 0%{?rebuild_bundle}
+rm -rf dist
+NODE_ENV=production NODE_PATH=/usr/lib/node_modules:$(echo /usr/lib/node_modules_*) ./build.js
+%endif
+
+%install
+date=$(sed -n 2p .release)
+for page in machined nftables; do
+    [ $page = machined ] && dir=dist || dir=dist-nftables
+    metainfo=io.github.defrostediceman.cockpit_$page.metainfo.xml
+    mkdir -p %{buildroot}%{_datadir}/cockpit/$page %{buildroot}%{_datadir}/metainfo po/$page
+    cp -r $dir/* %{buildroot}%{_datadir}/cockpit/$page
+    ls po/$page | sed -n 's/\.po$//p' > po/$page/LINGUAS
+    msgfmt --xml -d po/$page --template $metainfo -o %{buildroot}%{_datadir}/metainfo/$metainfo
+    if [ -n "$date" ]; then
+        sed -i "s|^</component>|  <releases>\n    <release version=\"%{version}\" date=\"$date\"/>\n  </releases>\n</component>|" \
+            %{buildroot}%{_datadir}/metainfo/$metainfo
+    fi
+done
+install -D -m 644 packaging/cockpit-nftables.service %{buildroot}%{_unitdir}/cockpit-nftables.service
+
+%check
+appstream-util validate-relax --nonet %{buildroot}/%{_datadir}/metainfo/*
+
+%post -n cockpit-nftables
+%systemd_post cockpit-nftables.service
+
+%preun -n cockpit-nftables
+%systemd_preun cockpit-nftables.service
+if [ $1 -eq 0 ]; then
+    systemctl stop cockpit-nftables-zones-rollback.timer cockpit-nftables-zones-rollback.service >/dev/null 2>&1 || :
+    nft delete table inet cockpit_nftables >/dev/null 2>&1 || :
+    rm -rf /run/cockpit-nftables
+fi
+
+%postun -n cockpit-nftables
+%systemd_postun cockpit-nftables.service
+
+%files
+%doc README.md
+%license LICENSE dist/*.LEGAL.txt
+%{_datadir}/cockpit/machined
+%{_datadir}/metainfo/io.github.defrostediceman.cockpit_machined.metainfo.xml
+
+%files -n cockpit-nftables
+%doc README.md
+%license LICENSE dist-nftables/*.LEGAL.txt
+%{_datadir}/cockpit/nftables
+%{_datadir}/metainfo/io.github.defrostediceman.cockpit_nftables.metainfo.xml
+%{_unitdir}/cockpit-nftables.service
+
+%changelog

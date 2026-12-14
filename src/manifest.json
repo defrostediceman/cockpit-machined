@@ -1,0 +1,41 @@
+{
+  "priority": 0,
+  "requires": {
+       "cockpit": "215"
+  },
+  "conditions": [
+       {"path-exists": "/usr/lib/systemd/systemd-machined"}
+  ],
+  "menu": {
+     "index": {
+        "label": "Virtual machines (systemd)",
+        "path": "index.html",
+        "order": 61,
+        "keywords": [
+            {
+                "matches": ["vmspawn", "machined", "machinectl", "vm"]
+            }
+        ]
+     },
+     "containers": {
+        "label": "Containers (systemd)",
+        "path": "containers.html",
+        "order": 62,
+        "keywords": [
+            {
+                "matches": ["nspawn", "machined", "machinectl", "container", "image", "oci"]
+            }
+        ]
+     },
+     "network": {
+        "label": "Networking (systemd)",
+        "path": "network.html",
+        "order": 63,
+        "keywords": [
+            {
+                "matches": ["networkd", "networkctl", "bridge", "bond", "vlan", "interface", "dhcp"]
+            }
+        ]
+     }
+  }
+}

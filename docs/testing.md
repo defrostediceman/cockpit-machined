@@ -1,0 +1,111 @@
+# Testing
+
+| Level | Command | Needs |
+| --- | --- | --- |
+| Unit | `just unit` | Node |
+| Lint, type check, unit tests, build | `just check` | podman |
+| Browser, against a test VM | `just vm-check KEY` | KVM, podman, sudo |
+| The CI workflow | `just act` | podman |
+
+## Unit tests
+
+```sh
+just unit
+just unit test/unit/rollback.test.js
+```
+
+Tests live in `test/unit/NAME.test.js` and use `node:test` and
+`node:assert/strict`. They import the TypeScript sources directly. Each file
+is bundled with esbuild into `tmp/unit` and run with `node --test`.
+
+Only exported functions can be tested, so keep logic in the engine files,
+not the dialogs.
+
+### The Cockpit stub
+
+`test/unit/cockpit-stub.js` replaces the `cockpit` module. Each test file
+gets its own as `globalThis.cockpitStub`. By default every command succeeds
+with no output and every file is missing.
+
+| Member | Use |
+| --- | --- |
+| `stub.onSpawn(handler)` | Called with `(argv, options)`. Answer a command: output, `stub.fail({ exit_status, message })`, or `undefined` to pass |
+| `stub.files[path]` | What `cockpit.file(path).read()` returns |
+| `stub.onRead(handler)` | Called with `(path, options)`, returns the content |
+| `stub.spawns` | Every `cockpit.spawn` call, in order |
+| `stub.replaced` | Every `cockpit.file(path).replace()` |
+| `stub.calls` | Spawns and file operations in one list |
+| `stub.user` | What `cockpit.user()` returns |
+| `stub.reset()` | Clear all of it |
+
+`rollback.test.js` shows generated shell scripts run for real, with
+stand-ins for `systemctl` and `systemd-run`, and a mocked clock.
+
+## The test VM
+
+Changes that can cut a host off belong on a throwaway host. `test/vm` builds
+one: a Fedora bootc 45 image with both RPMs, systemd-networkd and nftables,
+and neither NetworkManager nor firewalld. It boots in QEMU with 2 GiB of
+memory.
+
+```sh
+just vm-build RPMDIR OUTDIR KEY.pub
+just vm-run OUTDIR
+just vm-deploy KEY
+```
+
+- `vm-build` builds the disk from the RPMs in `RPMDIR`, using sudo. The
+  `nm` variant has NetworkManager and firewalld instead.
+- `vm-run` boots it. Cockpit is on `https://127.0.0.1:29090` and SSH on port
+  29022, with a second interface on 29122.
+- `vm-deploy` copies the current `dist/` and `dist-nftables/` onto it.
+
+It needs KVM, and nested virtualisation for VMs inside it. The passwords are
+in `test/vm/Containerfile`: it is for tests only.
+
+## Browser tests
+
+`test/browser` has Playwright scripts that drive the pages. Run
+`npm ci` in that directory once.
+
+```sh
+just vm-check KEY
+just vm-check KEY firewall network containers vms limited
+just pw-vm tfwlook.mjs
+```
+
+`vm-check` runs groups of scripts and checks the host over SSH after each
+step:
+
+- real traffic through the firewall, between two network namespaces and the
+  host
+- refused changes leave the rules alone
+- unconfirmed changes are undone after 30 seconds
+
+Everything the tests create is named `cmtest*` and is removed afterwards.
+Run `just vm-check` with no arguments for the groups and options.
+
+`just pw-local` runs the read-only scripts (`tnet.mjs`, `tfwlook.mjs`)
+against your own Cockpit. All others refuse to run outside the test VM.
+
+### Writing a script
+
+- A script is a list of named steps, run by `steps()` in `lib.mjs`.
+  `CMTEST_STEPS` picks and orders them.
+- Wait for something on the page, or on the host with `hostHas()`. Avoid
+  fixed sleeps.
+- Name everything `cmtest*`, and clean up only what the script made.
+
+## CI
+
+CI runs on every pull request:
+
+1. Commit lint
+2. `just check`
+3. `just dry-run`
+4. `just vm-ci`, which builds the test VM from the PR's RPMs, boots it under
+   KVM and runs every browser test group
+
+`just act` runs the same workflow locally with
+[act](https://nektosact.com/). `just act check` runs one job, `just act list`
+lists them. It runs as your user, so only run it on code you trust.

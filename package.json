@@ -1,0 +1,63 @@
+{
+  "name": "machined",
+  "description": "Cockpit UI for systemd-machined containers and virtual machines",
+  "type": "module",
+  "repository": "https://github.com/defrostediceman/cockpit-machined",
+  "license": "LGPL-2.1-or-later",
+  "private": true,
+  "scripts": {
+    "watch": "./build.js -w",
+    "build": "./build.js",
+    "eslint": "eslint --max-warnings 0 build.js eslint.config.mjs src/ test/unit test/browser",
+    "eslint:fix": "eslint --fix build.js eslint.config.mjs src/ test/unit test/browser",
+    "stylelint": "stylelint 'src/**/*.{css,scss}'",
+    "stylelint:fix": "stylelint --fix 'src/**/*.{css,scss}'",
+    "unit": "just unit"
+  },
+  "devDependencies": {
+    "@eslint/js": "9.39.5",
+    "@types/novnc__novnc": "1.5.0",
+    "@types/react": "18.3.12",
+    "@types/react-dom": "18.3.1",
+    "@types/throttle-debounce": "5.0.2",
+    "esbuild": "0.28.2",
+    "esbuild-wasm": "0.28.2",
+    "eslint": "9.39.5",
+    "eslint-plugin-jsx-a11y": "6.10.2",
+    "eslint-plugin-react": "7.37.5",
+    "eslint-plugin-react-hooks": "5.2.0",
+    "globals": "17.15.0",
+    "neostandard": "0.14.2",
+    "stylelint": "18.2.0",
+    "stylelint-config-recommended-scss": "18.0.0",
+    "stylelint-config-standard-scss": "18.0.0",
+    "stylelint-formatter-pretty": "5.0.0",
+    "stylelint-use-logical": "3.0.0",
+    "typescript": "6.0.3",
+    "typescript-eslint": "8.75.0"
+  },
+  "dependencies": {
+    "@novnc/novnc": "1.5.0",
+    "@patternfly/patternfly": "6.7.0",
+    "@patternfly/react-core": "6.7.0",
+    "@patternfly/react-icons": "6.7.0",
+    "@patternfly/react-styles": "6.7.0",
+    "@patternfly/react-table": "6.7.0",
+    "@patternfly/react-tokens": "6.7.0",
+    "@xterm/addon-webgl": "0.19.0",
+    "@xterm/xterm": "6.0.0",
+    "argparse": "3.0.3",
+    "dequal": "2.0.3",
+    "esbuild-sass-plugin": "3.7.0",
+    "gettext-parser": "10.0.0",
+    "ipaddr.js": "2.5.0",
+    "react": "18.3.1",
+    "react-dom": "18.3.1",
+    "throttle-debounce": "5.0.2"
+  },
+  "overrides": {
+    "stylelint-use-logical": {
+      "stylelint": "$stylelint"
+    }
+  }
+}

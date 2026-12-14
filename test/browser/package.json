@@ -1,0 +1,8 @@
+{
+  "name": "cockpit-machined-browser-tests",
+  "private": true,
+  "license": "LGPL-2.1-or-later",
+  "dependencies": {
+    "playwright-core": "^1.49.1"
+  }
+}

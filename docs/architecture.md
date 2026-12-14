@@ -1,0 +1,52 @@
+# Architecture
+
+## Packages
+
+| Package | Pages | Source |
+| --- | --- | --- |
+| `cockpit-machined` | Virtual machines, Containers, Networking | `src/` except `src/nftables` |
+| `cockpit-nftables` | Firewall | `src/nftables`, `src/shared` |
+
+`build.js` bundles each package with esbuild, into `dist/` and
+`dist-nftables/`. `cockpit-nftables` imports nothing from the other package.
+ESLint enforces that.
+
+## Layers
+
+- **`src/machinedApi`**: everything that talks to the host. The rest of the
+  code sees only the types in `src/types.ts`.
+- **Pages**: React with PatternFly, as cockpit-machines and cockpit-podman.
+- **`src/nftables`**: the firewall engine and page, standalone.
+
+## How the pages talk to the host
+
+- [org.freedesktop.machine1](https://www.freedesktop.org/software/systemd/man/latest/org.freedesktop.machine1.html):
+  lists machines and images, sends change notifications, and runs operations
+  on them.
+- [org.freedesktop.systemd1](https://www.freedesktop.org/software/systemd/man/latest/org.freedesktop.systemd1.html):
+  starts `systemd-nspawn@.service` and `systemd-vmspawn@.service`, as
+  `machinectl start` does, and reads resource use.
+- The Varlink control socket of `systemd-vmspawn`, through `varlinkctl`:
+  shuts down virtual machines.
+- `machinectl shell` on a pty for container shells, because Cockpit's D-Bus
+  channel cannot carry the file descriptors that systemd-machined hands out.
+- Files under `/etc/systemd` and `/run/systemd`, written through
+  `cockpit.file`, for settings, drop-ins and networkd configuration.
+- `nft` for the firewall.
+
+## System and session
+
+Like cockpit-machines with libvirt, there are two connections: the system
+bus, and the logged-in user's session bus.
+
+## Version checks
+
+The pages check what the host supports instead of assuming. A missing unit
+template, D-Bus property or connection is left out of the UI rather than
+failing.
+
+## Changes that can cut you off
+
+Networking and firewall changes are applied with an undo armed on the host.
+If the page cannot confirm the change within 30 seconds, because the change
+cut the connection, the host restores the previous state by itself.

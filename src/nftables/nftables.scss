@@ -1,0 +1,13 @@
+// SPDX-License-Identifier: LGPL-2.1-or-later
+@use "ct-card.scss";
+@use "page.scss";
+
+// what the card says about the zones stands apart from their table
+#firewall-zones .pf-v6-c-card__body > .pf-v6-c-alert {
+  margin-block-end: var(--pf-t--global--spacer--md);
+}
+
+// the words of nft, which come in lines
+.firewall-unit-said {
+  white-space: pre-wrap;
+}

@@ -1,0 +1,21 @@
+{
+  "priority": 0,
+  "requires": {
+       "cockpit": "215"
+  },
+  "conditions": [
+       {"path-exists": "/usr/sbin/nft"}
+  ],
+  "menu": {
+     "index": {
+        "label": "Firewall (nftables)",
+        "path": "index.html",
+        "order": 64,
+        "keywords": [
+            {
+                "matches": ["nftables", "nft", "firewall", "zone", "port", "nat"]
+            }
+        ]
+     }
+  }
+}

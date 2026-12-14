@@ -1,0 +1,74 @@
+# cockpit-machined
+
+[Cockpit](https://cockpit-project.org/) pages for systemd: virtual machines
+with `systemd-vmspawn`, containers with `systemd-nspawn`, networking with
+systemd-networkd, and a firewall of zones on nftables.
+
+It is a fork of
+[cockpit-machines](https://github.com/cockpit-project/cockpit-machines) with
+libvirt replaced by systemd-machined. It installs next to cockpit-machines,
+not instead of it.
+
+## Highlights
+
+- **Virtual machines (systemd)**: create from a cloud image, an ISO or a
+  local disk, with a first user through cloud-init. VNC and serial consoles,
+  disks, networking, vCPUs and memory.
+- **Containers (systemd)**: pull OCI images or OS tarballs, then create,
+  run, inspect and open a shell in containers, with the dialogs of
+  cockpit-podman.
+- **Networking (systemd)**: bridges, bonds, VLANs, addresses, routes and DNS
+  for systemd-networkd, with an automatic undo if a change cuts you off.
+- **Firewall (nftables)**: zones as in firewalld, written to one plain
+  nftables file and loaded at boot. Nothing else runs on the host.
+
+The first three pages ship in `cockpit-machined`, the firewall in
+`cockpit-nftables`. Either package installs without the other.
+
+## Install
+
+Fedora 45 with Cockpit 215 or later and systemd 261 or later:
+
+```sh
+curl -fsSL https://api.github.com/repos/defrostediceman/cockpit-machined/releases/latest \
+  | grep -o 'https://[^"]*\.noarch\.rpm"' | tr -d '"' \
+  | xargs sudo dnf install -y
+```
+
+Log in to Cockpit again to see the pages. See [docs/install.md](docs/install.md)
+for a single package, a pinned version, checking signatures and installing
+from source.
+
+## Develop
+
+[just](https://just.systems) runs everything. `just` lists the recipes.
+
+| Recipe | What it does |
+| --- | --- |
+| `just build` | Fetch the Cockpit libraries and npm modules, build `dist/` and `dist-nftables/` |
+| `just watch` | Rebuild on every change |
+| `just devel-install` | Link the build into `~/.local/share/cockpit` |
+| `just unit` | Unit tests, no host needed |
+| `just check` | Lint, type check, unit tests and a production build, in a container |
+| `just vm-check KEY` | Browser tests against the test VM |
+| `just dry-run` | Build, check and sign a release without publishing it |
+| `just act` | Run the CI workflow locally |
+
+## Docs
+
+| Topic | |
+| --- | --- |
+| [Install](docs/install.md) | Packages, source installs, verifying downloads |
+| [Architecture](docs/architecture.md) | How the pages talk to systemd |
+| [Virtual machines](docs/vmspawn.md) | The `systemd-vmspawn` page |
+| [Containers](docs/nspawn.md) | The `systemd-nspawn` page |
+| [Networking](docs/networking.md) | The systemd-networkd page |
+| [Firewall](docs/firewall.md) | The nftables page |
+| [Development](docs/development.md) | Building, linting, translations |
+| [Testing](docs/testing.md) | Unit tests, the test VM, browser tests |
+| [Releases](docs/releases.md) | How releases are cut and signed |
+| [Security](SECURITY.md) | What runs as root, reporting a vulnerability |
+
+## Licence
+
+[LGPL-2.1-or-later](LICENSE), as cockpit-machines.
