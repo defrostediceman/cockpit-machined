@@ -1,7 +1,7 @@
 // A virtual machine cmtest-alp from a small image that is downloaded, and its details.
 // Needs CMTEST_IMAGE_URL (see vmlib.mjs).  talp2.mjs and tdev.mjs go on with the machine, and talp2.mjs deletes it.
 import { start, steps } from './lib.mjs';
-import { need, sshKey, dialogGone, state } from './vmlib.mjs';
+import { need, sshKey, dialogGone, state, GUEST } from './vmlib.mjs';
 const URL = need('CMTEST_IMAGE_URL');
 const t = await start();
 const { f, shot } = t;
@@ -16,7 +16,7 @@ await steps(t, 'alp', {
     },
     look: async () => {
         await f.click(K + '-name');
-        await f.locator(K + '-addresses').waitFor({ timeout: 90000 });
+        await f.locator(K + '-addresses').waitFor({ timeout: GUEST });
         await shot('alp-top');
         await f.locator(K + '-networks').scrollIntoViewIfNeeded();
         await shot('alp-net');

@@ -6,6 +6,9 @@
 export const D = '#create-vm-dialog';
 export const id = n => `#machine-${n}-system`;
 export const sshKey = process.env.CMTEST_SSH_KEY || '';
+// How long a guest may take to boot or shut down: two to four times as long on CI runners as on a
+// desktop.  A shutdown while it boots waits for the page to press the power button again, for 5 minutes.
+export const GUEST = 360000;
 
 // A setting that a script cannot do without
 export function need(name) {
