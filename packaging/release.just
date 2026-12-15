@@ -62,28 +62,12 @@ check:
         printf "\ncheck: passed\n"'
 
 [group('release')]
-commitlint from to="HEAD":
+commitlint from="origin/main" to="HEAD":
     #!/usr/bin/env bash
     set -euo pipefail
-    {{ _release_lib }}
-    mapfile -t run < <(volumes :ro)
-    range=(--from "$1" --to "$2")
-    if ! git rev-parse -q --verify "$1" >/dev/null; then
-        echo "$1 does not exist: $2 is the first commit, so its message alone is checked"
-        exec < <(git log -1 --format=%B "$2")
-        range=()
-        run+=(-i)
-    fi
-    podman run --rm --security-opt label=disable "${run[@]}" -w "$root" \
-        -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0='*' \
-        "$(pin commitlint)" --config .github/commitlint.config.mjs "${range[@]}" --verbose
-
-[group('release')]
-commitlint-release commit:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    base=$(git describe --tags --abbrev=0 --match 'v[0-9]*' --exclude 'v*-*' "$1^" 2>/dev/null) || base=$1^
-    just commitlint "$base" "$1"
+    d=${XDG_CACHE_HOME:-$HOME/.cache}/defrostediceman-actions/repo
+    [[ -d "$d/.git" ]] || { echo "the shared actions are not fetched yet: run just act list once" >&2; exit 2; }
+    FROM=$1 TO=$2 exec just --justfile "$d/just/shared.just" --working-directory . lint
 
 [group('release')]
 next:

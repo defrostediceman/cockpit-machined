@@ -41,11 +41,12 @@ cockpit-lib:
     stamp=pkg/.cockpit-commit
     [[ -e pkg/lib/cockpit-po-plugin.js && "$(cat "$stamp" 2>/dev/null)" == {{ cockpit_commit }} ]] && exit 0
     echo "{{ cockpit_files }} of Cockpit {{ cockpit_commit }}: no stable API, so a pinned commit"
-    tree='{{ cockpit_commit }}^{tree}'
-    git rev-list --quiet --objects "$tree" -- 2>/dev/null ||
-        git fetch --no-tags --no-write-fetch-head --depth=1 {{ cockpit_repo }} {{ cockpit_commit }}
+    tree='{{ cockpit_commit }}^{tree}' repo=tmp/cockpit.git
+    [[ -d "$repo" ]] || git init -q --bare "$repo"
+    git -C "$repo" rev-list --quiet --objects "$tree" -- 2>/dev/null ||
+        git -C "$repo" fetch --no-tags --no-write-fetch-head --depth=1 {{ cockpit_repo }} {{ cockpit_commit }}
     rm -rf {{ cockpit_files }}
-    git archive "$tree" -- {{ cockpit_files }} | tar x
+    git -C "$repo" archive "$tree" -- {{ cockpit_files }} | tar x
     echo {{ cockpit_commit }} > "$stamp"
 
 [group('build')]
