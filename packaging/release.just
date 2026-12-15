@@ -1,5 +1,3 @@
-release_floor := "v0.6.1"
-
 _release_lib := '''
 root=$PWD
 name=cockpit-machined
@@ -65,34 +63,16 @@ check:
 next:
     #!/usr/bin/env bash
     set -euo pipefail
-    {{ _release_lib }}
-    floor={{ release_floor }}
-    if last=$(git describe --tags --abbrev=0 --match 'v[0-9]*' --exclude 'v*-*' 2>/dev/null); then
-        check_tag "$last"
-        range=$last..HEAD
-        [[ "$(printf '%s\n' "$last" "$floor" | sort -V | tail -1)" == "$last" ]] || last=$floor
-    else
-        last=$floor range=HEAD
-    fi
-    [[ "$last" =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]
-    major=${BASH_REMATCH[1]} minor=${BASH_REMATCH[2]} patch=${BASH_REMATCH[3]}
-    bump=0 re='^([a-z]+)(\([^)]*\))?(!)?: '
-    while IFS= read -r -d '' message; do
-        [[ "${message%%$'\n'*}" =~ $re ]] || continue
-        b=0
-        if [[ -n "${BASH_REMATCH[3]}" ]] || grep -qE '^BREAKING[ -]CHANGE: ' <<<"$message"; then b=3
-        elif [[ "${BASH_REMATCH[1]}" == feat ]]; then b=2
-        elif [[ "${BASH_REMATCH[1]}" =~ ^(fix|perf|revert)$ ]]; then b=1
-        fi
-        (( b <= bump )) || bump=$b
-    done < <(git log -z --format=%B "$range")
-    ! grep -q '^Revert "' < <(git log --format=%s "$range") || (( bump >= 1 )) || bump=1
-    (( major > 0 || bump < 3 )) || bump=2
-    case $bump in
-        3) echo "v$((major + 1)).0.0" ;;
-        2) echo "v$major.$((minor + 1)).0" ;;
-        1) echo "v$major.$minor.$((patch + 1))" ;;
-    esac
+    d=$({{ just_executable() }} --justfile {{ justfile() }} _actions)
+    exec {{ just_executable() }} --justfile "$d/just/shared.just" --working-directory . release-next
+
+[group('release')]
+release-base commit:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    echo "the last release before this commit, or zeros without one, as the output from"
+    base=$(git describe --tags --abbrev=0 --match 'v[0-9]*' --exclude 'v*-*' "$1^" 2>/dev/null) || base=0000000000000000000000000000000000000000
+    echo "from=$base" | tee -a "${GITHUB_OUTPUT:-/dev/null}"
 
 [group('release')]
 assets tag out:
@@ -275,44 +255,6 @@ dry-run-sign dir:
     RELEASE_DRY_RUN=1 just sign "$tag" "$1" "$provenance"
     RELEASE_SIGNED=true just files "$tag" "$1"
     echo "dry-run: built, checked & signed as a release would be"
-
-[group('ci')]
-tag-release:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    {{ _release_lib }}
-    tag=$(git tag --points-at HEAD --list 'v*' | grep -v -- - | sort -V | tail -1 || true)
-    if [[ -n "$tag" ]]; then
-        if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then echo "$tag is released"; exit 0; fi
-        running=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow release.yaml --branch "$tag" --json status \
-            --jq '[.[] | select(.status != "completed")] | length')
-        if (( running > 0 )); then echo "$tag is being released"; exit 0; fi
-        gh workflow run release.yaml --repo "$GITHUB_REPOSITORY" --ref "$tag"
-        echo "started Release on $tag"
-        exit 0
-    fi
-    tag=$(just next)
-    [[ -n "$tag" ]] || { echo "nothing to release"; exit 0; }
-    check_tag "$tag"
-    object=$(gh api "repos/$GITHUB_REPOSITORY/git/tags" -f tag="$tag" -f message="$tag" -f object="$GITHUB_SHA" -f type=commit --jq .sha)
-    gh api "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$tag" -f sha="$object" >/dev/null
-    gh workflow run release.yaml --repo "$GITHUB_REPOSITORY" --ref "$tag"
-    echo "tagged $GITHUB_SHA $tag; Release publishes it"
-
-[group('ci')]
-verify-tag tag:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    {{ _release_lib }}
-    echo "$1 is annotated, names this commit and is on main"
-    tag=$1
-    check_tag "$tag"
-    object=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" --jq 'select(.object.type == "tag") | .object.sha')
-    [[ -n "$object" ]] || { echo "::error::$tag is not an annotated tag" >&2; exit 1; }
-    gh api "repos/$GITHUB_REPOSITORY/git/tags/$object" \
-        --jq ".tag == \"$tag\" and .object.type == \"commit\" and .object.sha == \"$GITHUB_SHA\"" | grep -qx true \
-        || { echo "::error::$tag does not name $GITHUB_SHA" >&2; exit 1; }
-    git merge-base --is-ancestor "$GITHUB_SHA" origin/main || { echo "::error::$tag is not on main" >&2; exit 1; }
 
 [group('ci')]
 publish tag dir:
