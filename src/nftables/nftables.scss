@@ -2,12 +2,18 @@
 @use "ct-card.scss";
 @use "page.scss";
 
-// what the card says about the zones stands apart from their table
-#firewall-zones .pf-v6-c-card__body > .pf-v6-c-alert {
-  margin-block-end: var(--pf-t--global--spacer--md);
-}
-
 // the words of nft, which come in lines
 .firewall-unit-said {
   white-space: pre-wrap;
+}
+
+// a line of nft for each family and protocol that a rule is about
+.firewall-line {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.firewall-nft {
+  max-block-size: 24rem;
+  overflow: auto;
 }

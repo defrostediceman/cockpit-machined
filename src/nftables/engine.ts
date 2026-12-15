@@ -2,17 +2,13 @@
  * SPDX-License-Identifier: LGPL-2.1-or-later
  */
 
-/* A firewall with zones, as firewalld has them, written as one table of
- * nftables.
+/* The firewall of this page on the host: one table of nftables with sets,
+ * chains and rules.
  *
- * Nothing of this runs on the host: the zones are turned into a ruleset
+ * Nothing of this runs on the host: the firewall is written as a ruleset
  * here, the ruleset is a plain file for "nft -f", and a unit loads it at
- * boot.  The zones themselves are kept in the first line of that file, so
- * that there is nothing else to keep in sync.
- *
- * Only interfaces that are in a zone are filtered, and the zone with the
- * interface "*" has all that are in no other.  Without that one, everything
- * else is left alone, so the table can sit next to those of others.
+ * boot.  The same firewall as data is the first line of that file, so that
+ * there is nothing else to keep in sync.  Other tables are left alone.
  *
  * The line that this does not cross: what it knows about the host comes
  * from the kernel, through nft, ip and ss.  Who set up the network, be it
@@ -24,12 +20,15 @@ import cockpit from 'cockpit';
 
 import { type Persistence, withRollback } from '../shared/rollback';
 import { errorMessage, logDebug } from '../shared/util';
+import { type Firewall, formatZones, readZones } from './legacy-zones';
+import { MODEL_MARK, TABLE } from './names';
+import { type Ruleset, blocks, formatTable, fromZones, invalidRuleset, readRuleset, turnsAway } from './rules';
 
 const _ = cockpit.gettext;
 
-const TABLE = "cockpit_nftables";
 export const PERMANENT_FILE = "/etc/nftables/cockpit-nftables.nft";
 const RUN_DIR = "/run/cockpit-nftables";
+/* The name is from when there were zones, and the unit knows it */
 export const TRANSIENT_FILE = RUN_DIR + "/zones.nft";
 export const UNIT = "cockpit-nftables.service";
 /* The unit comes with the package.  A copy of the page that was installed
@@ -37,411 +36,63 @@ export const UNIT = "cockpit-nftables.service";
  */
 const PACKAGED_UNIT = "/usr/lib/systemd/system/" + UNIT;
 const UNIT_FILE = "/etc/systemd/system/" + UNIT;
-const MODEL_MARK = "# cockpit-nftables: ";
-/* What the line with the zones looks like.  A file with a higher number
+/* What the line with the firewall looks like: 1 had zones.  A file with a higher number
  * comes from a later version of the page and is left alone.
  */
-export const MODEL_VERSION = 1;
+export const MODEL_VERSION = 2;
 
 const root: cockpit.SpawnOptions & { binary?: false } = { err: "message", superuser: "require" };
 
-export type Verdict = "accept" | "reject" | "drop";
+/* The fields of a firewall, in the order that they are written in: the same
+ * firewall is always the same text, wherever it came from. */
+const KEYS = ["version", "sets", "chains", "name", "type", "elements", "policy", "rules", "iif", "oif", "from", "to", "services",
+    "ct", "family", "fromHost", "action", "chain", "address", "port", "comment"];
 
-export interface Zone {
-    name: string;
-    /* Names of interfaces; a "*" at the end matches the rest of a name, and
-     * "*" alone is every interface that is in no other zone, except lo */
-    interfaces: string[];
-    /* What happens to connections to this host that nothing below allows */
-    incoming: Verdict;
-    /* Names from SERVICES and PROTOCOLS, and "port/protocol"; with "@address"
-     * or "@address/prefix" at the end, only from there */
-    allowed: string[];
-    /* The zones that this one may send traffic through the host to; "any" for all */
-    forwardTo: string[];
-    /* Networks that this zone never reaches through the host, as "address/prefix" */
-    blocked?: string[];
-    /* Hide the IPv4 traffic that the host forwards out through this zone
-     * behind the address of the host */
-    masquerade: boolean;
-}
-
-export interface Firewall {
-    zones: Zone[];
-}
-
-export const SERVICES: Record<string, string[]> = {
-    ssh: ["22/tcp"],
-    cockpit: ["9090/tcp"],
-    http: ["80/tcp"],
-    https: ["443/tcp", "443/udp"],
-    dns: ["53/tcp", "53/udp"],
-    dhcp: ["67/udp"],
-    "dhcpv6-client": ["546/udp"],
-    mdns: ["5353/udp"],
-    ntp: ["123/udp"],
-    nfs: ["2049/tcp"],
-    samba: ["139/tcp", "445/tcp", "137/udp", "138/udp"],
-    smtp: ["25/tcp"],
-    imaps: ["993/tcp"],
-    postgresql: ["5432/tcp"],
-    mysql: ["3306/tcp"],
-    wireguard: ["51820/udp"],
-};
-
-/* Whole protocols that can be allowed.  The rules get their numbers: nft
- * knows only some of the names by itself and looks up the others on the host.
- */
-export const PROTOCOLS: Record<string, number> = {
-    esp: 50,
-    ah: 51,
-    gre: 47,
-    igmp: 2,
-    sctp: 132,
-    vrrp: 112,
-};
-
-export const validZoneName = (name: string) => /^[a-z][a-z0-9_]{0,30}$/.test(name) && name != "any";
-/* A name has up to 15 characters, for nft also with the "*" at its end */
-export const validInterface = (name: string) => /^[A-Za-z0-9][A-Za-z0-9_.-]{0,13}([A-Za-z0-9_.-]|\*)?$/.test(name);
-/* The private networks of IPv4 and IPv6, for guests that should only see the internet */
-export const PRIVATE_NETWORKS = ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "100.64.0.0/10", "fc00::/7", "fe80::/10"];
-
-/* A number as nft and this page both read it: "010" is eight for nft */
-const plainNumber = (text: string, digits: number) => new RegExp(`^(0|[1-9]\\d{0,${digits - 1}})$`).test(text);
-
-/* An address as its bits, to compare the start of; null when it is not an
- * address in its plain form.
- */
-export function bits(address: string): string | null {
-    if (!address.includes(":")) {
-        const parts = address.split(".");
-        if (parts.length != 4 || !parts.every(p => plainNumber(p, 3) && Number(p) <= 255))
-            return null;
-        return parts.map(p => Number(p).toString(2)
-                .padStart(8, "0"))
-                .join("");
-    }
-    const halves = address.split("::");
-    const [head, tail = []] = halves.map(half => half ? half.split(":") : []);
-    // a "::" stands for one group or more, and there is only one of it
-    if (halves.length > 2 || head.length + tail.length > (halves.length == 2 ? 7 : 8))
-        return null;
-    const groups = halves.length == 2 ? [...head, ...Array(8 - head.length - tail.length).fill("0"), ...tail] : head;
-    if (groups.length != 8 || !groups.every(g => /^[0-9a-fA-F]{1,4}$/.test(g)))
-        return null;
-    return groups.map(g => parseInt(g, 16).toString(2)
-            .padStart(16, "0")).join("");
-}
-
-export function validNetwork(value: string): boolean {
-    const [address, prefix, ...rest] = value.split("/");
-    const length = bits(address)?.length;
-    return rest.length == 0 && length !== undefined && plainNumber(prefix ?? "", 3) && Number(prefix) <= length;
-}
-
-const isService = (name: string) => Object.prototype.hasOwnProperty.call(SERVICES, name);
-const isProtocol = (name: string) => Object.prototype.hasOwnProperty.call(PROTOCOLS, name);
-const validSource = (value: string) => validNetwork(value.includes("/") ? value : value + "/0");
-
-/* A port or a range of ports that does not run backwards, which nft refuses */
-function validPorts(what: string): boolean {
-    const match = /^([1-9]\d{0,4})(?:-([1-9]\d{0,4}))?\/(?:tcp|udp)$/.exec(what);
-    return !!match && Number(match[1]) <= Number(match[2] ?? match[1]) && Number(match[2] ?? match[1]) <= 65535;
-}
-
-export function validAllowed(item: string): boolean {
-    const [what, source, ...rest] = item.split("@");
-    return rest.length == 0 && (source === undefined || validSource(source)) &&
-        (isService(what) || isProtocol(what) || validPorts(what));
-}
-
-/* The zone for every interface that is in no other */
-export const isRest = (zone: Zone) => zone.interfaces.includes("*");
-
-function parseAllowed(item: string): { ports: string[], protocols: number[], source?: string } {
-    const [what, source] = item.split("@");
-    if (isProtocol(what))
-        return { ports: [], protocols: [PROTOCOLS[what]], source };
-    return { ports: isService(what) ? SERVICES[what] : [what], protocols: [], source };
-}
-
-/* What is wrong with zones, with the zone and the field; null when they can
- * be turned into rules.  The rules are made from the zones as they are, so
- * this looks at everything.
- */
-export function invalidFirewall(firewall: Firewall): string | null {
-    const names = new Set<string>();
-    const taken = new Map<string, string>();
-    for (const zone of firewall.zones) {
-        if (!validZoneName(zone.name))
-            return cockpit.format(_("\"$0\" cannot be the name of a zone"), zone.name);
-        if (names.has(zone.name))
-            return cockpit.format(_("There are two zones with the name $0"), zone.name);
-        names.add(zone.name);
-
-        if (isRest(zone) && zone.interfaces.length > 1)
-            return cockpit.format(_("Zone $0: with a * there can be no other interface"), zone.name);
-        for (const name of zone.interfaces) {
-            if (name != "*" && !validInterface(name))
-                return cockpit.format(_("Zone $0: \"$1\" cannot be the name of an interface"), zone.name, name);
-            const other = taken.get(name);
-            if (other !== undefined && other != zone.name)
-                return cockpit.format(_("Interface $0 is in the zones $1 and $2"), name, other, zone.name);
-            taken.set(name, zone.name);
-        }
-
-        if (!["accept", "reject", "drop"].includes(zone.incoming))
-            return cockpit.format(_("Zone $0: incoming connections can be accepted, rejected or dropped, not \"$1\""), zone.name, zone.incoming);
-        const allowed = zone.allowed.find(item => !validAllowed(item));
-        if (allowed !== undefined)
-            return cockpit.format(_("Zone $0: \"$1\" is nothing that can be allowed"), zone.name, allowed);
-        const target = zone.forwardTo.find(t => t != "any" && !firewall.zones.some(z => z.name == t));
-        if (target !== undefined)
-            return cockpit.format(_("Zone $0 forwards to \"$1\", which is not a zone"), zone.name, target);
-        const network = (zone.blocked ?? []).find(n => !validNetwork(n));
-        if (network !== undefined)
-            return cockpit.format(_("Zone $0: \"$1\" is not a network with a prefix length"), zone.name, network);
-    }
-    return null;
-}
-
-const words = (value: string) => value.split(/[\s,]+/).filter(Boolean);
-
-/* What the dialog for a zone has in its fields, as they were typed */
-export interface ZoneFields {
-    name: string;
-    interfaces: string;
-    incoming: Verdict;
-    allowed: string;
-    forwardTo: string;
-    blocked: string;
-    masquerade: boolean;
-}
-
-/* The zone that the fields of the dialog make, or what is wrong with them,
- * by field.  `others` are the zones that stay as they are, and `was` is the
- * name that the zone had until now.
- */
-export function zoneFromFields(fields: ZoneFields, others: Zone[], was?: string): { zone?: Zone, errors: Record<string, string> } {
-    const { name, incoming, masquerade } = fields;
-    const [interfaces, allowed, forwardTo, blocked] = [fields.interfaces, fields.allowed, fields.forwardTo, fields.blocked].map(words);
-    const errors: Record<string, string> = {};
-
-    if (!validZoneName(name))
-        errors.name = _("Lower case letters, digits and underscores, starting with a letter, and not \"any\"");
-    else if (others.some(z => z.name == name))
-        errors.name = _("There is a zone with this name already");
-    if (interfaces.length == 0 || (interfaces.join() != "*" && !interfaces.every(validInterface)))
-        errors.interfaces = _("One or more names of interfaces, where a * at the end matches the rest of a name. Or only a *.");
-    else if (others.some(z => z.interfaces.some(i => interfaces.includes(i))))
-        errors.interfaces = _("An interface can only be in one zone");
-    if (!allowed.every(validAllowed))
-        errors.allowed = _("Names of services or protocols, or ports as 8080/tcp or 5000-5010/udp. With an address or a network after an @, only from there.");
-    if (!forwardTo.every(t => t == "any" || t == name || t == was || others.some(z => z.name == t)))
-        errors.forwardTo = _("Names of zones, or \"any\"");
-    if (!blocked.every(validNetwork))
-        errors.blocked = _("Networks with prefix length, such as 192.168.0.0/16");
-
-    if (Object.keys(errors).length > 0)
-        return { errors };
-    return {
-        zone: { name, interfaces, incoming, allowed, forwardTo: forwardTo.map(t => was && t == was ? name : t), blocked, masquerade },
-        errors,
-    };
-}
-
-/*
- * From zones to rules
- */
-
-const set = (items: string[]) => items.length == 1 ? items[0] : "{ " + items.join(", ") + " }";
-
-export const matches = (pattern: string, name: string) =>
-    pattern.endsWith("*") ? name.startsWith(pattern.slice(0, -1)) : name == pattern;
-
-/* Which zone an interface is in.  A full name comes before a name with a
- * "*", and a longer one of those before a shorter, wherever the zones are.
- */
-export function patterns(zones: Zone[]): { pattern: string, zone: Zone }[] {
-    const rank = (pattern: string) => pattern.endsWith("*") ? pattern.length : 100;
-    return zones.filter(z => !isRest(z))
-            .flatMap(zone => zone.interfaces.map(pattern => ({ pattern, zone })))
-            .sort((a, b) => rank(b.pattern) - rank(a.pattern));
-}
-
-/* The zone that the rules put an interface in, as the kernel names it for a packet */
-export function zoneOf(firewall: Firewall, link: string): Zone | undefined {
-    return patterns(firewall.zones).find(e => matches(e.pattern, link))?.zone ??
-        (link != "lo" ? firewall.zones.find(isRest) : undefined);
-}
-
-/* The rules that let in what a zone allows */
-function accepts(zone: Zone): string[] {
-    const bySource = new Map<string, { ports: string[], protocols: number[] }>();
-    for (const { ports, protocols, source = "" } of zone.allowed.map(parseAllowed)) {
-        const all = bySource.get(source) ?? { ports: [], protocols: [] };
-        bySource.set(source, { ports: [...all.ports, ...ports], protocols: [...all.protocols, ...protocols] });
-    }
-
-    const lines = [];
-    for (const [source, all] of bySource) {
-        const from = source ? `${source.includes(":") ? "ip6" : "ip"} saddr ${source} ` : "";
-        for (const protocol of ["tcp", "udp"]) {
-            const ports = [...new Set(all.ports.filter(p => p.endsWith("/" + protocol)).map(p => p.split("/")[0]))];
-            if (ports.length > 0)
-                lines.push(`${from}${protocol} dport ${set(ports)} accept`);
-        }
-        const protocols = [...new Set(all.protocols)].map(String);
-        if (protocols.length > 0)
-            lines.push(`${from}meta l4proto ${set(protocols)} accept`);
-    }
-    return lines;
-}
-
-function verdict(v: Verdict): string {
-    return v == "reject" ? "reject with icmpx type admin-prohibited" : v;
-}
-
-export function formatRuleset(firewall: Firewall): string {
-    const named = firewall.zones.filter(z => z.interfaces.length > 0 && !isRest(z));
-    const rest = firewall.zones.find(isRest);
-    const zones = rest ? [...named, rest] : named;
-    const ordered = patterns(named);
-    // the zones with names of interfaces come first, and the rest falls through to the last one
-    const jumps = (prefix: string, loopback: string[]) => [
-        ...ordered.map(({ pattern, zone }) => `\t\tiifname "${pattern}" jump ${prefix}_${zone.name}`),
-        ...(rest ? [...loopback, `\t\tjump ${prefix}_${rest.name}`] : []),
-    ];
-    const lines = [
-        MODEL_MARK + JSON.stringify({ version: MODEL_VERSION, zones: firewall.zones }),
+/* The whole file for nft */
+export function formatFile(ruleset: Ruleset): string {
+    return [
+        MODEL_MARK + JSON.stringify({ version: MODEL_VERSION, ...ruleset }, KEYS),
         "# Written by cockpit-nftables from the line above; changes below are lost with the next change there.",
         "",
         // makes sure that there is something to delete, so that the table is replaced in one go
         `table inet ${TABLE}`,
         `delete table inet ${TABLE}`,
         "",
-        `table inet ${TABLE} {`,
-        "\tchain input {",
-        "\t\ttype filter hook input priority filter; policy accept;",
-        ...jumps("in", ['\t\tiifname "lo" accept']),
-        "\t}",
-        "",
-    ];
-
-    for (const zone of zones) {
-        lines.push(
-            `\tchain in_${zone.name} {`,
-            "\t\tct state established,related accept",
-            "\t\tct state invalid drop",
-            "\t\tmeta l4proto { icmp, ipv6-icmp } accept",
-            // The DHCPv6 client of the host asks a multicast address, so the
-            // answer is from someone it never wrote to and counts as new
-            "\t\tip6 daddr fe80::/10 udp dport 546 accept");
-        lines.push(...accepts(zone).map(l => "\t\t" + l), "\t\t" + verdict(zone.incoming), "\t}", "");
-    }
-
-    lines.push(
-        "\tchain forward {",
-        "\t\ttype filter hook forward priority filter; policy accept;",
-        ...jumps("fwd", []),
-        "\t}",
-        "");
-
-    for (const zone of zones) {
-        lines.push(
-            `\tchain fwd_${zone.name} {`,
-            "\t\tct state established,related accept",
-            "\t\tct state invalid drop",
-            // what was published to a guest, by whoever did that
-            "\t\tct status dnat accept");
-        const blocked = zone.blocked ?? [];
-        for (const [family, v6] of [["ip", false], ["ip6", true]] as const) {
-            const networks = blocked.filter(n => n.includes(":") == v6);
-            if (networks.length > 0)
-                lines.push(`\t\t${family} daddr ${set(networks)} ${verdict("reject")}`);
-        }
-        if (zone.forwardTo.includes("any")) {
-            lines.push("\t\taccept");
-        } else {
-            const toRest = !!rest && zone.forwardTo.includes(rest.name);
-            // every name gets its answer, so that "eth0" of one zone is not taken for "eth*" of another
-            for (const { pattern, zone: target } of ordered)
-                lines.push(`\t\toifname "${pattern}" ${zone.forwardTo.includes(target.name) ? "accept" : verdict("reject")}`);
-            lines.push("\t\t" + (toRest ? "accept" : verdict("reject")));
-        }
-        lines.push("\t}", "");
-    }
-
-    const masquerading = zones.filter(z => z.masquerade);
-    if (masquerading.length > 0) {
-        lines.push(
-            "\tchain postrouting {",
-            "\t\ttype nat hook postrouting priority srcnat; policy accept;",
-            // Only IPv4, and only what the host forwards for others.  Its own
-            // connections have its address already, and what was published
-            // to a guest keeps the address of who asked for it.
-            "\t\tmeta nfproto != ipv4 return",
-            "\t\tfib saddr type local return",
-            "\t\tct status dnat return",
-            ...ordered.map(({ pattern, zone }) => `\t\toifname "${pattern}" ${zone.masquerade ? "masquerade" : "return"}`),
-            ...(rest?.masquerade ? ['\t\toifname "lo" return', "\t\tmasquerade"] : []),
-            "\t}",
-            "");
-    }
-
-    lines.pop();
-    lines.push("}");
-    return lines.join("\n") + "\n";
+        formatTable(ruleset, TABLE),
+    ].join("\n");
 }
 
-const strings = (value: unknown): value is string[] => Array.isArray(value) && value.every(v => typeof v == "string");
+/* A firewall from a file, and the zones that it was made from, if it was */
+export interface Model { ruleset: Ruleset, zones: Firewall | null }
 
-/* The zones in the text of a file: null when there is no file or nothing in
- * it, and "unreadable" when what is there is not zones as this version of
- * the page writes them.  Such a file is shown as that and not changed.
+/* The firewall in the text of a file: null when there is no file or nothing
+ * in it, and "unreadable" when what is there is nothing that this version of
+ * the page knows.  Such a file is shown as that and not changed.
  */
-export function parseModel(text: string | null): Firewall | "unreadable" | null {
+export function parseModel(text: string | null): Model | "unreadable" | null {
     if (!text?.trim())
         return null;
     const line = text.split("\n").find(l => l.startsWith(MODEL_MARK));
     if (!line)
         return "unreadable";
+    let data;
     try {
-        const model = JSON.parse(line.slice(MODEL_MARK.length));
-        // the first files had no version
-        const version = model.version ?? 1;
-        if (!Number.isInteger(version) || version < 1 || version > MODEL_VERSION || !Array.isArray(model.zones))
-            return "unreadable";
-        const zones: Zone[] = [];
-        for (const z of model.zones) {
-            if (!z || typeof z.name != "string" || !strings(z.interfaces) || typeof z.incoming != "string" ||
-                !strings(z.allowed) || !strings(z.forwardTo) || !(z.blocked === undefined || strings(z.blocked)) ||
-                typeof z.masquerade != "boolean")
-                return "unreadable";
-            zones.push({
-                name: z.name,
-                interfaces: z.interfaces,
-                incoming: z.incoming,
-                allowed: z.allowed,
-                forwardTo: z.forwardTo,
-                ...(z.blocked ? { blocked: z.blocked } : {}),
-                masquerade: z.masquerade,
-            });
-        }
-        return invalidFirewall({ zones }) === null ? { zones } : "unreadable";
+        data = JSON.parse(line.slice(MODEL_MARK.length));
     } catch (ex) {
-        logDebug("cannot read the zones", ex);
+        logDebug("cannot read the firewall", ex);
         return "unreadable";
     }
+    // the first files had no version
+    const version = data?.version ?? 1;
+    const zones = version === 1 ? readZones(data?.zones) : null;
+    const ruleset = zones ? fromZones(zones) : version === MODEL_VERSION ? readRuleset(data) : null;
+    return ruleset ? { ruleset, zones } : "unreadable";
 }
 
-/* Are these the same zones, whatever the order of their fields? */
-function sameZones(a: Firewall, b: Firewall): boolean {
-    const plain = (f: Firewall) => JSON.stringify(f.zones.map(z =>
-        [z.name, z.interfaces, z.incoming, z.allowed, z.forwardTo, z.blocked ?? [], z.masquerade]));
-    return plain(a) == plain(b);
-}
+export const isEmpty = ({ sets, chains }: Ruleset) => sets.length == 0 && chains.length == 0;
+
+/* The file that a firewall came from, as the version that wrote it did */
+const formatModel = ({ ruleset, zones }: Model) => zones ? formatZones(zones) : formatFile(ruleset);
 
 /* Why nft could not be asked, if that is why */
 type Problem = "no-nft" | "no-access";
@@ -454,47 +105,51 @@ function problemOf(ex: unknown): Problem | null {
 const NO_NFT = () => _("nftables is not installed");
 
 export interface FirewallState {
-    firewall: Firewall;
-    /* Where the zones in effect come from; null when there are none */
+    ruleset: Ruleset;
+    /* The zones that it was made from just now: the file has them still.
+     * They are to be turned into chains for good before anything else. */
+    zones: Firewall | null;
+    /* Where the firewall in effect comes from; null when there are none */
     persistence: Persistence | null;
     /* Is the table loaded?  null when nft could not be asked: `problem` says why */
     active: boolean | null;
     problem: Problem | null;
-    /* The file with zones that this version of the page cannot read, or
-     * that could not be read at all.  The zones are not changed then. */
+    /* The file with a firewall that this version of the page cannot read, or
+     * that could not be read at all.  The firewall is not changed then. */
     unreadable: string | null;
     /* Why that file could not be read at all; null when it was read */
     readError: string | null;
-    /* The rules in the file of the zones in effect are not what this version
+    /* The rules in the file of the firewall in effect are not what this version
      * of the page makes of them: an earlier one wrote them, or someone
      * changed them.  The next change writes them anew. */
     outdated: boolean;
-    /* What the unit that loads the permanent zones said when it failed, which
+    /* What the unit that loads the permanent rules said when it failed, which
      * may be nothing; null when it has not failed */
     failure: string | null;
     /* firewalld is active, and filters as well */
     firewalld: boolean;
 }
 
-type Files = Pick<FirewallState, "firewall" | "persistence" | "unreadable" | "readError" | "outdated">;
+type Files = Pick<FirewallState, "ruleset" | "zones" | "persistence" | "unreadable" | "readError" | "outdated">;
 
-/* A file that is not there is no zones.  One that could not be read may
+/* A file that is not there is no firewall.  One that could not be read may
  * have some, so it counts as one that this version cannot read.
  */
 async function readFiles(): Promise<Files> {
     const read = (path: string) => cockpit.file(path, { superuser: "try" }).read()
-            .then(text => ({ path, text, zones: parseModel(text), error: null }),
-                  (ex: unknown) => ({ path, text: null, zones: "unreadable" as const, error: errorMessage(ex) }));
+            .then(text => ({ path, text, model: parseModel(text), error: null }),
+                  (ex: unknown) => ({ path, text: null, model: "unreadable" as const, error: errorMessage(ex) }));
     const [transient, permanent] = await Promise.all([read(TRANSIENT_FILE), read(PERMANENT_FILE)]);
-    const inEffect = transient.zones ? transient : permanent;
-    const firewall = inEffect.zones && inEffect.zones != "unreadable" ? inEffect.zones : null;
-    const bad = [transient, permanent].find(f => f.error !== null) ?? [transient, permanent].find(f => f.zones == "unreadable");
+    const inEffect = transient.model ? transient : permanent;
+    const model = inEffect.model && inEffect.model != "unreadable" ? inEffect.model : null;
+    const bad = [transient, permanent].find(f => f.error !== null) ?? [transient, permanent].find(f => f.model == "unreadable");
     return {
-        firewall: firewall ?? { zones: [] },
-        persistence: transient.zones ? "transient" : permanent.zones ? "permanent" : null,
+        ruleset: model?.ruleset ?? { sets: [], chains: [] },
+        zones: model?.zones ?? null,
+        persistence: transient.model ? "transient" : permanent.model ? "permanent" : null,
         unreadable: bad?.path ?? null,
         readError: bad?.error ?? null,
-        outdated: !!firewall && inEffect.text !== formatRuleset(firewall),
+        outdated: !!model && inEffect.text !== formatModel(model),
     };
 }
 
@@ -520,8 +175,8 @@ function parseUnitState(output: string): Pick<FirewallState, "failure" | "firewa
     };
 }
 
-/* The zones in effect: those until the next boot when there are some, the
- * permanent ones otherwise.
+/* The firewall in effect: the one until the next boot when there is one, the
+ * permanent one otherwise.
  */
 export async function readFirewall(): Promise<FirewallState> {
     const [files, table, unit] = await Promise.all([
@@ -539,13 +194,13 @@ export async function readFirewall(): Promise<FirewallState> {
     };
 }
 
-/* The unit that loads the permanent zones at boot.  This is the unit of the
+/* The unit that loads the permanent rules at boot.  This is the unit of the
  * package, packaging/cockpit-nftables.service, after its first line.
  */
 const OWN_UNIT_MARK = "# Written by cockpit-nftables";
 export const UNIT_TEXT = `${OWN_UNIT_MARK}
 [Unit]
-Description=Firewall zones of cockpit-nftables
+Description=Firewall of cockpit-nftables
 Documentation=https://github.com/defrostediceman/cockpit-machined
 DefaultDependencies=no
 Wants=network-pre.target
@@ -581,11 +236,11 @@ want=$(unshare --net sh -ec 'nft -f - && nft list table inet ${TABLE}') || exit 
 
 export const tableMatches = (ruleset: string) =>
     cockpit.spawn(["sh", "-ec", TABLE_MATCHES], { err: "ignore", superuser: "require" }).input(ruleset)
-            .then(() => true, ex => { logDebug("the rules in effect are not those of the zones", ex); return false });
+            .then(() => true, ex => { logDebug("the rules in effect are not those of the file", ex); return false });
 
 const exists = (path: string) => cockpit.spawn(["test", "-e", path], root).then(() => true, () => false);
 
-/* Have the unit load the permanent zones at boot.  The unit of the package
+/* Have the unit load the permanent rules at boot.  The unit of the package
  * is only enabled.  Without the package the unit is written here, and a
  * unit that an earlier version of the page wrote gives way to the one of
  * the package.  That one is wanted by another target, so it is enabled anew.
@@ -609,7 +264,7 @@ async function enableUnit(): Promise<void> {
     await cockpit.spawn(["systemctl", changed ? "reenable" : "enable", UNIT], root);
 }
 
-/* No permanent zones are left: the unit has nothing to load.  A unit that
+/* No permanent rules are left: the unit has nothing to load.  A unit that
  * the page wrote goes with them, the one of the package stays.
  */
 const DISABLE_UNIT = `
@@ -645,9 +300,9 @@ if [ -e ${at}${TRANSIENT_FILE} ]; then cp -a ${at}${TRANSIENT_FILE} "$dir/transi
 
 /* Puts that back, once the files are as they were.  The unit is enabled as
  * before, for the target that the unit which is there now names.  It is
- * also active as before; but starting it loads the permanent zones over
+ * also active as before; but starting it loads the permanent rules over
  * those until the next boot, and stopping it deletes the table.  So it is
- * started before the old zones and rules come back, and it is only stopped
+ * started before the old files and rules come back, and it is only stopped
  * when there was no table: with one, there would be a moment without it, so
  * then it is stopped without deleting the table.
  * A unit that does not start shows on the page; what counts here are the
@@ -667,7 +322,7 @@ if [ "$(cat "$dir/active" 2>/dev/null)" = active ]; then
 elif ! grep -q "^table inet ${TABLE} {" "$dir/table"; then
     systemctl stop ${UNIT} 2>/dev/null || true
 elif systemctl -q is-active ${UNIT}; then
-    # zones until the next boot only: the unit goes, the table stays
+    # rules until the next boot only: the unit goes, the table stays
     keep=${at}/run/systemd/system/${UNIT}.d/zz-cockpit-nftables-keep.conf
     mkdir -p "\${keep%/*}"
     printf '[Service]\nExecStop=\n' > "$keep"
@@ -706,33 +361,6 @@ export async function listInterfaces(): Promise<Interface[]> {
 export function readForwarding(): Promise<boolean> {
     return cockpit.file("/proc/sys/net/ipv4/ip_forward").read()
             .then(content => content?.trim() == "1", () => false);
-}
-
-/* Why a zone filters nothing as the host is now: no interface has one of
- * its names, or only ports have, and `masters` are what they are ports of.
- * null when the zone has an interface that traffic arrives on, and for the
- * zone of all others.
- */
-export function idleZone(firewall: Firewall, zone: Zone, links: Interface[]): { masters: string[] } | null {
-    if (isRest(zone))
-        return null;
-    const own = links.filter(l => zoneOf(firewall, l.name)?.name == zone.name);
-    if (own.some(l => !l.master))
-        return null;
-    return { masters: [...new Set(own.map(l => l.master ?? ""))] };
-}
-
-/* The names in the field of the dialog that only match ports, each with
- * what those are ports of.  A name that matches nothing may be for an
- * interface that comes later, and is left alone.
- */
-export function portNames(interfaces: string, links: Interface[]): { name: string, masters: string[] }[] {
-    return words(interfaces).flatMap(name => {
-        const matched = links.filter(l => name != "*" && matches(name, l.name));
-        if (matched.length == 0 || matched.some(l => !l.master))
-            return [];
-        return [{ name, masters: [...new Set(matched.map(l => l.master ?? ""))] }];
-    });
 }
 
 interface Endpoint { address: string, port: number, peer: string, link?: string }
@@ -796,38 +424,20 @@ async function arrivesOn({ address, peer, link }: Endpoint): Promise<string | nu
     return null;
 }
 
-export function inNetwork(address: string, network: string): boolean {
-    const [base, prefix] = network.split("/");
-    const a = bits(address);
-    const b = bits(base);
-    if (a === null || b === null)
-        return false;
-    const length = prefix === undefined ? b.length : Number(prefix);
-    return a.length == b.length && a.slice(0, length) == b.slice(0, length);
-}
-
-export function allows(zone: Zone, port: number, peer: string): boolean {
-    return zone.incoming == "accept" || zone.allowed.map(parseAllowed).some(({ ports, source }) =>
-        (!source || inNetwork(peer, source)) && ports.filter(p => p.endsWith("/tcp")).some(p => {
-            const [from, to] = p.split("/")[0].split("-").map(Number);
-            return port >= from && port <= (to ?? from);
-        }));
-}
-
-/* What the check below has against zones.  The change can be made anyway. */
+/* What the check below has against a firewall.  The change can be made anyway. */
 export class LockoutError extends Error {}
 
 /* The undo only sees a firewall that shuts this page out where it can try a
  * new connection: the one that the page has is let through as an old one.
  * So such a firewall is not made in the first place, unless it is asked for
  * twice.  The host cannot tell which of the connections to Cockpit is the
- * one of this page, so all of them count; and what the zones in effect shut
+ * one of this page, so all of them count; and what the rules in effect shut
  * out already, `inEffect`, is not held against a change.  When nothing can
  * be found out, that is said.
  */
-export async function checkLockout(firewall: Firewall, inEffect?: Firewall): Promise<void> {
-    // zones that accept everything shut nobody out
-    if (firewall.zones.every(z => z.incoming == "accept"))
+export async function checkLockout(ruleset: Ruleset, inEffect?: Ruleset): Promise<void> {
+    // a firewall that turns nothing away shuts nobody out
+    if (!turnsAway(ruleset))
         return;
 
     const unknown = _("How this page is reached could not be found out, so it is not known whether the change would shut the page out.");
@@ -852,13 +462,15 @@ export async function checkLockout(firewall: Firewall, inEffect?: Firewall): Pro
                 _("The interface that the connection from $0 to port $1 arrives through could not be found out, so it is not known whether the change would shut the page out."),
                 peer, port));
         }
-        const zone = zoneOf(firewall, link);
-        const now = inEffect && zoneOf(inEffect, link);
-        if (zone && !allows(zone, port, peer) && !(now && !allows(now, port, peer))) {
-            throw new LockoutError(cockpit.format(
-                _("A connection from $0 to port $1 arrives through $2. Zone $3 would have that interface and not allow the port from there. If the connection is the one of this page, the change would shut the page out. Allow the port in the zone first."),
-                peer, port, link, zone.name));
-        }
+        const fate = blocks(ruleset, { link, address, port, peer });
+        if (!fate || (inEffect && blocks(inEffect, { link, address, port, peer })))
+            continue;
+        const where = fate.rule === null
+            ? cockpit.format(_("the policy of chain $0"), fate.chain)
+            : cockpit.format(_("rule $0 of chain $1"), fate.rule + 1, fate.chain);
+        throw new LockoutError(cockpit.format(
+            _("A connection from $0 to port $1 arrives through $2, and $3 would stop it. If the connection is the one of this page, the change would shut the page out. Allow it with a rule before that first."),
+            peer, port, link, where));
     }
 }
 
@@ -921,51 +533,51 @@ async function checkRuleset(ruleset: string): Promise<void> {
     }
 }
 
-/* The undo of a change of the zones, and the units that it runs as */
+/* The undo of a change of the firewall, and the units that it runs as */
 const UNDO = { owner: "cockpit-nftables", name: "zones" };
 const UNDO_UNITS = [".timer", ".service"].map(suffix => `${UNDO.owner}-${UNDO.name}-rollback${suffix}`);
 
 export interface ApplyOptions {
-    /* What the change was made from.  When the host has other zones by now,
+    /* What the change was made from.  When the host has another firewall by now,
      * someone else has changed them and the change is refused. */
     from?: FirewallState;
     /* Make the change although it may shut this page out */
     force?: boolean;
 }
 
-/* Put zones into effect, permanently or until the next boot.  Like a change
+/* Put a firewall into effect, permanently or until the next boot.  Like a change
  * to the network, this is undone when it cuts us off from the host; and
  * where the page can try, also when a new connection does not get through.
  */
-export async function applyFirewall(firewall: Firewall, persistence: Persistence, { from, force = false }: ApplyOptions = {}): Promise<void> {
-    const invalid = invalidFirewall(firewall);
+export async function applyFirewall(ruleset: Ruleset, persistence: Persistence, { from, force = false }: ApplyOptions = {}): Promise<void> {
+    const invalid = invalidRuleset(ruleset);
     if (invalid)
         throw new Error(invalid);
 
-    const ruleset = formatRuleset(firewall);
-    const empty = firewall.zones.length == 0;
+    const text = formatFile(ruleset);
+    const empty = isEmpty(ruleset);
 
-    await checkRuleset(ruleset);
+    await checkRuleset(text);
 
-    // What the zones in effect shut out already is only known when their
+    // What the rules in effect shut out already is only known when their
     // rules are what this version makes of them, in the file and loaded.
-    // Rules that someone changed may let in more than the zones say.
-    const inEffect = from?.active && !from.outdated && !from.unreadable && from.failure === null ? from.firewall : undefined;
+    // Rules that someone changed may let in more than the file says.
+    const inEffect = from?.active && !from.outdated && !from.unreadable && from.failure === null ? from : undefined;
     if (!force)
-        await checkLockout(firewall, inEffect && await tableMatches(formatRuleset(inEffect)) ? inEffect : undefined);
+        await checkLockout(ruleset, inEffect && await tableMatches(formatModel(inEffect)) ? inEffect.ruleset : undefined);
 
     // Right before the change, so that a change of someone else is either
     // seen here or still waiting for its confirmation, which refuses this one
     if (from) {
         const now = await readFiles();
         if (now.readError !== null)
-            throw new Error(cockpit.format(_("$0 could not be read, so the zones are not changed: $1"), now.unreadable, now.readError));
-        if (now.unreadable || !sameZones(now.firewall, from.firewall) || (now.outdated && !from.outdated)) {
-            // other zones may also be a change that is about to be undone, such as the last try of the same dialog
+            throw new Error(cockpit.format(_("$0 could not be read, so the firewall is not changed: $1"), now.unreadable, now.readError));
+        if (now.unreadable || formatModel(now) != formatModel(from) || (now.outdated && !from.outdated)) {
+            // another firewall may also be a change that is about to be undone, such as the last try of the same dialog
             const undoing = await cockpit.spawn(["systemctl", "-q", "is-active", ...UNDO_UNITS], root).then(() => true, () => false);
             throw new Error(undoing
                 ? _("An earlier change is still waiting to be confirmed or undone. Try again in half a minute.")
-                : _("The zones of this host have been changed in the meantime. Close this dialog to see them."));
+                : _("The firewall of this host has been changed in the meantime. Close this dialog to see them."));
         }
     }
 
@@ -986,17 +598,17 @@ export async function applyFirewall(firewall: Firewall, persistence: Persistence
             if (empty) {
                 await cockpit.spawn(["sh", "-c", DISABLE_UNIT], root);
             } else {
-                await cockpit.file(PERMANENT_FILE, { superuser: "require" }).replace(ruleset);
+                await cockpit.file(PERMANENT_FILE, { superuser: "require" }).replace(text);
                 await enableUnit();
                 await cockpit.spawn(["systemctl", "reload-or-restart", UNIT], root);
                 return;
             }
         } else {
-            // No zones until the next boot only have to be written down when
+            // No rules until the next boot only have to be written down when
             // there are permanent ones to stand in for
             const standsIn = !empty || await exists(PERMANENT_FILE);
             if (standsIn) {
-                await cockpit.file(TRANSIENT_FILE, { superuser: "require" }).replace(ruleset);
+                await cockpit.file(TRANSIENT_FILE, { superuser: "require" }).replace(text);
                 await cockpit.spawn(["nft", "-f", TRANSIENT_FILE], root);
                 return;
             }
@@ -1082,7 +694,7 @@ export async function legacyFirewallLeft(tables: FirewallTable[] | null | undefi
 }
 
 /* Stops and removes the old firewall.  What it let through or kept out is
- * then up to the zones of this page, or nobody. */
+ * then up to the rules of this page, or nobody. */
 export async function removeLegacyFirewall(): Promise<void> {
     await cockpit.spawn(["sh", "-ec", `
 systemctl disable --now cockpit-machined-firewall.service 2>/dev/null || true

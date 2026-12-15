@@ -2,7 +2,7 @@
  * SPDX-License-Identifier: LGPL-2.1-or-later
  */
 
-/* A firewall of zones on nftables.  All that this page asks the host is
+/* A firewall on nftables.  All that this page asks the host is
  * what nft and the kernel know; it does not care who set up the network.
  */
 
@@ -22,8 +22,8 @@ import { superuser } from "superuser.js";
 
 import { Loaded } from '../shared/keep';
 import { errorMessage } from '../shared/util';
+import { FirewallCards } from './chains';
 import { type FirewallTable, legacyFirewallLeft, listTables, readTable, removeLegacyFirewall } from './engine';
-import { ZonesCard } from './zones';
 
 const _ = cockpit.gettext;
 
@@ -90,7 +90,7 @@ const LegacyFirewall = ({ tables, onChange }: { tables: FirewallTable[] | null |
                title={_("The firewall of an earlier version of this page is still on the host")}
                actionLinks={!busy && <AlertActionLink onClick={remove}>{_("Remove it")}</AlertActionLink>}>
             <p>
-                {_("Table inet cockpit_machined, /etc/nftables/cockpit-machined.nft and cockpit-machined-firewall.service are no longer used. Removing them stops what that table lets through or keeps out; set up the zones first.")}
+                {_("Table inet cockpit_machined, /etc/nftables/cockpit-machined.nft and cockpit-machined-firewall.service are no longer used. Removing them stops what that table lets through or keeps out; set up the rules here first.")}
             </p>
             {error && <p>{error}</p>}
         </Alert>
@@ -133,9 +133,9 @@ export const FirewallApp = () => {
                 <PageSection hasBodyWrapper={false}>
                     <Stack hasGutter>
                         <LegacyFirewall tables={tables} onChange={() => { changes++; setGeneration(g => g + 1) }} />
-                        <ZonesCard generation={tables?.reduce((sum, t) => sum + t.rules, 0) ?? 0}
-                                   polls={polls} tables={tables}
-                                   onChange={() => { changes++; setGeneration(g => g + 1) }} />
+                        <FirewallCards generation={tables?.reduce((sum, t) => sum + t.rules, 0) ?? 0}
+                                       polls={polls} tables={tables}
+                                       onChange={() => { changes++; setGeneration(g => g + 1) }} />
                         <TablesCard tables={tables} problem={problem} />
                     </Stack>
                 </PageSection>

@@ -1,6 +1,6 @@
 # Shipped by cockpit-nftables
 [Unit]
-Description=Firewall zones of cockpit-nftables
+Description=Firewall of cockpit-nftables
 Documentation=https://github.com/defrostediceman/cockpit-machined
 DefaultDependencies=no
 Wants=network-pre.target

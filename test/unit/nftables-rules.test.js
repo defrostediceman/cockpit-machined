@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { describe, test } from 'node:test';
 
-import { formatRuleset } from '../../src/nftables/engine.ts';
+import { formatZones } from '../../src/nftables/legacy-zones.ts';
 import {
     blocks, follow, formatRule, formatTable, fromZones, invalidRuleset, readRuleset, typicalHost, validComment, validName,
 } from '../../src/nftables/rules.ts';
@@ -160,7 +160,7 @@ describe("the lines of a rule", () => {
 describe("from zones", () => {
     // the table of the zones, without the lines before it
     const before = zones => {
-        const ruleset = formatRuleset({ zones });
+        const ruleset = formatZones({ zones });
         return ruleset.slice(ruleset.lastIndexOf(`table inet ${TABLE} {`))
                 .replace("meta nfproto != ipv4 return", "meta nfproto ipv6 return");
     };
