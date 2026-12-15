@@ -63,7 +63,9 @@ typescript-eslint, with 4-space indents and semicolons.
 ## Commits
 
 Commit titles follow [Conventional Commits](https://www.conventionalcommits.org/).
-`just commitlint main` checks the commits since `main`. The type decides the
+`just commitlint` checks the commits since `origin/main` with the shared
+config of [defrostediceman/actions](https://github.com/defrostediceman/actions);
+pull requests check their title, which becomes the squashed commit. The type decides the
 release, see [releases.md](releases.md).
 
 ## Translations
