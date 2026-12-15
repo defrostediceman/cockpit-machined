@@ -112,7 +112,7 @@ assets tag out:
     shopt -s failglob
     rpms=("$name-$version"-1.*.noarch.rpm "cockpit-nftables-$version"-1.*.noarch.rpm)
     shopt -u failglob
-    in_build just sysext "${rpms[@]}"
+    just sysext "${rpms[@]}"
     raws=("$name-$version.raw" "cockpit-nftables-$version.raw")
     cp -- "$name-$version.tar.xz" "$name-node-$version.tar.xz" "${rpms[@]}" "${raws[@]}" "$out/"
     just rpm-check "$out"

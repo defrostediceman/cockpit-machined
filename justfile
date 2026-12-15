@@ -199,28 +199,11 @@ sysext *rpms:
     shopt -s failglob
     (( $# )) || set -- {{ name }}-{{ version }}-1.*.noarch.rpm cockpit-nftables-{{ version }}-1.*.noarch.rpm
     shopt -u failglob
-    work=$(mktemp -d)
-    trap 'rm -rf -- "$work"' EXIT
+    d=$({{ just_executable() }} --justfile {{ justfile() }} _actions)
     for rpm in "$@"; do
-        rpm=$(realpath "$rpm")
-        read -r package version release built < <(rpm -qp --nosignature --qf '%{NAME} %{VERSION} %{RELEASE} %{BUILDTIME}\n' "$rpm")
-        [[ "$release" =~ \.fc([0-9]+)$ ]] || { echo "$rpm is not built for Fedora" >&2; exit 1; }
-        fedora=${BASH_REMATCH[1]}
-        tree=$work/$package
-        mkdir -m 0755 "$tree"
-        (cd "$tree" && rpm2cpio "$rpm" | cpio -idm --quiet)
-        id=usr/lib/extension-release.d/extension-release.$package
-        mkdir -p "$tree/${id%/*}"
-        printf 'ID=fedora\nVERSION_ID=%s\nSYSEXT_SCOPE=system\n' "$fedora" > "$tree/$id"
-        (cd "$tree" && find usr -printf '%y %p\n') | while read -r type path; do
-            case $type in d) mode=dir ;; l) mode=lnk_file ;; *) mode=file ;; esac
-            printf '%s x security.selinux=%s\n' "$path" "$(matchpathcon -n -m "$mode" "/$path")"
-        done > "$work/$package.pseudo"
-        printf '%s x user.extension-release.strict=false\n' "$id" >> "$work/$package.pseudo"
-        rm -f -- "$package-$version.raw"
-        mksquashfs "$tree" "$package-$version.raw" -quiet -no-progress -all-root -comp zstd \
-            -xattrs-exclude '.*' -pf "$work/$package.pseudo" -mkfs-time "$built" -all-time "$built"
-        echo "$package-$version.raw"
+        [[ "${rpm##*/}" =~ ^(.+)-([^-]+)-[^-]+\.fc([0-9]+)\.noarch\.rpm$ ]] || { echo "$rpm is not a noarch RPM for Fedora" >&2; exit 1; }
+        SYSEXT_NAME=${BASH_REMATCH[1]} SYSEXT_VERSION=${BASH_REMATCH[2]} SYSEXT_ID=fedora SYSEXT_VERSION_ID=${BASH_REMATCH[3]} SYSEXT_RPMS=$rpm \
+            {{ just_executable() }} --justfile "$d/just/shared.just" --working-directory . sysext .
     done
 
 [group('test')]

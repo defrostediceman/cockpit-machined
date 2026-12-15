@@ -44,11 +44,12 @@ The Release workflow runs on the new tag:
 Each RPM is checked to hold only its own page, need only what Fedora has,
 and, for `cockpit-nftables`, ship its unit disabled. Each sysext image is
 checked to hold exactly the files of its RPM and to be for the same Fedora
-release. The images carry the SELinux labels that the Fedora policy in the
-build image gives those paths, so they build the same on hosts without
-SELinux.
+release. `just sysext` runs the builder of
+[defrostediceman/actions](https://github.com/defrostediceman/actions) at its
+`main`. It gives the paths the SELinux labels of Fedora's policy, so the
+images build the same on hosts without SELinux.
 
-Everything builds in the Fedora image that `packaging/Containerfile` pins by
+Everything else builds in the Fedora image that `packaging/Containerfile` pins by
 digest. Dependabot updates the pins. The spec rebuilds the bundles with
 Fedora's esbuild and needs neither just nor make.
 
