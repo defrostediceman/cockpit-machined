@@ -1,3 +1,3 @@
 [codespell]
 skip = ./node_modules,./dist,./dist-nftables,./pkg,./test/common,package-lock.json
-ignore-words-list = doubleclick,importd,medias,passt,reenable
+ignore-words-list = doubleclick,iif,importd,medias,passt,reenable

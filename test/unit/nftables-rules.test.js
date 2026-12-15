@@ -1,0 +1,286 @@
+/* The firewall as sets, chains and rules: what is taken for one, the table
+ * of nftables that it is written as, what becomes of zones, and the way of a
+ * packet through it.
+ */
+
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { describe, test } from 'node:test';
+
+import { formatRuleset } from '../../src/nftables/engine.ts';
+import {
+    blocks, follow, formatRule, formatTable, fromZones, invalidRuleset, readRuleset, typicalHost, validComment, validName,
+} from '../../src/nftables/rules.ts';
+
+const TABLE = "cockpit_nftables";
+const accept = { type: "accept" };
+const drop = { type: "drop" };
+const REJECT = "reject with icmpx type admin-prohibited";
+
+const zone = z => ({ name: "lan", interfaces: ["eth0"], incoming: "reject", allowed: [], forwardTo: [], masquerade: false, ...z });
+const input = (rules, policy = "accept") => ({ sets: [], chains: [{ name: "input", policy, rules }] });
+
+const SETS = [
+    { name: "trusted", type: "addresses", elements: ["10.0.0.0/8", "10.1.0.0/16", "192.168.1.20", "fd00::/8"] },
+    { name: "web", type: "ports", elements: ["http", "https", "8000-8010/tcp"] },
+    { name: "guests", type: "interfaces", elements: ["vm*", "vmguests", "br0"] },
+    { name: "nobody", type: "addresses", elements: [] },
+    { name: "no_ports", type: "ports", elements: [] },
+    { name: "no_links", type: "interfaces", elements: [] },
+];
+
+/* Everything that a rule can be */
+const EVERYTHING = {
+    sets: SETS,
+    chains: [
+        {
+            name: "prerouting",
+            rules: [
+                { iif: ["eth0"], services: ["8080/tcp"], action: { type: "dnat", address: "192.168.1.5", port: 80 } },
+                { iif: ["eth0"], services: ["https"], action: { type: "dnat", address: "fd00::5" } },
+                { from: ["@trusted"], services: ["8081/tcp"], action: { type: "dnat", address: "fd00::5", port: 80 } },
+            ],
+        },
+        {
+            name: "input",
+            policy: "drop",
+            rules: [
+                ...typicalHost().chains[0].rules,
+                { iif: ["@guests", "eth1", "wg*"], from: ["@trusted", "172.16.0.0/12", "2001:db8::1"], services: ["@web", "dns", "esp", "icmp"], action: accept, comment: "what's it for: ä" },
+                { from: ["@nobody"], action: drop },
+                { services: ["@no_ports"], action: drop },
+                { iif: ["@no_links"], action: drop },
+                { iif: ["eth1"], action: { type: "jump", chain: "extra" } },
+                { family: "ip6", action: { type: "reject" } },
+            ],
+        },
+        { name: "extra", rules: [{ services: ["ssh"], action: { type: "return" } }, { action: { type: "reject" } }] },
+        { name: "forward", policy: "drop", rules: [{ iif: ["@guests"], oif: ["eth0"], action: accept }, { ct: "dnat", action: accept }] },
+        { name: "output", rules: [{ oif: ["eth0"], to: ["@trusted"], action: accept }] },
+        { name: "postrouting", rules: [{ family: "ip", oif: ["eth0"], from: ["10.0.0.0/8"], action: { type: "masquerade" } }] },
+    ],
+};
+
+const ZONES = {
+    none: [],
+    one: [zone()],
+    "everything that can be allowed": [zone({ allowed: ["ssh", "dns", "samba", "5000-5010/udp", "esp", "igmp", "ssh@10.0.0.0/8", "vrrp@10.0.0.0/8", "http@2001:db8::1", "8080/tcp@10.0.0.0/8"] })],
+    "patterns in each other": [zone({ interfaces: ["eth*", "wg0"], forwardTo: ["wan"] }), zone({ name: "wan", interfaces: ["eth0", "e*"], incoming: "drop", forwardTo: ["any"], masquerade: true })],
+    "blocked networks": [zone({ forwardTo: ["any"], blocked: ["10.0.0.0/8", "fc00::/7", "192.168.0.0/16"] }), zone({ name: "b", interfaces: ["b0"], blocked: ["fe80::/10"] })],
+    "the zone of all others": [zone({ forwardTo: ["rest"] }), zone({ name: "rest", interfaces: ["*"], incoming: "accept", allowed: ["ssh"], forwardTo: ["rest", "lan"], masquerade: true })],
+    "NAT, not for the rest": [zone({ masquerade: true }), zone({ name: "rest", interfaces: ["*"] })],
+};
+
+describe("what a firewall can be", () => {
+    test("all of it", () => {
+        assert.equal(invalidRuleset(EVERYTHING), null);
+        assert.equal(invalidRuleset(typicalHost()), null);
+        assert.equal(invalidRuleset({ sets: [], chains: [] }), null);
+    });
+
+    test("names and comments", () => {
+        for (const name of ["lan", "in_lan", "web2"])
+            assert.equal(validName(name), true, name);
+        for (const name of ["Lan", "2web", "drop", "ip", "", "a b", "x;", "a".repeat(41)])
+            assert.equal(validName(name), false, name);
+        assert.equal(validComment("the printer, 2nd floor"), true);
+        for (const comment of ["", 'a "b"', "a\\", "a\nb", "ä".repeat(61)])
+            assert.equal(validComment(comment), false, comment);
+    });
+
+    test("what is wrong says where", () => {
+        const wrong = (change, message) => {
+            const ruleset = structuredClone(EVERYTHING);
+            change(ruleset, name => ruleset.chains.find(c => c.name == name).rules);
+            assert.match(invalidRuleset(ruleset) ?? "nothing", message);
+        };
+        const rule = (chain, r, message) => wrong((_r, rules) => { rules(chain).unshift({ action: accept, ...r }) }, message);
+
+        rule("input", { from: ["@lost"] }, /Chain input, rule 1: There is no set with the name lost/);
+        rule("input", { from: ["@web"] }, /set web cannot be used here/);
+        rule("input", { from: ["10.0.0.300"] }, /"10.0.0.300"/);
+        rule("input", { services: ["ssh@10.0.0.1"] }, /"ssh@10.0.0.1"/);
+        rule("input", { services: [] }, /nothing in it/);
+        rule("input", { iif: ['eth0" accept'] }, /cannot be used here/);
+        rule("input", { oif: ["eth0"] }, /outgoing interface/);
+        rule("output", { iif: ["eth0"] }, /incoming interface/);
+        rule("input", { from: ["10.0.0.1"], to: ["fd00::1"] }, /IPv4 and IPv6/);
+        rule("input", { family: "ip", to: ["fd00::1"] }, /IPv4 and IPv6/);
+        rule("input", { comment: 'a"' }, /comment/);
+        rule("input", { action: { type: "masquerade" } }, /postrouting/);
+        rule("input", { action: { type: "dnat", address: "10.0.0.1" } }, /prerouting/);
+        rule("input", { action: { type: "jump", chain: "lost" } }, /no chain with the name lost/);
+        rule("input", { action: { type: "jump", chain: "forward" } }, /no chain with the name forward/);
+        rule("postrouting", { action: drop }, /do not filter/);
+        rule("prerouting", { action: { type: "dnat", address: "10.0.0.1" } }, /needs the ports/);
+        rule("prerouting", { services: ["esp"], action: { type: "dnat", address: "10.0.0.1" } }, /needs ports/);
+        rule("prerouting", { services: ["ssh"], action: { type: "dnat", address: "10.0.0.0/8" } }, /not an address/);
+        rule("prerouting", { services: ["ssh"], action: { type: "dnat", address: "10.0.0.1", port: 0 } }, /1 to 65535/);
+        rule("extra", { action: { type: "jump", chain: "extra" } }, /Chain extra jumps back to itself/);
+        wrong(r => r.chains.push({ name: "extra", rules: [] }), /two chains/);
+        wrong(r => r.chains.push({ name: "more", policy: "drop", rules: [] }), /policy/);
+        wrong(r => r.chains.push({ name: "drop", rules: [] }), /name of a chain/);
+        wrong(r => { r.chains[0].policy = "drop" }, /policy/);
+        wrong(r => r.sets.push({ name: "web", type: "ports", elements: [] }), /two sets/);
+        // the set of addresses is written as trusted_ip and trusted_ip6
+        wrong(r => r.sets.push({ name: "trusted_ip", type: "ports", elements: [] }), /two sets/);
+        wrong(r => r.sets.push({ name: "more", type: "ports", elements: ["icmp"] }), /Set more: "icmp"/);
+        wrong(r => r.sets.push({ name: "more", type: "addresses", elements: ["eth0"] }), /Set more: "eth0"/);
+    });
+});
+
+describe("the lines of a rule", () => {
+    const lines = (rule, ...expected) => assert.deepEqual(formatRule(rule), expected);
+
+    test("one line where that is enough", () => {
+        lines({ action: accept }, "accept");
+        lines({ iif: ["eth0"], action: { type: "jump", chain: "in_lan" } }, 'iifname "eth0" jump in_lan');
+        lines({ from: ["10.0.0.0/8", "10.0.0.0/8"], services: ["ssh", "http"], action: { type: "reject" }, comment: "x" },
+              `ip saddr 10.0.0.0/8 tcp dport { 22, 80 } ${REJECT} comment "x"`);
+        lines({ family: "ip", oif: ["eth0"], action: { type: "masquerade" } }, 'oifname "eth0" meta nfproto ipv4 masquerade');
+    });
+
+    test("a line for each family, protocol and set", () => {
+        lines({ from: ["10.0.0.1", "fd00::1"], services: ["dns"], action: accept },
+              "ip saddr 10.0.0.1 tcp dport 53 accept", "ip saddr 10.0.0.1 udp dport 53 accept",
+              "ip6 saddr fd00::1 tcp dport 53 accept", "ip6 saddr fd00::1 udp dport 53 accept");
+        lines({ from: ["@lan"], to: ["10.0.0.1"], services: ["@web"], action: accept },
+              "ip saddr @lan_ip ip daddr 10.0.0.1 meta l4proto . th dport @web accept");
+        lines({ iif: ["eth0", "@guests"], action: accept }, 'iifname "eth0" accept', "iifname @guests accept");
+    });
+
+    test("a port forward", () => {
+        lines({ services: ["80/tcp"], action: { type: "dnat", address: "10.0.0.1", port: 8080 } },
+              "meta nfproto ipv4 tcp dport 80 dnat ip to 10.0.0.1:8080");
+        lines({ from: ["@lan"], services: ["80/tcp"], action: { type: "dnat", address: "fd00::1", port: 8080 } },
+              "ip6 saddr @lan_ip6 tcp dport 80 dnat ip6 to [fd00::1]:8080");
+    });
+});
+
+describe("from zones", () => {
+    // the table of the zones, without the lines before it
+    const before = zones => {
+        const ruleset = formatRuleset({ zones });
+        return ruleset.slice(ruleset.lastIndexOf(`table inet ${TABLE} {`))
+                .replace("meta nfproto != ipv4 return", "meta nfproto ipv6 return");
+    };
+
+    for (const [name, zones] of Object.entries(ZONES).filter(([name]) => name != "none")) {
+        test(`the same rules, line by line: ${name}`, () => {
+            const ruleset = fromZones({ zones });
+            assert.equal(invalidRuleset(ruleset), null);
+            assert.equal(formatTable(ruleset, TABLE), before(zones));
+        });
+    }
+
+    test("no zones are no chains", () => assert.deepEqual(fromZones({ zones: [] }), { sets: [], chains: [] }));
+
+    test("a zone without interfaces keeps its chains, which nothing uses", () => {
+        const ruleset = fromZones({ zones: [zone(), zone({ name: "later", interfaces: [], allowed: ["ssh"], masquerade: true })] });
+        assert.equal(invalidRuleset(ruleset), null);
+        assert.deepEqual(ruleset.chains.map(c => c.name), ["input", "in_lan", "in_later", "forward", "fwd_lan", "fwd_later"]);
+        assert.equal(ruleset.chains[0].rules.length, 1);
+    });
+});
+
+describe("from a file", () => {
+    const again = value => readRuleset(JSON.parse(JSON.stringify(value)));
+
+    test("what was written", () => {
+        for (const ruleset of [EVERYTHING, typicalHost(), ...Object.values(ZONES).map(zones => fromZones({ zones }))])
+            assert.deepEqual(again(ruleset), ruleset);
+    });
+
+    test("nothing is left out quietly", () => {
+        for (const bad of [null, [], {}, { sets: [] }, { sets: [], chains: [null] }, { sets: [{ name: "a", type: "x", elements: [] }], chains: [] },
+            input([{ action: accept, sport: ["1/tcp"] }]), input([{ action: { type: "accept", log: true } }]), input([{}]),
+            input([{ action: { type: "accept", port: 1 } }]), input([{ action: { type: "jump" } }]), input([{ action: accept, from: "10.0.0.1" }]),
+            input([{ action: accept, ct: "new" }]), input([{ action: accept, family: "arp" }]), input([{ action: accept, fromHost: false }]),
+            input([{ action: accept, comment: 1 }]), input([], "reject"), input([{ action: { type: "jump", chain: "lost" } }])])
+            assert.equal(again(bad), null, JSON.stringify(bad));
+    });
+});
+
+describe("the way of a packet", () => {
+    const here = { link: "eth0", address: "192.168.1.2", port: 9090, peer: "192.168.1.50" };
+    const REPLIES = { ct: "replies", action: accept };
+    const COCKPIT = { services: ["cockpit"], action: accept };
+
+    test("a typical host lets this page in, also on IPv6, and nothing else", () => {
+        assert.equal(blocks(typicalHost(), here), null);
+        assert.equal(blocks(typicalHost(), { ...here, address: "fd00::2", peer: "fd00::50" }), null);
+        assert.equal(blocks(typicalHost(), { ...here, link: "lo", port: 1234 }), null);
+        assert.deepEqual(blocks(typicalHost(), { ...here, port: 1234 }), { action: "drop", chain: "input", rule: null });
+    });
+
+    test("no firewall, and one that only looks at others", () => {
+        assert.equal(blocks({ sets: [], chains: [] }, here), null);
+        assert.equal(blocks(input([{ iif: ["eth1"], action: drop }, { from: ["10.0.0.0/8"], action: drop }, { family: "ip6", action: drop }, { services: ["53/udp", "icmp"], action: drop }]), here), null);
+    });
+
+    test("the rule that blocks is named, and the order counts", () => {
+        assert.equal(blocks(input([COCKPIT, REPLIES, { action: drop }]), here), null);
+        assert.deepEqual(blocks(input([REPLIES, { action: { type: "reject" } }, COCKPIT]), here), { action: "reject", chain: "input", rule: 1 });
+    });
+
+    test("a connection that can be made has to go on working", () => {
+        // without the port, what is open already goes on, but no new one is made
+        assert.equal(blocks(input([REPLIES], "drop"), here).rule, null);
+        const out = rules => ({ sets: [], chains: [{ name: "output", policy: "drop", rules }] });
+        assert.deepEqual(blocks(out([]), here), { action: "drop", chain: "output", rule: null });
+        assert.equal(blocks(out([REPLIES]), here), null);
+        // the port of the other end is not known, so a rule about ports does not save it, and one may stop it
+        assert.notEqual(blocks(out([COCKPIT]), here), null);
+        assert.deepEqual(blocks(out([{ services: ["50000-60000/tcp"], action: drop }, REPLIES]), here), { action: "drop", chain: "output", rule: 0 });
+    });
+
+    test("sets, patterns and networks", () => {
+        const ruleset = rule => ({ sets: SETS, chains: [{ name: "input", policy: "drop", rules: [{ ...rule, action: accept }] }] });
+        const ok = (rule, connection) => blocks(ruleset(rule), { ...here, ...connection }) === null;
+        assert.equal(ok({ from: ["@trusted"] }, { peer: "192.168.1.20" }), true);
+        assert.equal(ok({ from: ["@trusted"] }, { peer: "192.168.1.21" }), false);
+        assert.equal(ok({ iif: ["@guests"] }, { link: "vm3" }), true);
+        assert.equal(ok({ iif: ["@guests"] }, { link: "eth0" }), false);
+        assert.equal(ok({ services: ["@web"] }, { port: 8005 }), true);
+        assert.equal(ok({ services: ["@web"] }, { port: 8011 }), false);
+        assert.equal(ok({ from: ["@nobody"] }, {}), false);
+    });
+
+    test("through chains and back", () => {
+        const ruleset = (...rules) => ({
+            sets: [],
+            chains: [
+                { name: "input", policy: "drop", rules: [{ iif: ["eth0"], action: { type: "jump", chain: "extra" } }, { services: ["ssh"], action: accept }] },
+                { name: "extra", rules },
+            ],
+        });
+        assert.equal(blocks(ruleset(), { ...here, port: 22 }), null);
+        assert.equal(blocks(ruleset({ services: ["ssh"], action: { type: "return" } }, { action: drop }), { ...here, port: 22 }), null);
+        assert.deepEqual(blocks(ruleset({ services: ["ssh"], action: { type: "return" } }, { action: drop }), here), { action: "drop", chain: "extra", rule: 1 });
+    });
+
+    test("a port forward that takes the port of this page away", () => {
+        const ruleset = { sets: [], chains: [{ name: "prerouting", rules: [{ iif: ["eth0"], services: ["9090/tcp"], action: { type: "dnat", address: "10.0.0.5" } }] }] };
+        assert.deepEqual(blocks(ruleset, here), { action: "dnat", chain: "prerouting", rule: 0 });
+        assert.equal(blocks(ruleset, { ...here, port: 22 }), null);
+        assert.equal(blocks(ruleset, { ...here, address: "fd00::2", peer: "fd00::50" }), null);
+    });
+
+    test("what the host passes on", () => {
+        const way = (iif, oif) => follow(EVERYTHING, "forward", { iif, oif, from: "10.0.0.1", to: "1.1.1.1", port: 443, open: false }).action;
+        assert.equal(way("vm1", "eth0"), "accept");
+        assert.equal(way("eth0", "vm1"), "drop");
+    });
+});
+
+describe("the table for nft itself", () => {
+    const inNamespace = (argv, text) => spawnSync("unshare", ["-Urn", ...argv], { input: text, encoding: "utf8" });
+    const skip = inNamespace(["nft", "list", "tables"]).status === 0 ? false : "nft cannot be run in a user namespace here";
+
+    test("nft takes all of it", { skip }, () => {
+        for (const [name, ruleset] of Object.entries({ everything: EVERYTHING, typical: typicalHost(), empty: { sets: [], chains: [] } })) {
+            const { status, stderr } = inNamespace(["nft", "-f", "-"], formatTable(ruleset, TABLE));
+            assert.equal(status, 0, `${name}: ${stderr}`);
+        }
+    });
+});
