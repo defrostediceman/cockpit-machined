@@ -267,17 +267,37 @@ files tag dir:
     echo "files: ${#want[@]} files"
 
 [group('release')]
+sums dir:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    echo "SHA256SUMS again, for the files it lists, after signing changed the RPMs"
+    cd "$1"
+    mapfile -t files < <(awk '{print $2}' SHA256SUMS)
+    sha256sum -- "${files[@]}" > SHA256SUMS.new
+    mv SHA256SUMS.new SHA256SUMS
+    cat SHA256SUMS
+
+[group('release')]
 dry-run:
     #!/usr/bin/env bash
     set -euo pipefail
-    echo "the release files as Release builds them, signed with a throwaway key and published nowhere"
-    tag=v0.0.0
+    echo "the release files as Release builds them, signed with a throwaway key and published nowhere; CI test-signs the RPMs too"
     work=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/release-dry-run.XXXXXX")
     trap 'rm -rf -- "$work"' EXIT
-    just assets "$tag" "$work/assets"
-    echo '{}' > "$work/provenance.json"
-    RELEASE_DRY_RUN=1 just sign "$tag" "$work/assets" "$work/provenance.json"
-    RELEASE_SIGNED=true just files "$tag" "$work/assets"
+    just assets v0.0.0 "$work/assets"
+    just dry-run-sign "$work/assets"
+
+[group('release')]
+dry-run-sign dir:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    tag=v0.0.0
+    provenance=$(mktemp)
+    trap 'rm -f -- "$provenance"' EXIT
+    echo '{}' > "$provenance"
+    just sums "$1"
+    RELEASE_DRY_RUN=1 just sign "$tag" "$1" "$provenance"
+    RELEASE_SIGNED=true just files "$tag" "$1"
     echo "dry-run: built, checked & signed as a release would be"
 
 [group('ci')]

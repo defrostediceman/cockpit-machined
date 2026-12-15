@@ -53,7 +53,12 @@ jobs:
           persist-credentials: false
       - uses: defrostediceman/actions/setup-just@main
       - uses: defrostediceman/actions/setup-podman@main
-      - run: just dry-run
+      - run: just assets v0.0.0 "$RUNNER_TEMP/dry-run"
+      - uses: defrostediceman/actions/rpm-sign@main
+        with:
+          dir: ${{ runner.temp }}/dry-run
+          test: true
+      - run: just dry-run-sign "$RUNNER_TEMP/dry-run"
 
   browser:
     name: Browser tests
