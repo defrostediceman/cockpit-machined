@@ -281,18 +281,6 @@ dry-run:
     echo "dry-run: built, checked & signed as a release would be"
 
 [group('ci')]
-runner-podman:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    [[ "${CI:-}" == true ]] || { echo "runner-podman is for CI runners only" >&2; exit 1; }
-    if [[ "${ACT:-}" != true ]]; then
-        sudo sysctl kernel.apparmor_restrict_unprivileged_userns=0 || true
-        mkdir -p ~/.config/containers
-        printf '[engine]\ncgroup_manager="cgroupfs"\nevents_logger="file"\n' > ~/.config/containers/containers.conf
-    fi
-    podman --version
-
-[group('ci')]
 tag-release:
     #!/usr/bin/env bash
     set -euo pipefail
