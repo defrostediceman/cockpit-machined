@@ -63,6 +63,27 @@ just vm-deploy KEY
 It needs KVM, and nested virtualisation for VMs inside it. The passwords are
 in `test/vm/Containerfile`: it is for tests only.
 
+### From nothing
+
+Nothing of the test VM has to be kept: it all comes back from the repository.
+`just vm-ci` does what CI does in one go:
+
+```sh
+just assets v0.0.0 /var/tmp/cmtest-rpms
+just vm-ci /var/tmp/cmtest-rpms ~/.cache/cmtest
+```
+
+- `assets` builds both RPMs, with the rest of a release, into an empty
+  directory.
+- `vm-ci` makes a throwaway SSH key, downloads the Alpine cloud image that the
+  `vms` group boots and checks it against a pinned SHA-512, builds the test VM
+  and runs every group of browser tests.
+- Afterwards `~/.cache/cmtest` holds `key`, `alpine-cloud.qcow2` and the disk
+  in `vm/`. Boot it again with `just vm-run ~/.cache/cmtest/vm` and test with
+  `just vm-check ~/.cache/cmtest/key`.
+- The disk image and the build image take some 5 GB of `/var`. Delete the
+  directory when you are done.
+
 ## Browser tests
 
 `test/browser` has Playwright scripts that drive the pages. Run
