@@ -4,12 +4,6 @@ name=cockpit-machined
 check_tag() {
     [[ "$1" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || { echo "tag '$1' is not vMAJOR.MINOR.PATCH" >&2; exit 1; }
 }
-pin() {
-    local image
-    image=$(sed -nE "s/^FROM[[:space:]]+([^[:space:]]+)[[:space:]]+AS[[:space:]]+$1[[:space:]]*\r?$/\1/Ip" "$root/packaging/Containerfile")
-    [[ -n "$image" && "$image" != *$'\n'* ]] || { echo "packaging/Containerfile: need exactly one FROM ... AS $1" >&2; exit 1; }
-    printf %s "$image"
-}
 build_image() {
     local file=$root/packaging/Containerfile image context
     image=localhost/$name-build:$(sha256sum < "$file" | cut -c1-16)
@@ -67,19 +61,11 @@ next:
     exec {{ just_executable() }} --justfile "$d/just/shared.just" --working-directory . release-next
 
 [group('release')]
-release-base commit:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    echo "the last release before this commit, or zeros without one, as the output from"
-    base=$(git describe --tags --abbrev=0 --match 'v[0-9]*' --exclude 'v*-*' "$1^" 2>/dev/null) || base=0000000000000000000000000000000000000000
-    echo "from=$base" | tee -a "${GITHUB_OUTPUT:-/dev/null}"
-
-[group('release')]
 assets tag out:
     #!/usr/bin/env bash
     set -euo pipefail
     {{ _release_lib }}
-    echo "the two tarballs of the spec's Source0 and Source1, both RPMs, a sysext image of each and SHA256SUMS"
+    echo "the two tarballs of the spec's Source0 and Source1, both RPMs and a sysext image of each"
     tag=$1 out=$2
     check_tag "$tag"
     version=${tag#v}
@@ -96,7 +82,6 @@ assets tag out:
     raws=("$name-$version.raw" "cockpit-nftables-$version.raw")
     cp -- "$name-$version.tar.xz" "$name-node-$version.tar.xz" "${rpms[@]}" "${raws[@]}" "$out/"
     just rpm-check "$out"
-    (cd "$out" && sha256sum -- "$name-$version.tar.xz" "$name-node-$version.tar.xz" "${rpms[@]}" "${raws[@]}" > SHA256SUMS && cat SHA256SUMS)
 
 [group('release')]
 rpm-check dir:
@@ -163,111 +148,12 @@ rpm-check dir:
         echo "rpm-check: both rpms hold their own page, cockpit-nftables its unit, disabled"'
 
 [group('release')]
-sign tag dir provenance:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    {{ _release_lib }}
-    tag=$1 dir=$(realpath "$2") provenance=$3
-    check_tag "$tag"
-    cosign=$(pin cosign)
-    cp -- "$provenance" "$dir/$name-$tag-provenance.sigstore.json"
-    run=(podman run --rm --security-opt label=disable --user "$(id -u):$(id -g)" --tmpfs /home:mode=1777 -e HOME=/home
-        -v "$dir:/release" -w /release)
-    (( $(id -u) == 0 )) || run+=(--userns=keep-id)
-    if [[ "${RELEASE_DRY_RUN:-}" == 1 ]]; then
-        key=$(mktemp -d)
-        trap 'rm -rf -- "$key"' EXIT
-        run+=(--network=none -e COSIGN_PASSWORD= -v "$key:/key")
-        "${run[@]}" "$cosign" generate-key-pair --output-key-prefix /key/cosign >/dev/null
-        with=(--key /key/cosign.key --use-signing-config=false --tlog-upload=false)
-        check=(--key /key/cosign.pub --insecure-ignore-tlog=true)
-    else
-        run+=(-e ACTIONS_ID_TOKEN_REQUEST_URL -e ACTIONS_ID_TOKEN_REQUEST_TOKEN)
-        with=()
-        check=(--certificate-identity "https://github.com/$GITHUB_REPOSITORY/.github/workflows/release.yaml@refs/tags/$tag"
-            --certificate-oidc-issuer https://token.actions.githubusercontent.com)
-    fi
-    while IFS= read -r f; do
-        "${run[@]}" "$cosign" sign-blob --yes "${with[@]}" --bundle "$f.sigstore.json" "$f" </dev/null
-        "${run[@]}" "$cosign" verify-blob --bundle "$f.sigstore.json" "${check[@]}" "$f" </dev/null
-    done < <(awk '{print $2}' "$dir/SHA256SUMS"; echo SHA256SUMS)
-
-[group('release')]
-files tag dir:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    {{ _release_lib }}
-    tag=$1 version=${1#v}
-    check_tag "$tag"
-    case ${RELEASE_SIGNED:-} in
-        true | false) ;;
-        *) echo "RELEASE_SIGNED says whether the release is signed: true or false" >&2; exit 2 ;;
-    esac
-    cd "$2"
-    shopt -s nullglob
-    fail() { echo "${2:-$PWD}: $1" >&2; exit 1; }
-    machined=("$name-$version"-1.*.noarch.rpm) nftables=("cockpit-nftables-$version"-1.*.noarch.rpm)
-    (( ${#machined[@]} == 1 && ${#nftables[@]} == 1 )) || fail "want one cockpit-machined and one cockpit-nftables rpm of $version"
-    assets=("$name-$version.tar.xz" "$name-node-$version.tar.xz" "${machined[0]}" "${nftables[0]}"
-        "$name-$version.raw" "cockpit-nftables-$version.raw")
-    want=("${assets[@]}" SHA256SUMS)
-    if [[ "$RELEASE_SIGNED" == true ]]; then
-        want+=("$name-$tag-provenance.sigstore.json")
-        for f in "${assets[@]}" SHA256SUMS; do want+=("$f.sigstore.json"); done
-    fi
-    got=$(ls -A | LC_ALL=C sort) expect=$(printf '%s\n' "${want[@]}" | LC_ALL=C sort)
-    [[ "$got" == "$expect" ]] || fail "files differ from a release's:"$'\n'"$(diff <(echo "$expect") <(echo "$got") || true)"
-    [[ "$(awk '{print $2}' SHA256SUMS | LC_ALL=C sort)" == "$(printf '%s\n' "${assets[@]}" | LC_ALL=C sort)" ]] \
-        || fail "does not list exactly the tarballs, rpms & sysext images" SHA256SUMS
-    sha256sum --quiet -c SHA256SUMS
-    echo "files: ${#want[@]} files"
-
-[group('release')]
-sums dir:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    echo "SHA256SUMS again, for the files it lists, after signing changed the RPMs"
-    cd "$1"
-    mapfile -t files < <(awk '{print $2}' SHA256SUMS)
-    sha256sum -- "${files[@]}" > SHA256SUMS.new
-    mv SHA256SUMS.new SHA256SUMS
-    cat SHA256SUMS
-
-[group('release')]
 dry-run:
     #!/usr/bin/env bash
     set -euo pipefail
-    echo "the release files as Release builds them, signed with a throwaway key and published nowhere; CI test-signs the RPMs too"
+    echo "the release files as Release builds them, signed with throwaway keys and published nowhere"
+    d=$({{ just_executable() }} --justfile {{ justfile() }} _actions)
     work=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/release-dry-run.XXXXXX")
     trap 'rm -rf -- "$work"' EXIT
     just assets v0.0.0 "$work/assets"
-    just dry-run-sign "$work/assets"
-
-[group('release')]
-dry-run-sign dir:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    tag=v0.0.0
-    provenance=$(mktemp)
-    trap 'rm -f -- "$provenance"' EXIT
-    echo '{}' > "$provenance"
-    just sums "$1"
-    RELEASE_DRY_RUN=1 just sign "$tag" "$1" "$provenance"
-    RELEASE_SIGNED=true just files "$tag" "$1"
-    echo "dry-run: built, checked & signed as a release would be"
-
-[group('ci')]
-publish tag dir:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    {{ _release_lib }}
-    tag=$1 dir=$2
-    check_tag "$tag"
-    now=$(gh api "repos/$GITHUB_REPOSITORY/commits/$tag" --jq .sha)
-    [[ "$now" == "$GITHUB_SHA" ]] || { echo "::error::$tag now names $now, not the $GITHUB_SHA that was built" >&2; exit 1; }
-    just files "$tag" "$dir"
-    cd "$dir"
-    newest=$( (gh release list --repo "$GITHUB_REPOSITORY" --exclude-pre-releases --exclude-drafts --limit 1000 \
-        --json tagName --jq '.[].tagName'; echo "$tag") | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1)
-    gh release create "$tag" --repo "$GITHUB_REPOSITORY" --verify-tag --title "$tag" --generate-notes \
-        --latest="$([[ "$newest" == "$tag" ]] && echo true || echo false)" -- ./*
+    {{ just_executable() }} --justfile "$d/just/shared.just" --working-directory . release-dry-run "$work/assets"
