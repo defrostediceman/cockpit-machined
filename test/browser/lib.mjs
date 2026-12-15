@@ -44,7 +44,8 @@ export async function start(path = 'machined', { readOnly = false, superuser = t
             // the dialog asks for the password, or it only says that there is access now
             const dialog = page.locator('.pf-v6-c-modal-box');
             const prompt = dialog.locator('input[type=password]');
-            const close = dialog.getByRole('button', { name: 'Close' });
+            // without a password to ask for, as with sudo NOPASSWD, the dialog has two: the x and the one below
+            const close = dialog.getByRole('button', { name: 'Close' }).last();
             await prompt.or(close).first().waitFor({ timeout: 20000 });
             if (await prompt.count()) {
                 await prompt.fill(password);
