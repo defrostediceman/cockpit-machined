@@ -1,0 +1,46 @@
+prefix := env("PREFIX", "/usr/local")
+unitdir := env("UNITDIR", prefix / "lib/systemd/system")
+destdir := env("DESTDIR", "")
+
+[group('dev')]
+devel-install: build
+    mkdir -p ~/.local/share/cockpit
+    ln -sfn {{ quote(root / "dist") }} ~/.local/share/cockpit/machined
+    ln -sfn {{ quote(root / "dist-nftables") }} ~/.local/share/cockpit/nftables
+
+[group('dev')]
+devel-uninstall:
+    rm -f ~/.local/share/cockpit/machined ~/.local/share/cockpit/nftables
+
+[group('install')]
+install: install-machined install-nftables
+
+[group('install')]
+install-machined: (_install "machined" "dist" metainfo_machined)
+
+[group('install')]
+install-nftables: (_install "nftables" "dist-nftables" metainfo_nftables)
+    @echo "the unit loads the zones at boot; installing neither enables nor starts it, the page does"
+    install -D -m 644 packaging/cockpit-nftables.service {{ quote(destdir + unitdir) }}/cockpit-nftables.service
+
+[private]
+_install page dir metainfo: (_linguas page)
+    #!/usr/bin/env bash
+    set -euo pipefail
+    [ -f {{ dir }}/manifest.json ] || { echo "{{ dir }}/ is not built: run just build first, as your user" >&2; exit 1; }
+    share={{ quote(destdir + prefix) }}/share
+    mkdir -p "$share/cockpit/{{ page }}" "$share/metainfo"
+    cp -r {{ dir }}/* "$share/cockpit/{{ page }}"
+    msgfmt --xml -d po/{{ page }} --template {{ metainfo }} -o "$share/metainfo/{{ metainfo }}"
+    if [[ {{ version }} != 0 && -n "{{ release_date }}" ]]; then
+        sed -i 's|^</component>|  <releases>\n    <release version="{{ version }}" date="{{ release_date }}"/>\n  </releases>\n</component>|' "$share/metainfo/{{ metainfo }}"
+    fi
+
+[private]
+_linguas page:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    mkdir -p po/{{ page }}
+    shopt -s nullglob
+    : > po/{{ page }}/LINGUAS
+    for f in po/{{ page }}/*.po; do basename "$f" .po >> po/{{ page }}/LINGUAS; done
