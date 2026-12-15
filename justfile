@@ -41,11 +41,12 @@ cockpit-lib:
     stamp=pkg/.cockpit-commit
     [[ -e pkg/lib/cockpit-po-plugin.js && "$(cat "$stamp" 2>/dev/null)" == {{ cockpit_commit }} ]] && exit 0
     echo "{{ cockpit_files }} of Cockpit {{ cockpit_commit }}: no stable API, so a pinned commit"
-    tree='{{ cockpit_commit }}^{tree}'
-    git rev-list --quiet --objects "$tree" -- 2>/dev/null ||
-        git fetch --no-tags --no-write-fetch-head --depth=1 {{ cockpit_repo }} {{ cockpit_commit }}
+    tree='{{ cockpit_commit }}^{tree}' repo=tmp/cockpit.git
+    [[ -d "$repo" ]] || git init -q --bare "$repo"
+    git -C "$repo" rev-list --quiet --objects "$tree" -- 2>/dev/null ||
+        git -C "$repo" fetch --no-tags --no-write-fetch-head --depth=1 {{ cockpit_repo }} {{ cockpit_commit }}
     rm -rf {{ cockpit_files }}
-    git archive "$tree" -- {{ cockpit_files }} | tar x
+    git -C "$repo" archive "$tree" -- {{ cockpit_files }} | tar x
     echo {{ cockpit_commit }} > "$stamp"
 
 [group('build')]
@@ -240,50 +241,17 @@ unit *files: deps cockpit-lib
     exec node --test tmp/unit/*.test.mjs
 
 [group('ci')]
-act job="all":
+act *args:
     #!/usr/bin/env bash
     set -euo pipefail
-    case {{ quote(job) }} in
-        all) select_job=() ;;
-        commitlint|check|release|browser) select_job=(-j {{ quote(job) }}) ;;
-        list) select_job=(--list) ;;
-        *) echo "usage: just act [all|commitlint|check|release|browser|list]" >&2; exit 2 ;;
-    esac
-    [[ $(uname -s) == Linux ]] || { echo "local CI needs a Linux host" >&2; exit 2; }
-    command -v podman >/dev/null || { echo "local CI needs podman" >&2; exit 2; }
-    head=$(git rev-parse --verify HEAD)
-    base=$(git rev-parse --verify --quiet 'origin/main^{commit}') || { echo "fetch origin/main before running just act" >&2; exit 2; }
-    work=$(realpath "$(mktemp -d "${TMPDIR:-/tmp}/cockpit-machined-act.XXXXXXXX")")
-    trap 'rm -rf -- "$work"' EXIT
-    if ! runner=$(type -P act); then
-        version=v0.2.99
-        arch=$(uname -m)
-        case $arch in
-            x86_64) sha=244abf6b011257ae959be907d618a8243863991020190c9107e151b545e32cdd ;;
-            aarch64|arm64) arch=arm64; sha=e7544abd0d74a06fd63a158a45c0f935c54a3f8759bf4c615034b1eb66d3a950 ;;
-            *) echo "install nektos/act for $arch and try again" >&2; exit 2 ;;
-        esac
-        runner=$PWD/tmp/act-$version-$arch
-        if [[ ! -x $runner ]]; then
-            echo "downloading nektos/act $version for $arch"
-            curl --fail --silent --show-error --location --retry 2 \
-                "https://github.com/nektos/act/releases/download/$version/act_Linux_$arch.tar.gz" -o "$work/act.tar.gz"
-            printf '%s  %s\n' "$sha" "$work/act.tar.gz" | sha256sum --check
-            tar -xzf "$work/act.tar.gz" -C "$work" act
-            mkdir -p tmp
-            mv "$work/act" "$runner"
-        fi
+    d=${XDG_CACHE_HOME:-$HOME/.cache}/defrostediceman-actions/repo
+    if [[ ! -d "$d/.git" ]]; then
+        rm -rf "$d.new"
+        git clone -q https://github.com/defrostediceman/actions "$d.new"
+        rm -rf "$d" && mv "$d.new" "$d"
+    elif git -C "$d" fetch -q origin main; then
+        git -C "$d" checkout -q --force --detach FETCH_HEAD && git -C "$d" clean -qfdx
+    else
+        echo "act: offline, using the cached actions at $(git -C "$d" rev-parse --short HEAD)" >&2
     fi
-    git clone --quiet --no-hardlinks . "$work/repo"
-    git diff --binary --no-color --no-ext-diff --no-textconv --src-prefix=a/ --dst-prefix=b/ "$head" |
-        git -C "$work/repo" apply --index --allow-empty --whitespace=nowarn
-    printf 'checking %.10s against origin/main %.10s with tracked edits\n' "$head" "$base"
-    printf '{"pull_request":{"base":{"ref":"main","sha":"%s"},"head":{"ref":"local","sha":"%s"}}}\n' "$base" "$head" > "$work/pr.json"
-    cd "$work/repo"
-    mkdir "$work/home"
-    env -i PATH="$PATH" HOME="$work/home" USER="${USER:-$(id -un)}" LANG=C.UTF-8 \
-        XDG_DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}" XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}" \
-        "$runner" pull_request -W .github/workflows/ci.yaml -e "$work/pr.json" "${select_job[@]}" \
-        -P ubuntu-24.04=-self-hosted --concurrent-jobs 1 --strict --no-cache-server \
-        --container-daemon-socket - --action-offline-mode --env-file /dev/null \
-        --var-file /dev/null --secret-file /dev/null </dev/null
+    ACTIONS=${ACTIONS:-$d} exec just --justfile "$d/just/shared.just" --working-directory . act "$@"

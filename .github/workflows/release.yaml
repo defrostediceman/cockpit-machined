@@ -32,7 +32,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: just verify-tag "$TAG"
       - uses: defrostediceman/actions/setup-podman@main
-      - run: just commitlint-release "$GITHUB_SHA"
+      - id: base
+        run: |
+          base=$(git describe --tags --abbrev=0 --match 'v[0-9]*' --exclude 'v*-*' "$GITHUB_SHA^" 2>/dev/null) || base=0000000000000000000000000000000000000000
+          echo "from=$base" >> "$GITHUB_OUTPUT"
+      - uses: defrostediceman/actions/lint@main
+        with:
+          from: ${{ steps.base.outputs.from }}
+          to: ${{ github.sha }}
       - run: just check
 
   build:
