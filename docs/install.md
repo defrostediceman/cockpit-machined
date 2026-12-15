@@ -108,7 +108,17 @@ Every release has `SHA256SUMS`:
 sha256sum --check --ignore-missing SHA256SUMS
 ```
 
-Releases from the public repository are also signed with Sigstore:
+The RPMs of releases after v0.9.0 are signed with the
+shared RPM key, fingerprint
+`E3319381AA1F348D60172DD3B390925606D84E2CD2B8793B439F6918EF6EBB26`. It needs
+rpm 6, as in Fedora 45:
+
+```sh
+sudo rpm --import https://raw.githubusercontent.com/defrostediceman/actions/main/RPM-GPG-KEY-defrostediceman
+rpmkeys --checksig cockpit-machined-*.rpm cockpit-nftables-*.rpm
+```
+
+Every file of those releases is also signed with Sigstore:
 
 ```sh
 cosign verify-blob FILE --bundle FILE.sigstore.json \
