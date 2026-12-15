@@ -147,9 +147,9 @@ For development, `just devel-install` links the build into
 
 ## The firewall unit
 
-`cockpit-nftables` ships `cockpit-nftables.service`, which loads the zones
+`cockpit-nftables` ships `cockpit-nftables.service`, which loads the rules
 at boot. Installing the package does not enable it. The page enables it when
-you save the first permanent zone.
+you save the first permanent rule.
 
-Removing the package stops and disables the unit, which unloads the zones.
+Removing the package stops and disables the unit, which unloads the rules.
 `/etc/nftables/cockpit-nftables.nft` stays.

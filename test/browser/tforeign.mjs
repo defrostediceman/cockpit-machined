@@ -1,8 +1,8 @@
 // The pages on a host where NetworkManager and firewalld still run (the nm test host of test/vm): they
 // say so, and work beside them.  What is on the host is checked by just vm-check.
-// Steps (CMTEST_STEPS): fw zone clean net
+// Steps (CMTEST_STEPS): fw rule clean net
 import { start, steps } from './lib.mjs';
-import { zone, clean } from './fwlib.mjs';
+import { clean, wizard } from './fwlib.mjs';
 const t = await start('nftables');
 const { page, shot } = t;
 let f = t.f;
@@ -16,20 +16,20 @@ async function open(path) {
 
 await steps(t, 'foreign', {
     fw: async () => {
-        await f.locator('#firewall-add-zone:not([disabled])').waitFor({ timeout: 20000 });
-        await f.locator('#firewall-zones-firewalld').waitFor({ timeout: 20000 });
+        await f.locator('#firewall-add-rule:not([disabled])').waitFor({ timeout: 20000 });
+        await f.locator('#firewall-firewalld').waitFor({ timeout: 20000 });
         await f.locator('#firewall-tables tbody').getByText('firewalld', { exact: true }).first().waitFor({ timeout: 20000 });
         await shot('foreign-fw');
         return (await f.locator('#app').innerText()).slice(0, 500);
     },
-    // a zone until the next boot for the throwaway interface that just vm-check made
-    zone: async () => {
-        await f.locator('#firewall-add-zone:not([disabled])').waitFor({ timeout: 20000 });
-        return await zone(f, 'cmtest', { interfaces: 'cmtest-va0', allowed: 'ssh' });
+    // a rule until the next boot for the throwaway interface that just vm-check made
+    rule: async () => {
+        await f.locator('#firewall-add-rule:not([disabled])').waitFor({ timeout: 20000 });
+        return await wizard(f, { from: ['interface', 'cmtest-va0'], services: 'ssh' });
     },
     clean: async () => {
         await clean(f);
-        return 'no zones of the tests';
+        return 'no rules of the tests';
     },
     // an interface of NetworkManager: networkd does not manage it, and the dialog warns before it would
     net: async () => {
@@ -47,4 +47,4 @@ await steps(t, 'foreign', {
         await f.locator('.pf-v6-c-modal-box').waitFor({ state: 'detached', timeout: 20000 });
         return 'warned';
     },
-}, 'fw zone clean net');
+}, 'fw rule clean net');

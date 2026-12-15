@@ -1,0 +1,94 @@
+# cockpit-nftables: {"version":1,"zones":[{"name":"cmtest_a","interfaces":["cmtest-va0"],"incoming":"reject","allowed":["8080/tcp@172.31.248.2"],"forwardTo":["cmtest_b"],"masquerade":false},{"name":"cmtest_b","interfaces":["cmtest-vb0"],"incoming":"reject","allowed":["ssh"],"forwardTo":[],"masquerade":true},{"name":"cmtest_up","interfaces":["enp0s2","enp0s3"],"incoming":"drop","allowed":["ssh","cockpit"],"forwardTo":[],"masquerade":false}]}
+# Written by cockpit-nftables from the line above; changes below are lost with the next change there.
+
+table inet cockpit_nftables
+delete table inet cockpit_nftables
+
+table inet cockpit_nftables {
+	chain input {
+		type filter hook input priority filter; policy accept;
+		iifname "cmtest-va0" jump in_cmtest_a
+		iifname "cmtest-vb0" jump in_cmtest_b
+		iifname "enp0s2" jump in_cmtest_up
+		iifname "enp0s3" jump in_cmtest_up
+	}
+
+	chain in_cmtest_a {
+		ct state established,related accept
+		ct state invalid drop
+		meta l4proto { icmp, ipv6-icmp } accept
+		ip6 daddr fe80::/10 udp dport 546 accept
+		ip saddr 172.31.248.2 tcp dport 8080 accept
+		reject with icmpx type admin-prohibited
+	}
+
+	chain in_cmtest_b {
+		ct state established,related accept
+		ct state invalid drop
+		meta l4proto { icmp, ipv6-icmp } accept
+		ip6 daddr fe80::/10 udp dport 546 accept
+		tcp dport 22 accept
+		reject with icmpx type admin-prohibited
+	}
+
+	chain in_cmtest_up {
+		ct state established,related accept
+		ct state invalid drop
+		meta l4proto { icmp, ipv6-icmp } accept
+		ip6 daddr fe80::/10 udp dport 546 accept
+		tcp dport { 22, 9090 } accept
+		drop
+	}
+
+	chain forward {
+		type filter hook forward priority filter; policy accept;
+		iifname "cmtest-va0" jump fwd_cmtest_a
+		iifname "cmtest-vb0" jump fwd_cmtest_b
+		iifname "enp0s2" jump fwd_cmtest_up
+		iifname "enp0s3" jump fwd_cmtest_up
+	}
+
+	chain fwd_cmtest_a {
+		ct state established,related accept
+		ct state invalid drop
+		ct status dnat accept
+		oifname "cmtest-va0" reject with icmpx type admin-prohibited
+		oifname "cmtest-vb0" accept
+		oifname "enp0s2" reject with icmpx type admin-prohibited
+		oifname "enp0s3" reject with icmpx type admin-prohibited
+		reject with icmpx type admin-prohibited
+	}
+
+	chain fwd_cmtest_b {
+		ct state established,related accept
+		ct state invalid drop
+		ct status dnat accept
+		oifname "cmtest-va0" reject with icmpx type admin-prohibited
+		oifname "cmtest-vb0" reject with icmpx type admin-prohibited
+		oifname "enp0s2" reject with icmpx type admin-prohibited
+		oifname "enp0s3" reject with icmpx type admin-prohibited
+		reject with icmpx type admin-prohibited
+	}
+
+	chain fwd_cmtest_up {
+		ct state established,related accept
+		ct state invalid drop
+		ct status dnat accept
+		oifname "cmtest-va0" reject with icmpx type admin-prohibited
+		oifname "cmtest-vb0" reject with icmpx type admin-prohibited
+		oifname "enp0s2" reject with icmpx type admin-prohibited
+		oifname "enp0s3" reject with icmpx type admin-prohibited
+		reject with icmpx type admin-prohibited
+	}
+
+	chain postrouting {
+		type nat hook postrouting priority srcnat; policy accept;
+		meta nfproto != ipv4 return
+		fib saddr type local return
+		ct status dnat return
+		oifname "cmtest-va0" return
+		oifname "cmtest-vb0" masquerade
+		oifname "enp0s2" return
+		oifname "enp0s3" return
+	}
+}

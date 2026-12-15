@@ -272,8 +272,8 @@ export const LinkDialog = ({
                                        onChange={(_event, value) => setPorts(value)} />
                             <FormHelper helperTextInvalid={errors.ports}
                                         helperText={what == "bond"
-                                            ? _("Names of the interfaces that make up the bond. For the firewall their traffic is that of the bond: a zone has to name the bond, not its ports.")
-                                            : _("Names of the interfaces to attach to the bridge. A * at the end matches the rest of a name: vt-* are virtual machines, ve-* containers. For the firewall their traffic is that of the bridge: a zone has to name the bridge, not its ports.")} />
+                                            ? _("Names of the interfaces that make up the bond. For the firewall their traffic is that of the bond: a rule has to name the bond, not its ports.")
+                                            : _("Names of the interfaces to attach to the bridge. A * at the end matches the rest of a name: vt-* are virtual machines, ve-* containers. For the firewall their traffic is that of the bridge: a rule has to name the bridge, not its ports.")} />
                         </FormGroup>}
                     <FormGroup label={_("MTU")} fieldId={id + "-mtu"}>
                         <TextInput id={id + "-mtu"} value={mtu} validated={validated("mtu")} placeholder={_("Automatic")}

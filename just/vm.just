@@ -284,7 +284,7 @@ vm-check *args:
     {
         printf '%s\n' "$links" | sed -n 's/^[0-9]*: \(cmtest-[^:@]*\).*/interface \1/p'
         printf '%s\n' "$namespaces" | sed -n 's/^\(cmtest-[^ ]*\).*/namespace \1/p'
-        printf '%s\n' "$tables" | sed -n 's/^table inet cockpit_nftables$/the zones of the firewall/p'
+        printf '%s\n' "$tables" | sed -n 's/^table inet cockpit_nftables$/the firewall/p'
         ls -d /etc/nftables/cockpit-nftables.nft /run/cockpit-nftables/zones.nft /etc/systemd/system/cockpit-nftables.service \
             /etc/systemd/network/*cmtest* /run/systemd/network/*cmtest* /etc/systemd/network/*-cockpit-enp0s* /run/systemd/network/*-cockpit-enp0s* \
             /run/cockpit-nftables/zones-rollback /run/cockpit-machined/net-rollback /run/cmtest /run/cmtest-fwnet2 \
@@ -413,10 +413,10 @@ vm-check *args:
     b a 8081 from=172.31.247.2
     EOF
         }
-        no_zones() {
-            host "the zones are not loaded" '! nft list table inet cockpit_nftables 2>/dev/null'
-            host "the unit that loads the zones at boot is not active" '! systemctl -q is-active cockpit-nftables.service'
-            host "no file of the zones is left" '! ls /etc/nftables/cockpit-nftables.nft /run/cockpit-nftables/zones.nft /etc/systemd/system/cockpit-nftables.service 2>/dev/null'
+        no_firewall() {
+            host "the firewall is not loaded" '! nft list table inet cockpit_nftables 2>/dev/null'
+            host "the unit that loads the firewall at boot is not active" '! systemctl -q is-active cockpit-nftables.service'
+            host "no file of the firewall is left" '! ls /etc/nftables/cockpit-nftables.nft /run/cockpit-nftables/zones.nft /etc/systemd/system/cockpit-nftables.service 2>/dev/null'
             all_open
         }
         refused() {
@@ -427,23 +427,22 @@ vm-check *args:
         }
         all_open
 
-        page tfw.mjs add
+        page tfw.mjs block
         traffic <<'EOF'
     a host 22 closed
     a host 8080 closed
-    a b 8081 closed
     b host 8080 open
-    b a 8081 open
+    a b 8081 open
     EOF
         page tfw.mjs allow
         traffic <<'EOF'
     a host 22 open
     a host 8080 open
     a host 9090 closed
-    a b 8081 closed
+    b host 9090 open
     EOF
         page tfw.mjs perm
-        host "the zones are kept for good" 'test -s /etc/nftables/cockpit-nftables.nft && test ! -e /run/cockpit-nftables/zones.nft && systemctl -q is-enabled cockpit-nftables.service && systemctl -q is-active cockpit-nftables.service'
+        host "the firewall is kept for good" 'test -s /etc/nftables/cockpit-nftables.nft && test ! -e /run/cockpit-nftables/zones.nft && systemctl -q is-enabled cockpit-nftables.service && systemctl -q is-active cockpit-nftables.service'
         traffic <<'EOF'
     a host 22 open
     a host 8080 open
@@ -453,83 +452,92 @@ vm-check *args:
         refused tfw.mjs lock
         web
         page tfw.mjs delete
-        no_zones
+        no_firewall
 
         page tfw.mjs abandon
         host "the abandoned change is on the host" 'grep -q cmtest_gone /etc/nftables/cockpit-nftables.nft && nft list table inet cockpit_nftables >/dev/null'
         undone cockpit-nftables-zones-rollback /run/cockpit-nftables/zones-rollback
-        no_zones
+        no_firewall
         web
 
         page tfwd.mjs ab
         traffic <<'EOF'
     a b 8081 from=172.31.248.2
     b a 8081 closed
-    a host 8080 closed
-    b host 8080 closed
+    a host 8080 open
     EOF
         page tfwd.mjs nat
         traffic <<'EOF'
     a b 8081 from=172.31.247.1
     b a 8081 closed
     EOF
-        page tfwd.mjs block
+        page tfwd.mjs port
         traffic <<'EOF'
-    a b 8081 closed
-    b a 8081 closed
+    a host 8088 from=172.31.247.1
+    b host 8088 closed
     EOF
-        page tfwd.mjs up
-        web
+        page tfwd.mjs both
         traffic <<'EOF'
     a b 8081 from=172.31.247.1
-    b a 8081 closed
-    a host 8080 closed
+    b a 8081 from=172.31.247.2
+    EOF
+        page tfwd.mjs set
+        traffic <<'EOF'
+    a b 8081 closed
+    b a 8081 from=172.31.247.2
     EOF
         refused tfwd.mjs lock
         web
         page tfwd.mjs clean
-        no_zones
+        no_firewall
 
-        page tfwr.mjs src
-        traffic <<'EOF'
-    a host 8080 open
-    a host 22 closed
-    b host 22 open
-    EOF
-        page tfwr.mjs rest
+        page tfwr.mjs preset
         web
         traffic <<'EOF'
+    a host 22 open
+    a host 9090 open
+    a host 8080 closed
+    a b 8081 open
+    EOF
+        page tfwr.mjs open
+        traffic <<'EOF'
     a host 8080 open
-    a host 22 closed
-    b host 22 open
-    b host 9090 open
     b host 8080 closed
-    a b 8081 closed
-    b a 8081 closed
+    EOF
+        page tfwr.mjs order
+        traffic <<'EOF'
+    a host 8080 closed
+    a host 22 open
     EOF
         refused tfwr.mjs restlock
-        page tfwr.mjs restok
+        page tfwr.mjs own
         web
         traffic <<'EOF'
+    a host 22 closed
     b host 22 open
-    b host 9090 closed
     EOF
-        page tfwr.mjs fwd
-        traffic <<'EOF'
+        page tfwr.mjs clean
+        no_firewall
+
+        note "the zones of an earlier version"
+        vm 'mkdir -p /etc/nftables && cat > /etc/nftables/cockpit-nftables.nft && systemctl enable --now cockpit-nftables.service' < test/vm/zones.nft
+        zones_hold() {
+            traffic <<'EOF'
+    a host 8080 open
+    a host 22 closed
+    b host 22 open
+    b host 8080 closed
     a b 8081 from=172.31.247.1
     b a 8081 closed
     EOF
+        }
+        zones_hold
+        page tfwr.mjs convert
+        host "the file has chains now" 'head -n 1 /etc/nftables/cockpit-nftables.nft | grep -q "\"version\":2" && systemctl -q is-active cockpit-nftables.service'
+        zones_hold
+        web
         page tfwr.mjs clean
-        no_zones
-        page tfwr.mjs overlap
-        traffic <<'EOF'
-    a host 8080 open
-    a host 22 open
-    b host 22 closed
-    b host 8080 closed
-    EOF
-        page tfwr.mjs clean
-        no_zones
+        no_firewall
         page tfwlook.mjs look
         vm sh /run/cmtest/fwnet2.sh down < /dev/null
     }
@@ -793,10 +801,10 @@ vm-check *args:
         host "NetworkManager and firewalld run on this test host (the nm VARIANT of vm-build)" 'systemctl -q is-active NetworkManager firewalld'
         vm 'ip link add cmtest-va0 type dummy && ip link set cmtest-va0 up' < /dev/null
         page tforeign.mjs fw
-        page tforeign.mjs zone
-        host "the zone is loaded beside firewalld" 'nft list table inet cockpit_nftables >/dev/null && nft list table inet firewalld >/dev/null && systemctl -q is-active firewalld'
+        page tforeign.mjs rule
+        host "the rule is loaded beside firewalld" 'nft list table inet cockpit_nftables >/dev/null && nft list table inet firewalld >/dev/null && systemctl -q is-active firewalld'
         page tforeign.mjs clean
-        host "the zones are gone and firewalld filters as before" '! nft list table inet cockpit_nftables 2>/dev/null && nft list table inet firewalld >/dev/null && systemctl -q is-active firewalld'
+        host "the rules are gone and firewalld filters as before" '! nft list table inet cockpit_nftables 2>/dev/null && nft list table inet firewalld >/dev/null && systemctl -q is-active firewalld'
         page tforeign.mjs net
         host "NetworkManager still has enp0s2, and systemd-networkd no file for it" 'nmcli -t -f DEVICE,STATE device | grep -qx enp0s2:connected && ! ls /etc/systemd/network/*enp0s2* /run/systemd/network/*enp0s2* 2>/dev/null'
         vm 'ip link del cmtest-va0' < /dev/null

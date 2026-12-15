@@ -13,7 +13,7 @@
         "order": 64,
         "keywords": [
             {
-                "matches": ["nftables", "nft", "firewall", "zone", "port", "nat"]
+                "matches": ["nftables", "nft", "firewall", "chain", "rule", "port", "nat"]
             }
         ]
      }

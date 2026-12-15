@@ -127,7 +127,7 @@ export const RuleWizard = ({ state, links, onDone }: { state: FirewallState, lin
                             <SideGroup id={ID + "-to"} label={_("To")} side={wish.to} error={errors.to} ruleset={ruleset} links={links}
                                        onChange={to => change({ to })} />
                             <FormGroup label={_("Both directions")} fieldId={ID + "-both"} hasNoPaddingTop>
-                                <Checkbox id={ID + "-both"} isChecked={wish.both} label={_("Also from the second to the first")}
+                                <Checkbox id={ID + "-both"} isChecked={wish.both} label={_("Also the other way around")}
                                           description={_("Replies come back without this. It is only for when either side may start a connection.")}
                                           onChange={(_event, both) => change({ both })} />
                             </FormGroup>
