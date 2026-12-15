@@ -240,8 +240,7 @@ unit *files: deps cockpit-lib
         --outdir=tmp/unit --out-extension:.js=.mjs --log-level=warning
     exec node --test tmp/unit/*.test.mjs
 
-[group('ci')]
-act *args:
+_actions:
     #!/usr/bin/env bash
     set -euo pipefail
     d=${XDG_CACHE_HOME:-$HOME/.cache}/defrostediceman-actions/repo
@@ -252,6 +251,20 @@ act *args:
     elif git -C "$d" fetch -q origin main; then
         git -C "$d" checkout -q --force --detach FETCH_HEAD && git -C "$d" clean -qfdx
     else
-        echo "act: offline, using the cached actions at $(git -C "$d" rev-parse --short HEAD)" >&2
+        echo "offline: using the cached actions at $(git -C "$d" rev-parse --short HEAD)" >&2
     fi
-    ACTIONS=${ACTIONS:-$d} exec just --justfile "$d/just/shared.just" --working-directory . act "$@"
+    echo "$d"
+
+[group('ci')]
+act *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    d=$({{ just_executable() }} --justfile {{ justfile() }} _actions)
+    ACTIONS=${ACTIONS:-$d} exec {{ just_executable() }} --justfile "$d/just/shared.just" --working-directory . act "$@"
+
+[group('ci')]
+commitlint from="origin/main" to="HEAD":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    d=$({{ just_executable() }} --justfile {{ justfile() }} _actions)
+    FROM=$1 TO=$2 exec {{ just_executable() }} --justfile "$d/just/shared.just" --working-directory . lint

@@ -62,14 +62,6 @@ check:
         printf "\ncheck: passed\n"'
 
 [group('release')]
-commitlint from="origin/main" to="HEAD":
-    #!/usr/bin/env bash
-    set -euo pipefail
-    d=${XDG_CACHE_HOME:-$HOME/.cache}/defrostediceman-actions/repo
-    [[ -d "$d/.git" ]] || { echo "the shared actions are not fetched yet: run just act list once" >&2; exit 2; }
-    FROM=$1 TO=$2 exec just --justfile "$d/just/shared.just" --working-directory . lint
-
-[group('release')]
 next:
     #!/usr/bin/env bash
     set -euo pipefail
