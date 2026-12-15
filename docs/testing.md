@@ -130,3 +130,7 @@ CI runs on every pull request:
 `just act` runs the same workflow locally with
 [act](https://nektosact.com/). `just act check` runs one job, `just act list`
 lists them. It runs as your user, so only run it on code you trust.
+The recipe comes from
+[defrostediceman/actions](https://github.com/defrostediceman/actions), which
+it fetches on each run, so it needs the network. The browser job uses sudo
+and a few GB of `TMPDIR`: `TMPDIR=/var/tmp just act browser`.
