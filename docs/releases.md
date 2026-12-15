@@ -4,8 +4,9 @@ Releases are automatic. There is no release PR and no hand-made tag.
 
 ## When a release happens
 
-On every push to `main`, the Tag workflow runs `just tag-release`. It reads
-the [Conventional Commits](https://www.conventionalcommits.org/) since the
+On every push to `main`, the Tag workflow runs the `release-tag` action of
+[defrostediceman/actions](https://github.com/defrostediceman/actions). It
+reads the [Conventional Commits](https://www.conventionalcommits.org/) since the
 last `vX.Y.Z` tag:
 
 | Commit | Release |
@@ -15,8 +16,7 @@ last `vX.Y.Z` tag:
 | `!` after the type, or `BREAKING CHANGE:` | Major, or minor before 1.0 |
 | Anything else | None |
 
-With no tag yet, it counts from `v0.6.1`. `just next` prints the tag the
-checkout would get.
+`just next` prints the tag the checkout would get.
 
 ## What a release does
 
