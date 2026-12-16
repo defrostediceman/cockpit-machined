@@ -5,7 +5,7 @@ _qemu := '''
 out=$1
 [ "${2:-}" = keep ] && snapshot= || snapshot=-snapshot
 [ -e "$out/vars.fd" ] || cp /usr/share/edk2/ovmf/OVMF_VARS.fd "$out/vars.fd"
-exec qemu-kvm -name cmtest-host -machine q35,accel=kvm -cpu host -smp 2 -m 2048 $snapshot \
+exec qemu-kvm -name cmtest-host -machine q35,accel=kvm -cpu "${CMTEST_CPU:-host}" -smp 2 -m 2048 $snapshot \
     -drive if=pflash,format=raw,readonly=on,file=/usr/share/edk2/ovmf/OVMF_CODE.fd \
     -drive if=pflash,format=raw,file="$out/vars.fd" \
     -drive if=virtio,format=raw,file="$out/disk.raw" \
@@ -101,7 +101,12 @@ vm-ci rpmdir workdir *groups:
     podman rm -f cmtest-qemu >/dev/null 2>&1 || true
     trap 'podman logs cmtest-qemu > "$work/qemu.log" 2>&1; podman rm -f cmtest-qemu >/dev/null 2>&1' EXIT
     trap 'exit 130' INT TERM
-    podman run -d --name cmtest-qemu --network host --device /dev/kvm --security-opt label=disable \
+    guest_cpu=host
+    if grep -qw svm /proc/cpuinfo && grep -qw hypervisor /proc/cpuinfo; then
+        echo "KVM in the test host hangs on an AMD runner that is a VM itself, so the VMs in the test host are emulated"
+        guest_cpu=host,-svm
+    fi
+    podman run -d --name cmtest-qemu --network host --device /dev/kvm -e CMTEST_CPU=$guest_cpu --security-opt label=disable \
         -v "$work/vm:/vm" registry.fedoraproject.org/fedora:45 \
         sh -c 'dnf -y -q install qemu-kvm-core edk2-ovmf >/dev/null && exec sh -c "$1" sh /vm' sh {{ quote(_qemu) }} >/dev/null
     ssh="ssh -q -i $work/key -p 29022 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o IdentitiesOnly=yes -o ConnectTimeout=5 root@127.0.0.1"
