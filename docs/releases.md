@@ -35,6 +35,9 @@ The Release workflow runs on the new tag. It calls the shared one of
    repository's code:
    - both RPMs with the shared post-quantum RPM key, the `RPM_SIGNING_KEY`
      secret of the `release` environment, which only `v*` tags reach
+   - `SHA256SUMS`, as `SHA256SUMS.gpg`, with the shared Ed25519 sums key,
+     the `SUMS_SIGNING_KEY` secret of the same environment, for
+     systemd-sysupdate's `Verify=yes`
    - every file, and the `SHA256SUMS` it writes, with Sigstore, and a build
      provenance attestation
 4. **Publish** as GitHub release `vX.Y.Z`, through a draft. Only the
@@ -59,7 +62,9 @@ repository and tag that called it, and
 Sigstore records that identity in its public transparency log. The RPMs also
 carry an OpenPGP v6 signature (ML-DSA-65+Ed25519) by the key that
 [defrostediceman/actions](https://github.com/defrostediceman/actions)
-publishes, which `rpm` and `dnf` check. A private repository skips signing
+publishes, which `rpm` and `dnf` check. `SHA256SUMS.gpg` is signed by the
+sums key that it publishes too, which systemd-sysupdate checks. A private
+repository skips signing
 and ships `SHA256SUMS` only. See [install.md](install.md) to verify.
 
 ## Try it

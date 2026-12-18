@@ -56,15 +56,26 @@ images in each release: `cockpit-machined-X.Y.Z.raw` and
 
 [systemd-sysupdate](https://www.freedesktop.org/software/systemd/man/latest/systemd-sysupdate.html)
 installs them and keeps them up to date. It reads `SHA256SUMS` of the latest
-release, downloads the newest images and checks them against it. Give it one
-transfer file for each package, as a component of its own:
+release, checks its GPG signature, downloads the newest images and checks
+them against it. Install the key it checks with first, and compare its
+fingerprint with `8C6B7F56D40A521D14B12B90A119E03F2C621DB5`:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/defrostediceman/actions/main/SUMS-GPG-KEY-defrostediceman |
+    gpg --dearmor | sudo tee /etc/systemd/import-pubring.gpg > /dev/null
+gpg --show-keys /etc/systemd/import-pubring.gpg
+```
+
+That replaces a keyring that is there already; on a host that has one, add
+the key to it instead. Then give systemd-sysupdate one transfer file for
+each package, as a component of its own:
 
 ```sh
 sudo mkdir -p /etc/sysupdate.cockpit-machined.d /var/lib/extensions.d /var/lib/extensions
 for p in cockpit-machined cockpit-nftables; do
 sudo tee /etc/sysupdate.cockpit-machined.d/$p.transfer > /dev/null <<EOF
 [Transfer]
-Verify=no
+Verify=yes
 
 [Source]
 Type=url-file
@@ -95,10 +106,9 @@ sudo systemd-sysext refresh
 - To update, run both commands again. `-C cockpit-machined check-new` prints
   the newer version if there is one. To update on a schedule, run them from a
   timer of your own.
-- `Verify=no` because systemd-sysupdate checks only GPG signatures, and
-  releases are signed with Sigstore. Each image is still checked against
-  `SHA256SUMS`. To check that file's signature too, see
-  [Verify a download](#verify-a-download).
+- `Verify=yes` checks `SHA256SUMS.gpg`, the GPG signature of `SHA256SUMS`,
+  and then each image against `SHA256SUMS`. Releases before v0.14.0 have no
+  `SHA256SUMS.gpg`: install those with `Verify=no`.
 - The images merge into `/usr` at once and again at every boot.
   `systemd-sysext status` lists them.
 - To remove, run `sudo systemctl disable --now cockpit-nftables.service`,
@@ -118,6 +128,15 @@ Every release has `SHA256SUMS`:
 
 ```sh
 sha256sum --check --ignore-missing SHA256SUMS
+```
+
+From v0.14.0 it is signed with the shared sums key, fingerprint
+`8C6B7F56D40A521D14B12B90A119E03F2C621DB5`, as `SHA256SUMS.gpg`:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/defrostediceman/actions/main/SUMS-GPG-KEY-defrostediceman |
+    gpg --import
+gpg --verify SHA256SUMS.gpg SHA256SUMS
 ```
 
 The RPMs of releases after v0.9.0 are signed with the
