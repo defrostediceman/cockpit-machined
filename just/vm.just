@@ -698,9 +698,25 @@ vm-check *args:
         host "its settings are only for root" '[ "$(stat -c %a /etc/systemd/nspawn/cmtest-c1.nspawn)" = 600 ]'
         host "the shell of the console has the system call filters of the container" \
             'l=$(machinectl show cmtest-c1 -p Leader --value); grep -q "^Seccomp:[[:space:]]*2" /proc/$l/status && [ "$(grep ^Seccomp /proc/$l/status)" = "$(cat /proc/$l/root/cmtest-seccomp)" ]'
+        vm sh -s <<'EOF' || die "cmtest-ctbr could not be made"
+    set -e
+    mkdir -p /run/systemd/network
+    printf '[NetDev]\nName=cmtest-ctbr\nKind=bridge\n' > /run/systemd/network/10-cmtest-ctbr.netdev
+    printf '[Match]\nName=cmtest-ctbr\n\n[Link]\nRequiredForOnline=no\n\n[Network]\nAddress=10.67.0.1/24\nConfigureWithoutCarrier=yes\n' > /run/systemd/network/10-cmtest-ctbr.network
+    networkctl reload
+    for i in $(seq 40); do ip link show cmtest-ctbr >/dev/null 2>&1 && exit 0; sleep 0.25; done
+    exit 1
+    EOF
+        page tcont.mjs "netbridge restart"
+        soon "cmtest-c1 is on cmtest-ctbr after the restart" 'ip -j link show master cmtest-ctbr | grep -q "\"vb-cmtest-c1\""'
+        host "its settings are still only for root, with the bridge in them" \
+            '[ "$(stat -c %a /etc/systemd/nspawn/cmtest-c1.nspawn)" = 600 ] && grep -qx Bridge=cmtest-ctbr /etc/systemd/nspawn/cmtest-c1.nspawn'
+        page tcont.mjs netveth
+        host "and back to a link of its own" '! grep -q ^Bridge= /etc/systemd/nspawn/cmtest-c1.nspawn && grep -qx VirtualEthernet=yes /etc/systemd/nspawn/cmtest-c1.nspawn'
         page tcont.mjs "stop rename start restart env forcestop"
         page tcont.mjs "fail delbad delete"
         host "the containers are gone with their settings" '! ls -d /var/lib/machines/cmtest-c1* /var/lib/machines/cmtest-bad* /etc/systemd/nspawn/cmtest-c1.nspawn /etc/systemd/system/systemd-nspawn@cmtest-c1.service.d 2>/dev/null'
+        vm 'rm -f /run/systemd/network/10-cmtest-ctbr.* && networkctl reload && ip link del cmtest-ctbr' < /dev/null
         page tcont.mjs "repull imgdelete"
         host "the image is gone" '! ls -d /var/lib/machines/cmtest-alpine* /var/lib/cockpit-machined/images/cmtest-alpine 2>/dev/null'
 
