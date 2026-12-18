@@ -57,18 +57,18 @@ images in each release: `cockpit-machined-X.Y.Z.raw` and
 [systemd-sysupdate](https://www.freedesktop.org/software/systemd/man/latest/systemd-sysupdate.html)
 installs them and keeps them up to date. It reads `SHA256SUMS` of the latest
 release, checks its GPG signature, downloads the newest images and checks
-them against it. Install the key it checks with first, and compare its
-fingerprint with `8C6B7F56D40A521D14B12B90A119E03F2C621DB5`:
+them against it. Install the key it checks with first. The fingerprint must
+be `8C6B7F56D40A521D14B12B90A119E03F2C621DB5`:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/defrostediceman/actions/main/SUMS-GPG-KEY-defrostediceman |
-    gpg --dearmor | sudo tee /etc/systemd/import-pubring.gpg > /dev/null
-gpg --show-keys /etc/systemd/import-pubring.gpg
+curl -fsSL https://raw.githubusercontent.com/defrostediceman/actions/main/SUMS-GPG-KEY-defrostediceman -o sums-key.asc
+gpg --show-keys --with-colons sums-key.asc | awk -F: '/^fpr:/ {print $10; exit}'
+gpg --dearmor < sums-key.asc | sudo tee /etc/systemd/import-pubring.pgp > /dev/null
 ```
 
-That replaces a keyring that is there already; on a host that has one, add
-the key to it instead. Then give systemd-sysupdate one transfer file for
-each package, as a component of its own:
+systemd 262 reads `/etc/systemd/import-pubring.pgp` beside its own keyring.
+Then give systemd-sysupdate one transfer file for each package, as a
+component of its own:
 
 ```sh
 sudo mkdir -p /etc/sysupdate.cockpit-machined.d /var/lib/extensions.d /var/lib/extensions
