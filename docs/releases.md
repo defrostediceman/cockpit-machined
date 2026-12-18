@@ -20,7 +20,8 @@ last `vX.Y.Z` tag:
 
 ## What a release does
 
-The Release workflow runs on the new tag:
+The Release workflow runs on the new tag. It calls the shared one of
+[defrostediceman/actions](https://github.com/defrostediceman/actions#releases):
 
 1. **Check**: the tag, the commits since the last release, and `just check`.
 2. **Build** with `just assets`:
@@ -30,16 +31,14 @@ The Release workflow runs on the new tag:
    - `cockpit-machined` and `cockpit-nftables` RPMs for Fedora 45
    - `cockpit-machined-X.Y.Z.raw` and `cockpit-nftables-X.Y.Z.raw`:
      systemd-sysext images of the RPMs, made by `just sysext`
-   - `SHA256SUMS`
-3. **Sign**, when the repository is public, in a job of its own that runs
-   none of the build:
-   - both RPMs with the shared post-quantum RPM key, through
-     `defrostediceman/actions/rpm-sign`; the key is the `RPM_SIGNING_KEY`
+3. **Sign**, when the repository is public, in a job that runs none of this
+   repository's code:
+   - both RPMs with the shared post-quantum RPM key, the `RPM_SIGNING_KEY`
      secret of the `release` environment, which only `v*` tags reach
-   - `SHA256SUMS` again, since signing changes the RPMs
-   - every file with Sigstore, and a build provenance attestation
-4. **Publish** as GitHub release `vX.Y.Z`. Only the highest version is
-   marked latest.
+   - every file, and the `SHA256SUMS` it writes, with Sigstore, and a build
+     provenance attestation
+4. **Publish** as GitHub release `vX.Y.Z`, through a draft. Only the
+   highest version is marked latest.
 
 Each RPM is checked to hold only its own page, need only what Fedora has,
 and, for `cockpit-nftables`, ship its unit disabled. Each sysext image is
@@ -55,7 +54,8 @@ Fedora's esbuild and needs neither just nor make.
 
 ## Signing
 
-Sigstore signatures are keyless: the Release workflow signs as itself, and
+Sigstore signatures are keyless: the shared workflow signs as itself, for the
+repository and tag that called it, and
 Sigstore records that identity in its public transparency log. The RPMs also
 carry an OpenPGP v6 signature (ML-DSA-65+Ed25519) by the key that
 [defrostediceman/actions](https://github.com/defrostediceman/actions)
@@ -68,9 +68,8 @@ and ships `SHA256SUMS` only. See [install.md](install.md) to verify.
 just dry-run
 ```
 
-This builds, checks and signs the files of a `v0.0.0` with a throwaway key,
-offline, and publishes nothing. CI does the same on every pull request, and
-also signs the RPMs with a key made for the run.
+This builds, checks and signs the files of a `v0.0.0` with throwaway keys and
+publishes nothing. CI does the same on every pull request.
 
 ```sh
 just assets vX.Y.Z /tmp/release

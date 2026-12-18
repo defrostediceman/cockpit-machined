@@ -118,7 +118,21 @@ sudo rpm --import https://raw.githubusercontent.com/defrostediceman/actions/main
 rpmkeys --checksig cockpit-machined-*.rpm cockpit-nftables-*.rpm
 ```
 
-Every file of those releases is also signed with Sigstore:
+Every file of those releases is also signed with Sigstore, by the shared
+release workflow:
+
+```sh
+cosign verify-blob FILE --bundle FILE.sigstore.json \
+    --certificate-identity https://github.com/defrostediceman/actions/.github/workflows/release.yaml@refs/heads/main \
+    --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+    --certificate-github-workflow-repository defrostediceman/cockpit-machined \
+    --certificate-github-workflow-ref refs/tags/vX.Y.Z
+gh attestation verify FILE --repo defrostediceman/cockpit-machined \
+    --source-ref refs/tags/vX.Y.Z \
+    --cert-identity https://github.com/defrostediceman/actions/.github/workflows/release.yaml@refs/heads/main
+```
+
+Releases v0.7.0 to v0.9.0 were signed by this repository's own workflow:
 
 ```sh
 cosign verify-blob FILE --bundle FILE.sigstore.json \
