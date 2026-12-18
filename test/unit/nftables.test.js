@@ -1,5 +1,4 @@
-/* The firewall: what is taken for a zone, the rules that zones are turned
- * into, the check of how this page is reached, and what a change asks of the
+/* The firewall on the host: the zones of earlier versions, the check of how this page is reached, and what a change asks of the
  * host and in which order.  The rules in here were checked with "nft -c" of
  * nftables 1.1.6.
  */
@@ -15,10 +14,12 @@ import cockpit from 'cockpit';
 
 import {
     LockoutError, MODEL_VERSION, NO_SS, PERMANENT_FILE, SAVE_INCOMPLETE, TRANSIENT_FILE, UNIT_TEXT,
-    allows, applyFirewall, bits, legacyFirewallLeft, removeLegacyFirewall, checkLockout, formatRuleset, idleZone, inNetwork, invalidFirewall, listInterfaces, listTables,
-    matches, parseModel, patterns, portNames, probeConnection, probeUrl, readFirewall, readForwarding, restoreState, saveState,
-    validAllowed, validInterface, validNetwork, validZoneName, zoneFromFields, zoneOf,
+    applyFirewall as applyRuleset, checkLockout as checkRuleset, formatFile, legacyFirewallLeft, removeLegacyFirewall, listInterfaces, listTables,
+    parseModel, probeConnection, probeUrl, readFirewall, readForwarding, restoreState, saveState,
 } from '../../src/nftables/engine.ts';
+import { formatZones, invalidFirewall, patterns, validZoneName } from '../../src/nftables/legacy-zones.ts';
+import { bits, inNetwork, matches, validAllowed, validInterface, validNetwork } from '../../src/nftables/names.ts';
+import { fromZones, typicalHost } from '../../src/nftables/rules.ts';
 import { prepareScript, restoreScript } from '../../src/shared/rollback.ts';
 
 const stub = globalThis.cockpitStub;
@@ -27,6 +28,11 @@ const UNIT_FILE = "/etc/systemd/system/cockpit-nftables.service";
 const PACKAGED_UNIT = "/usr/lib/systemd/system/cockpit-nftables.service";
 
 const zone = z => ({ name: "lan", interfaces: ["eth0"], incoming: "reject", allowed: [], forwardTo: [], masquerade: false, ...z });
+
+/* Zones are a short way to say what a firewall has */
+const formatRuleset = firewall => formatFile(fromZones(firewall));
+const checkLockout = (firewall, inEffect) => checkRuleset(fromZones(firewall), inEffect && fromZones(inEffect));
+const applyFirewall = (firewall, ...rest) => applyRuleset(firewall.zones ? fromZones(firewall) : firewall, ...rest);
 
 /* The rules of one chain */
 function chain(ruleset, name) {
@@ -100,40 +106,6 @@ describe("what can be in a zone", () => {
         assert.equal(wrong(zone({ forwardTo: ["wan"] })), 'Zone lan forwards to "wan", which is not a zone');
         assert.equal(wrong(zone({ blocked: ["1.2.3.4"] })), 'Zone lan: "1.2.3.4" is not a network with a prefix length');
     });
-
-    test("the fields of the dialog", () => {
-        const fields = f => ({ name: "lan", interfaces: "eth0", incoming: "reject", allowed: "", forwardTo: "", blocked: "", masquerade: false, ...f });
-        const others = [zone({ name: "wan", interfaces: ["eth1", "wg*"] })];
-
-        assert.deepEqual(zoneFromFields(fields({ interfaces: " eth0, br0  vt-* ", allowed: "ssh, 8080/tcp esp", forwardTo: "wan lan", blocked: "10.0.0.0/8", masquerade: true }), others), {
-            zone: {
-                name: "lan",
-                interfaces: ["eth0", "br0", "vt-*"],
-                incoming: "reject",
-                allowed: ["ssh", "8080/tcp", "esp"],
-                forwardTo: ["wan", "lan"],
-                blocked: ["10.0.0.0/8"],
-                masquerade: true,
-            },
-            errors: {},
-        });
-        assert.deepEqual(zoneFromFields(fields({ interfaces: "*" }), others).zone.interfaces, ["*"]);
-        // a zone that forwards to itself under its old name follows the new one
-        assert.deepEqual(zoneFromFields(fields({ name: "home", forwardTo: "lan wan" }), others, "lan").zone.forwardTo, ["home", "wan"]);
-
-        const errors = f => Object.keys(zoneFromFields(fields(f), others).errors);
-        assert.deepEqual(errors({ name: "Lan" }), ["name"]);
-        assert.deepEqual(errors({ name: "wan" }), ["name"]);
-        assert.deepEqual(errors({ interfaces: "" }), ["interfaces"]);
-        assert.deepEqual(errors({ interfaces: "* eth0" }), ["interfaces"]);
-        assert.deepEqual(errors({ interfaces: "eth0;" }), ["interfaces"]);
-        assert.deepEqual(errors({ interfaces: "eth1" }), ["interfaces"]);
-        assert.deepEqual(errors({ allowed: "ssh, 90-80/tcp" }), ["allowed"]);
-        assert.deepEqual(errors({ forwardTo: "nowhere" }), ["forwardTo"]);
-        assert.deepEqual(errors({ blocked: "1:2/64" }), ["blocked"]);
-        assert.deepEqual(errors({ name: "", interfaces: "", allowed: "x", forwardTo: "x", blocked: "x" }), ["name", "interfaces", "allowed", "forwardTo", "blocked"]);
-        assert.equal(zoneFromFields(fields({ name: "Lan" }), others).zone, undefined);
-    });
 });
 
 /*
@@ -155,21 +127,11 @@ describe("the rules of zones", () => {
         assert.equal(matches("eth*", "eth01"), true);
         assert.equal(matches("eth*", "eth"), true);
         assert.equal(matches("eth*", "et"), false);
-
-        const of = link => zoneOf({ zones }, link)?.name;
-        assert.equal(of("cmtest-va0"), "a");
-        assert.equal(of("cmtest-va1"), "mid");
-        assert.equal(of("cmtest-vb0"), "wide");
-        assert.equal(of("wg0"), "rest");
-        // the zone of all others leaves lo alone
-        assert.equal(of("lo"), undefined);
-        assert.equal(zoneOf({ zones: [zone({ interfaces: ["lo"] })] }, "lo")?.name, "lan");
-        assert.equal(zoneOf({ zones: [zone()] }, "wg0"), undefined);
     });
 
     test("one zone, the whole file", () => {
         const firewall = { zones: [zone({ allowed: ["ssh", "cockpit", "8080/tcp", "53/udp", "https"] })] };
-        assert.equal(formatRuleset(firewall), `# cockpit-nftables: {"version":1,"zones":[{"name":"lan","interfaces":["eth0"],"incoming":"reject","allowed":["ssh","cockpit","8080/tcp","53/udp","https"],"forwardTo":[],"masquerade":false}]}
+        assert.equal(formatZones(firewall), `# cockpit-nftables: {"version":1,"zones":[{"name":"lan","interfaces":["eth0"],"incoming":"reject","allowed":["ssh","cockpit","8080/tcp","53/udp","https"],"forwardTo":[],"masquerade":false}]}
 # Written by cockpit-nftables from the line above; changes below are lost with the next change there.
 
 table inet cockpit_nftables
@@ -205,11 +167,11 @@ table inet cockpit_nftables {
 \t}
 }
 `);
-        assert.deepEqual(parseModel(formatRuleset(firewall)), firewall);
+        assert.deepEqual(parseModel(formatZones(firewall)).zones, firewall);
     });
 
     test("no zones", () => {
-        assert.equal(formatRuleset({ zones: [] }), `# cockpit-nftables: {"version":1,"zones":[]}
+        assert.equal(formatZones({ zones: [] }), `# cockpit-nftables: {"version":1,"zones":[]}
 # Written by cockpit-nftables from the line above; changes below are lost with the next change there.
 
 table inet cockpit_nftables
@@ -228,7 +190,7 @@ table inet cockpit_nftables {
     });
 
     test("the answers to the DHCPv6 client of the host pass in every zone", () => {
-        const ruleset = formatRuleset({
+        const ruleset = formatZones({
             zones: [zone(), zone({ name: "dmz", interfaces: ["eth1"], incoming: "drop" }), zone({ name: "rest", interfaces: ["*"], incoming: "accept" })]
         });
         assert.deepEqual(chain(ruleset, "in_lan"), [...HEAD, REJECT]);
@@ -237,7 +199,7 @@ table inet cockpit_nftables {
     });
 
     test("services and ports from one source go into one rule", () => {
-        const ruleset = formatRuleset({ zones: [zone({ allowed: ["8080/tcp@172.31.248.2", "ssh@fe80::/10", "ssh@172.31.248.2", "dns", "5000-5010/udp", "ssh", "22/tcp"] })] });
+        const ruleset = formatZones({ zones: [zone({ allowed: ["8080/tcp@172.31.248.2", "ssh@fe80::/10", "ssh@172.31.248.2", "dns", "5000-5010/udp", "ssh", "22/tcp"] })] });
         assert.deepEqual(chain(ruleset, "in_lan"), [
             ...HEAD,
             "ip saddr 172.31.248.2 tcp dport { 8080, 22 } accept",
@@ -249,7 +211,7 @@ table inet cockpit_nftables {
     });
 
     test("whole protocols, also from one source only", () => {
-        const ruleset = formatRuleset({ zones: [zone({ allowed: ["esp", "ah", "gre@10.0.0.0/8", "igmp", "sctp@2001:db8::/32", "vrrp", "ssh", "esp"] })] });
+        const ruleset = formatZones({ zones: [zone({ allowed: ["esp", "ah", "gre@10.0.0.0/8", "igmp", "sctp@2001:db8::/32", "vrrp", "ssh", "esp"] })] });
         assert.deepEqual(chain(ruleset, "in_lan"), [
             ...HEAD,
             "tcp dport 22 accept",
@@ -261,7 +223,7 @@ table inet cockpit_nftables {
     });
 
     test("the zone of all other interfaces comes last, and leaves lo alone", () => {
-        const ruleset = formatRuleset({
+        const ruleset = formatZones({
             zones: [
                 zone({ name: "rest", interfaces: ["*"], allowed: ["ssh"], masquerade: true }),
                 zone({ forwardTo: ["rest"] }),
@@ -284,7 +246,7 @@ table inet cockpit_nftables {
     });
 
     test("forwarding: every name gets its answer, blocked networks come first", () => {
-        const ruleset = formatRuleset({
+        const ruleset = formatZones({
             zones: [
                 zone({ name: "a", interfaces: ["cmtest-va0"], forwardTo: ["b", "a"], blocked: ["1.1.1.0/24", "fc00::/7", "10.0.0.0/8"] }),
                 zone({ name: "b", interfaces: ["cmtest-vb0", "cmtest-v*"], incoming: "drop", masquerade: true }),
@@ -316,7 +278,7 @@ table inet cockpit_nftables {
     });
 
     test("NAT is for IPv4 that the host forwards, and not for published ports", () => {
-        const ruleset = formatRuleset({
+        const ruleset = formatZones({
             zones: [
                 zone({ masquerade: true }),
                 zone({ name: "guests", interfaces: ["vt-*", "ve-*"], allowed: ["dhcp", "dns"], forwardTo: ["lan"] }),
@@ -332,7 +294,7 @@ table inet cockpit_nftables {
             'oifname "ve-*" return',
         ]);
         // without NAT there is no such chain
-        assert.equal(chains(formatRuleset({ zones: [zone()] })).includes("postrouting"), false);
+        assert.equal(chains(formatZones({ zones: [zone()] })).includes("postrouting"), false);
     });
 });
 
@@ -371,11 +333,11 @@ describe("the rules for nft itself", () => {
     test("nft takes every form of rule", { skip }, () => {
         for (const [name, zones] of Object.entries(EVERY_FORM)) {
             assert.equal(invalidFirewall({ zones }), null, name);
-            const { status, stderr } = inNamespace(["nft", "-c", "-f", "-"], formatRuleset({ zones }));
+            const { status, stderr } = inNamespace(["nft", "-c", "-f", "-"], formatZones({ zones }));
             assert.equal(status, 0, `${name}: ${stderr}`);
         }
         // and it does look
-        assert.notEqual(inNamespace(["nft", "-c", "-f", "-"], formatRuleset({ zones: [zone()] }).replace("ct state invalid drop", "ct state invalid nonsense")).status, 0);
+        assert.notEqual(inNamespace(["nft", "-c", "-f", "-"], formatZones({ zones: [zone()] }).replace("ct state invalid drop", "ct state invalid nonsense")).status, 0);
     });
 
     test("what the undo keeps puts the rules back in one go, also when there were none", { skip }, t => {
@@ -385,8 +347,8 @@ describe("the rules for nft itself", () => {
             fs.mkdirSync(`${tmp}/${d}`);
         // the undo also asks about the unit, which is of no concern here
         fs.writeFileSync(`${tmp}/bin/systemctl`, "#!/bin/sh\necho unknown\nexit 1\n", { mode: 0o755 });
-        fs.writeFileSync(`${tmp}/old.nft`, formatRuleset({ zones: EVERY_FORM["forwarding, blocked networks and NAT"] }));
-        fs.writeFileSync(`${tmp}/new.nft`, formatRuleset({ zones: EVERY_FORM["the zone of all others, with NAT"] }));
+        fs.writeFileSync(`${tmp}/old.nft`, formatZones({ zones: EVERY_FORM["forwarding, blocked networks and NAT"] }));
+        fs.writeFileSync(`${tmp}/new.nft`, formatZones({ zones: EVERY_FORM["the zone of all others, with NAT"] }));
         const { status, stdout, stderr } = inNamespace(["sh", "-ec", `
 PATH="${tmp}/bin:$PATH"
 dir="${tmp}/state"
@@ -435,17 +397,36 @@ describe("the zones in a file", () => {
     });
 
     test("with and without a version", () => {
-        assert.equal(MODEL_VERSION, 1);
+        assert.equal(MODEL_VERSION, 2);
         const zones = [zone({ blocked: ["10.0.0.0/8"] }), zone({ name: "rest", interfaces: ["*"] })];
-        assert.deepEqual(parseModel(file({ version: 1, zones })), { zones });
+        assert.deepEqual(parseModel(file({ version: 1, zones })), { ruleset: fromZones({ zones }), zones: { zones } });
         // as the first files were
-        assert.deepEqual(parseModel(file({ zones })), { zones });
-        assert.deepEqual(parseModel(file({ version: 1, zones: [] })), { zones: [] });
+        assert.deepEqual(parseModel(file({ zones })), { ruleset: fromZones({ zones }), zones: { zones } });
+        assert.deepEqual(parseModel(file({ version: 1, zones: [] })), { ruleset: { sets: [], chains: [] }, zones: { zones: [] } });
+    });
+
+    test("sets and chains", () => {
+        // every field that there is, as none may get lost on the way
+        const everything = {
+            sets: [{ name: "lan", type: "addresses", elements: ["10.0.0.0/8"] }],
+            chains: [
+                { name: "prerouting", rules: [{ iif: ["eth0"], services: ["80/tcp"], action: { type: "dnat", address: "10.0.0.5", port: 8080 }, comment: "web" }] },
+                { name: "input", policy: "drop", rules: [{ ct: "replies", action: { type: "accept" } }, { from: ["@lan"], action: { type: "jump", chain: "extra" } }] },
+                { name: "extra", rules: [] },
+                { name: "postrouting", rules: [{ oif: ["eth0"], to: ["1.1.1.1"], family: "ip", fromHost: true, action: { type: "masquerade" } }] },
+            ],
+        };
+        for (const ruleset of [typicalHost(), everything]) {
+            const text = formatFile(ruleset);
+            const read = parseModel(text);
+            assert.deepEqual(read, { ruleset, zones: null });
+            assert.equal(formatFile(read.ruleset), text);
+        }
     });
 
     test("only what a zone is made of is taken", () => {
         const read = parseModel(file({ version: 1, comment: "x", zones: [{ ...zone(), colour: "red" }] }));
-        assert.deepEqual(read, { zones: [zone()] });
+        assert.deepEqual(read.zones, { zones: [zone()] });
     });
 
     test("what this version cannot read is not taken for no zones", () => {
@@ -454,6 +435,8 @@ describe("the zones in a file", () => {
             file('{"zones":[{"name":"lan"'),
             file("null"),
             file({ version: 2, zones: [] }),
+            file({ version: 3, sets: [], chains: [] }),
+            file({ version: 2, sets: [], chains: [{ name: "input", policy: "reject", rules: [] }] }),
             file({ version: "1", zones: [] }),
             file({ version: 0, zones: [] }),
             file({ version: 1 }),
@@ -492,7 +475,7 @@ describe("the state of the firewall", () => {
         const state = await readFirewall();
 
         // these zones were written before the line had a version, and without rules
-        assert.deepEqual(state, { firewall: { zones: [] }, persistence: "transient", unreadable: null, readError: null, outdated: true, active: false, problem: null, failure: null, firewalld: false });
+        assert.deepEqual(state, { ruleset: { sets: [], chains: [] }, zones: { zones: [] }, persistence: "transient", unreadable: null, readError: null, outdated: true, active: false, problem: null, failure: null, firewalld: false });
         assert.deepEqual(stub.spawns[0].argv, ["nft", "list", "table", "inet", "cockpit_nftables"]);
         assert.equal(stub.spawns[0].options.superuser, "require");
     });
@@ -500,12 +483,12 @@ describe("the state of the firewall", () => {
     test("permanent zones that are loaded", async () => {
         stub.files[PERMANENT_FILE] = formatRuleset({ zones: [zone()] });
         stub.onSpawn(argv => argv[0] == "sh" ? "unit=active\nfirewalld=inactive\n" : undefined);
-        assert.deepEqual(await readFirewall(), { firewall: { zones: [zone()] }, persistence: "permanent", unreadable: null, readError: null, outdated: false, active: true, problem: null, failure: null, firewalld: false });
+        assert.deepEqual(await readFirewall(), { ruleset: fromZones({ zones: [zone()] }), zones: null, persistence: "permanent", unreadable: null, readError: null, outdated: false, active: true, problem: null, failure: null, firewalld: false });
     });
 
     test("no zones at all", async () => {
         stub.onSpawn(argv => argv[0] == "nft" ? stub.fail({ exit_status: 1 }) : undefined);
-        assert.deepEqual(await readFirewall(), { firewall: { zones: [] }, persistence: null, unreadable: null, readError: null, outdated: false, active: false, problem: null, failure: null, firewalld: false });
+        assert.deepEqual(await readFirewall(), { ruleset: { sets: [], chains: [] }, zones: null, persistence: null, unreadable: null, readError: null, outdated: false, active: false, problem: null, failure: null, firewalld: false });
     });
 
     test("without nft, and without the access to ask it", async () => {
@@ -543,7 +526,7 @@ describe("the state of the firewall", () => {
         // as an earlier version wrote them: without the rule for DHCPv6
         stub.files[PERMANENT_FILE] = formatRuleset(firewall).replace("\t\tip6 daddr fe80::/10 udp dport 546 accept\n", "");
         let state = await readFirewall();
-        assert.deepEqual(state.firewall, firewall);
+        assert.deepEqual(state.ruleset, fromZones(firewall));
         assert.equal(state.outdated, true);
 
         stub.files[PERMANENT_FILE] = formatRuleset(firewall);
@@ -556,6 +539,13 @@ describe("the state of the firewall", () => {
         stub.files[TRANSIENT_FILE] = null;
         assert.equal((await readFirewall()).outdated, true);
 
+        // the file of an earlier version is judged by the rules of that one
+        stub.files[PERMANENT_FILE] = formatZones(firewall);
+        state = await readFirewall();
+        assert.deepEqual([state.zones, state.ruleset, state.outdated], [firewall, fromZones(firewall), false]);
+        stub.files[PERMANENT_FILE] = formatZones(firewall) + "# my own\n";
+        assert.equal((await readFirewall()).outdated, true);
+
         // what cannot be read is not judged
         stub.files[PERMANENT_FILE] = '# cockpit-nftables: {"version":2,"zones":[]}\n';
         state = await readFirewall();
@@ -565,20 +555,20 @@ describe("the state of the firewall", () => {
     test("a file that cannot be read is named, and is not taken for no zones", async () => {
         stub.files[PERMANENT_FILE] = '# cockpit-nftables: {"version":2,"zones":[]}\n';
         let state = await readFirewall();
-        assert.deepEqual(state.firewall, { zones: [] });
+        assert.deepEqual(state.ruleset, { sets: [], chains: [] });
         assert.equal(state.persistence, "permanent");
         assert.equal(state.unreadable, PERMANENT_FILE);
 
         // the zones in effect can be read, the permanent ones behind them cannot
         stub.files[TRANSIENT_FILE] = formatRuleset({ zones: [zone()] });
         state = await readFirewall();
-        assert.deepEqual(state.firewall, { zones: [zone()] });
+        assert.deepEqual(state.ruleset, fromZones({ zones: [zone()] }));
         assert.equal(state.persistence, "transient");
         assert.equal(state.unreadable, PERMANENT_FILE);
 
         stub.files[TRANSIENT_FILE] = "table inet cockpit_nftables {\n}\n";
         state = await readFirewall();
-        assert.deepEqual(state.firewall, { zones: [] });
+        assert.deepEqual(state.ruleset, { sets: [], chains: [] });
         assert.equal(state.unreadable, TRANSIENT_FILE);
     });
 
@@ -644,47 +634,6 @@ describe("the state of the firewall", () => {
         stub.files["/proc/sys/net/ipv4/ip_forward"] = "0\n";
         assert.equal(await readForwarding(), false);
     });
-
-    test("zones whose names match nothing that traffic arrives on", () => {
-        const links = [
-            { name: "lo", addresses: [] },
-            { name: "enp1s0", addresses: [], master: "br0" },
-            { name: "vt-a", addresses: [], master: "br0" },
-            { name: "vt-b", addresses: [], master: "guests" },
-            { name: "br0", addresses: [] },
-            { name: "wg0", addresses: [] },
-        ];
-        const firewall = {
-            zones: [
-                zone({ name: "ok", interfaces: ["br0"] }),
-                zone({ name: "port", interfaces: ["enp1s0"] }),
-                zone({ name: "ports", interfaces: ["vt-*"] }),
-                zone({ name: "gone", interfaces: ["eth7", "ve-*"] }),
-                zone({ name: "shadowed", interfaces: ["w*"] }),
-                zone({ name: "exact", interfaces: ["wg0"] }),
-                zone({ name: "empty", interfaces: [] }),
-                zone({ name: "rest", interfaces: ["*"] }),
-            ]
-        };
-        const idle = name => idleZone(firewall, firewall.zones.find(z => z.name == name), links);
-        assert.equal(idle("ok"), null);
-        assert.deepEqual(idle("port"), { masters: ["br0"] });
-        assert.deepEqual(idle("ports"), { masters: ["br0", "guests"] });
-        assert.deepEqual(idle("gone"), { masters: [] });
-        // wg0 is in the zone that has its full name
-        assert.deepEqual(idle("shadowed"), { masters: [] });
-        assert.equal(idle("exact"), null);
-        assert.deepEqual(idle("empty"), { masters: [] });
-        assert.equal(idle("rest"), null);
-
-        assert.deepEqual(portNames("enp1s0, vt-* br0 eth7 w* *", links), [
-            { name: "enp1s0", masters: ["br0"] },
-            { name: "vt-*", masters: ["br0", "guests"] },
-        ]);
-        // a pattern that also has an interface of its own is fine
-        assert.deepEqual(portNames("e* b*", [...links, { name: "eth0", addresses: [] }]), []);
-        assert.deepEqual(portNames("", links), []);
-    });
 });
 
 /*
@@ -715,24 +664,6 @@ describe("addresses and ports of a connection", () => {
         assert.equal(bits("::1"), "0".repeat(127) + "1");
         assert.equal(bits("1:2:3:4:5:6:7::"), bits("1:2:3:4:5:6:7:0"));
         assert.equal(bits("010.0.0.1"), null);
-    });
-
-    test("does a zone let a connection in", () => {
-        const z = zone({ allowed: ["ssh", "cockpit@192.168.99.0/24", "8000-8100/tcp", "53/udp", "esp", "http@2001:db8::/32"] });
-        assert.equal(allows(z, 22, "10.0.2.2"), true);
-        assert.equal(allows(z, 9090, "192.168.99.7"), true);
-        assert.equal(allows(z, 9090, "10.0.2.2"), false);
-        assert.equal(allows(z, 8000, "10.0.2.2"), true);
-        assert.equal(allows(z, 8050, "10.0.2.2"), true);
-        assert.equal(allows(z, 8100, "10.0.2.2"), true);
-        assert.equal(allows(z, 8101, "10.0.2.2"), false);
-        // only UDP is allowed on 53, and a whole protocol opens no port of TCP
-        assert.equal(allows(z, 53, "10.0.2.2"), false);
-        assert.equal(allows(z, 50, "10.0.2.2"), false);
-        assert.equal(allows(z, 80, "2001:db8::5"), true);
-        assert.equal(allows(z, 80, "10.0.2.2"), false);
-        assert.equal(allows(zone({ incoming: "accept" }), 9090, "10.0.2.2"), true);
-        assert.equal(allows(zone({ incoming: "drop", allowed: ["cockpit"] }), 9090, "10.0.2.2"), true);
     });
 });
 
@@ -767,8 +698,8 @@ describe("the check of how this page is reached", () => {
         host();
         await assert.rejects(checkLockout(up({ allowed: ["ssh"] })), error => {
             assert.ok(error instanceof LockoutError);
-            assert.equal(error.message, "A connection from 10.0.2.2 to port 9090 arrives through enp0s2. Zone up would have that interface and not allow the port from there. " +
-                "If the connection is the one of this page, the change would shut the page out. Allow the port in the zone first.");
+            assert.equal(error.message, "A connection from 10.0.2.2 to port 9090 arrives through enp0s2, and rule 6 of chain in_up would stop it. " +
+                "If the connection is the one of this page, the change would shut the page out. Allow it with a rule before that first.");
             return true;
         });
         assert.deepEqual(routeLookups(), ["ip -j route get 10.0.2.2 from 10.0.2.15"]);
@@ -798,7 +729,7 @@ describe("the check of how this page is reached", () => {
         // the address of enp1s0 was called through a tunnel
         host({ connections: ["192.168.1.10:9090 10.9.0.2:40000"], routes: { "10.9.0.2": "wg0" } });
         const zones = [zone({ name: "lan", interfaces: ["enp1s0"], allowed: ["ssh", "cockpit"] }), zone({ name: "rest", interfaces: ["*"] })];
-        await assert.rejects(checkLockout({ zones }), /A connection from 10\.9\.0\.2 to port 9090 arrives through wg0\. Zone rest would/);
+        await assert.rejects(checkLockout({ zones }), /A connection from 10\.9\.0\.2 to port 9090 arrives through wg0, and rule 5 of chain in_rest would/);
         await checkLockout({ zones: [zones[0], zone({ name: "vpn", interfaces: ["wg*"], allowed: ["cockpit"] }), zones[1]] });
     });
 
@@ -842,7 +773,7 @@ describe("the check of how this page is reached", () => {
             routes: { "10.0.2.2": "enp0s2", "203.0.113.9": "enp0s3" },
         });
         const zones = [zone({ name: "up", interfaces: ["enp0s2"], allowed: ["cockpit"] }), zone({ name: "wan", interfaces: ["enp0s3"], allowed: ["ssh"] })];
-        await assert.rejects(checkLockout({ zones }), /A connection from 203\.0\.113\.9 to port 9090 arrives through enp0s3\. Zone wan would/);
+        await assert.rejects(checkLockout({ zones }), /A connection from 203\.0\.113\.9 to port 9090 arrives through enp0s3, and rule 6 of chain in_wan would/);
         assert.deepEqual(routeLookups(), ["ip -j route get 10.0.2.2 from 10.0.2.15", "ip -j route get 203.0.113.9 from 10.0.3.15"]);
     });
 
@@ -1061,7 +992,7 @@ const noPackage = () => stub.onSpawn(argv => argv[0] == "test" && argv[2] == PAC
 
 describe("a change of the zones", () => {
     const allowing = { zones: [zone({ interfaces: ["enp0s2"], allowed: ["cockpit"] })] };
-    const state = firewall => ({ firewall, persistence: "permanent", active: true, problem: null, unreadable: null, readError: null, outdated: false, failure: null, firewalld: false });
+    const state = firewall => ({ ruleset: fromZones(firewall), zones: null, persistence: "permanent", active: true, problem: null, unreadable: null, readError: null, outdated: false, failure: null, firewalld: false });
 
     beforeEach(() => {
         stub.reset();
@@ -1072,22 +1003,29 @@ describe("a change of the zones", () => {
 
     afterEach(() => mock.timers.reset());
 
-    test("zones that cannot be turned into rules are refused before the host is asked anything", async () => {
-        for (const [zones, message] of [
-            [[zone({ name: "x; flush ruleset" })], '"x; flush ruleset" cannot be the name of a zone'],
-            [[zone({ interfaces: ['eth0"'] })], 'Zone lan: "eth0"" cannot be the name of an interface'],
-            [[zone(), zone({ interfaces: ["eth1"] })], "There are two zones with the name lan"],
-            [[zone({ interfaces: ["*"] }), zone({ name: "wan", interfaces: ["*"] })], "Interface * is in the zones lan and wan"],
-            [[zone(), zone({ name: "wan" })], "Interface eth0 is in the zones lan and wan"],
-            [[zone({ forwardTo: ["wan"] })], 'Zone lan forwards to "wan", which is not a zone'],
-            [[zone({ incoming: "log" })], 'Zone lan: incoming connections can be accepted, rejected or dropped, not "log"'],
-            [[zone({ blocked: ["1.2.3.4"] })], 'Zone lan: "1.2.3.4" is not a network with a prefix length'],
-            [[zone({ allowed: ["80-70/tcp"] })], 'Zone lan: "80-70/tcp" is nothing that can be allowed'],
+    test("a firewall that cannot be turned into rules is refused before the host is asked anything", async () => {
+        const chains = rules => ({ sets: [], chains: [{ name: "input", rules }] });
+        for (const [ruleset, message] of [
+            [{ sets: [], chains: [{ name: "x; flush ruleset", rules: [] }] }, '"x; flush ruleset" cannot be the name of a chain'],
+            [chains([{ iif: ['eth0"'], action: { type: "accept" } }]), 'Chain input, rule 1: "eth0"" cannot be used here'],
+            [chains([{ action: { type: "jump", chain: "lost" } }]), "Chain input, rule 1: There is no chain with the name lost to jump to"],
         ]) {
             for (const persistence of ["permanent", "transient"])
-                await assert.rejects(applyFirewall({ zones }, persistence, { force: true }), { message });
+                await assert.rejects(applyRuleset(ruleset, persistence, { force: true }), { message });
         }
         assert.deepEqual(stub.calls, []);
+    });
+
+    test("zones of an earlier version are turned into chains, over the file that had them", async () => {
+        const zones = [zone({ interfaces: ["enp0s2"], allowed: ["cockpit"], masquerade: true })];
+        stub.files[PERMANENT_FILE] = formatZones({ zones });
+        const from = await readFirewall();
+        assert.deepEqual(from.zones, { zones });
+        assert.equal((await settle(applyRuleset(from.ruleset, "permanent", { from }))).error, undefined);
+        assert.equal(stub.files[PERMANENT_FILE], formatFile(fromZones({ zones })));
+        // what is loaded was held against the rules as the earlier version wrote them
+        assert.equal(stub.spawns.some(s => isLoaded(s.argv)), true);
+        assert.equal((await readFirewall()).zones, null);
     });
 
     test("rules that nft does not take: nothing is armed, written or undone", async () => {
@@ -1277,7 +1215,7 @@ describe("a change of the zones", () => {
         const noUndo = argv => argv[1] == "-q" && argv[2] == "is-active" ? stub.fail({ exit_status: 3 }) : undefined;
         stub.onSpawn(noUndo);
         const { error, elapsed } = await settle(applyFirewall({ zones: [...shown.zones, zone({ name: "dmz", interfaces: ["eth1"] })] }, "permanent", { from: state(shown) }));
-        assert.equal(error.message, "The zones of this host have been changed in the meantime. Close this dialog to see them.");
+        assert.equal(error.message, "The firewall of this host has been changed in the meantime. Close this dialog to see them.");
         assert.equal(elapsed, 0);
         assert.deepEqual(asked(), [...CHECK, LOADED, ...GUARD, ...FILES, UNDOING]);
         assert.equal(stub.files[PERMANENT_FILE], formatRuleset(allowing));
@@ -1285,7 +1223,7 @@ describe("a change of the zones", () => {
         // the zones are as they were shown, whatever the order of their fields
         stub.calls.length = 0;
         const { name, ...others } = shown.zones[0];
-        stub.files[PERMANENT_FILE] = formatRuleset({ zones: [{ ...others, blocked: [], name }] });
+        stub.files[PERMANENT_FILE] = formatRuleset({ zones: [{ ...others, name }] });
         // which are not the rules that this version makes of them
         assert.equal((await settle(applyFirewall(allowing, "permanent", { from: { ...state(shown), outdated: true } }))).error, undefined);
         assert.deepEqual(asked().slice(0, CHECK.length + GUARD.length + FILES.length + 1), [...CHECK, ...GUARD, ...FILES, "prepare"]);
@@ -1357,7 +1295,7 @@ describe("a change of the zones", () => {
         assert.equal(from.active, true);
         assert.equal(from.outdated, true);
         assert.equal(probeUrl(), null);
-        const { error } = await settle(applyFirewall(from.firewall, "permanent", { from }));
+        const { error } = await settle(applyFirewall(from.ruleset, "permanent", { from }));
         assert.ok(error instanceof LockoutError, "a new connection to the active management port would be denied");
         assert.equal(asked().includes("prepare"), false);
     });
@@ -1405,7 +1343,7 @@ describe("a change of the zones", () => {
         from = await readFirewall();
         stub.files[PERMANENT_FILE] = formatRuleset(closing).replace("tcp dport 9090 accept", "tcp dport { 22, 9090 } accept");
         result = await settle(applyFirewall(next, "permanent", { from }));
-        assert.equal(result.error?.message, "The zones of this host have been changed in the meantime. Close this dialog to see them.");
+        assert.equal(result.error?.message, "The firewall of this host has been changed in the meantime. Close this dialog to see them.");
         assert.equal(asked().includes("prepare"), false);
     });
 
@@ -1436,7 +1374,7 @@ describe("a change of the zones", () => {
             stub.calls.length = 0;
             failing = path;
             const { error } = await settle(applyFirewall({ zones: [...allowing.zones, zone({ name: "dmz", interfaces: ["eth1"] })] }, "permanent", { from }));
-            assert.equal(error?.message, `${path} could not be read, so the zones are not changed: Permission denied`);
+            assert.equal(error?.message, `${path} could not be read, so the firewall is not changed: Permission denied`);
             assert.equal(asked().includes("prepare"), false);
             assert.equal(stub.replaced[PERMANENT_FILE], undefined);
             assert.equal(stub.files[PERMANENT_FILE], formatRuleset(allowing));

@@ -1,53 +1,108 @@
-// The zone dialog of the firewall page, for the scripts that make several zones
-export const D = '#firewall-zone-dialog';
-export const row = (f, n) => f.locator(`#firewall-zones tr[data-row-name="${n}"]`);
+// The firewall page, for the scripts that make several changes
+export const W = '#firewall-wizard';
 export const gone = l => l.waitFor({ state: 'detached', timeout: 60000 });
+export const ready = f => f.locator('#firewall-add-rule:not([disabled])').waitFor({ timeout: 20000 });
+export const chain = (f, name) => f.locator(`#firewall-chain-${name}`);
+export const rows = (f, name) => chain(f, name).locator('tbody tr[data-row-name]');
 
-// Add or change a zone; fields that are not given stay as they are.  With `refused`, the change has
-// to be turned down with these words, and nothing may come of it.
-export async function zone(f, name, z, refused) {
-    const before = await row(f, name).count() ? await row(f, name).innerText() : null;
-    if (before !== null) await row(f, name).locator('.firewall-zone-edit').click();
-    else { await f.click('#firewall-add-zone'); await f.fill(D + '-name', name) }
-    if (z.interfaces !== undefined) await f.fill(D + '-interfaces', z.interfaces);
-    if (z.incoming !== undefined) await f.selectOption(D + '-incoming', z.incoming);
-    if (z.allowed !== undefined) await f.fill(D + '-allowed', z.allowed);
-    if (z.forward !== undefined) await f.fill(D + '-forward', z.forward);
-    if (z.blocked !== undefined) await f.fill(D + '-blocked', z.blocked);
-    if (z.nat !== undefined) await f.setChecked(D + '-masquerade', z.nat);
-    await f.click(D + '-keep-transient');
-    await f.click(D + '-apply');
-    if (refused) {
-        const alert = f.locator(D + ' .pf-v6-c-alert', { hasText: refused });
-        await alert.waitFor({ timeout: 15000 });
-        const text = await alert.innerText();
-        await f.locator(D).getByRole('button', { name: 'Cancel' }).click();
-        await gone(f.locator(D));
-        const after = await row(f, name).count() ? await row(f, name).innerText() : null;
-        if (after !== before)
-            throw new Error(`zone ${name} changed although the change was refused`);
-        return text;
-    }
-    await gone(f.locator(D));
-    // the next dialog needs the zones as they are now, which the row shows
-    await row(f, name).waitFor({ timeout: 15000 });
-    for (const until = Date.now() + 15000; await row(f, name).innerText() === before;) {
+// Until the rules of a chain, or of all, are not what they were
+async function changed(f, before) {
+    for (const until = Date.now() + 15000; await f.locator('#app').innerText() === before;) {
         if (Date.now() > until)
-            throw new Error(`zone ${name} looks as before the change`);
+            throw new Error('the page looks as before the change');
         await new Promise(resolve => setTimeout(resolve, 100));
     }
-    return await row(f, name).innerText();
 }
 
-// Delete the zones of the tests, and no others
-export async function clean(f) {
-    for (;;) {
-        const r = f.locator('#firewall-zones tr[data-row-name^="cmtest"]').first();
-        if (!await r.count()) break;
-        const name = await r.getAttribute('data-row-name');
-        await r.locator('.firewall-zone-remove').click();
-        await f.click('#firewall-zone-remove-dialog-apply');
-        await gone(f.locator('#firewall-zone-remove-dialog'));
-        await gone(row(f, name));
+// Apply a dialog, or with `refused`, have it turned down with these words and close it
+export async function finish(f, dialog, refused) {
+    await f.click(dialog + '-apply');
+    if (!refused) return await gone(f.locator(dialog));
+    const alert = f.locator(dialog + ' .pf-v6-c-alert', { hasText: refused });
+    await alert.waitFor({ timeout: 15000 });
+    const text = await alert.innerText();
+    await f.locator(dialog).getByRole('button', { name: 'Cancel' }).click();
+    await gone(f.locator(dialog));
+    return text;
+}
+
+async function side(f, which, value) {
+    const [kind, what] = value;
+    await f.selectOption(`${W}-${which}`, kind);
+    if (kind == 'set') await f.selectOption(`${W}-${which}-set`, what);
+    else if (what) await f.fill(`${W}-${which}-value`, what);
+}
+
+// Add a rule with the wizard: from and to are [kind, value]; without services it is about everything
+export async function wizard(f, { from = ['any'], to = ['host'], services, action = 'accept', both, comment, keep = 'transient', refused, look }) {
+    await ready(f);
+    const before = await f.locator('#app').innerText();
+    await f.click('#firewall-add-rule');
+    await side(f, 'from', from);
+    await side(f, 'to', to);
+    if (both) await f.check(W + '-both');
+    if (look) await look('who');
+    await f.click(W + '-next');
+    if (services) await f.fill(W + '-services', services);
+    else await f.check(W + '-everything');
+    await f.selectOption(W + '-action', action);
+    if (comment) await f.fill(W + '-comment', comment);
+    if (look) await look('what');
+    await f.click(W + '-next');
+    await f.locator(W + '-apply').waitFor({ timeout: 5000 });
+    const nft = (await f.locator(W + ' .firewall-nft').allInnerTexts()).join(' / ');
+    await f.check(`${W}-keep-${keep}`);
+    if (look) await look('review');
+    const said = await finish(f, W, refused);
+    if (refused) return said;
+    await changed(f, before);
+    return nft;
+}
+
+// Fill in the dialog for a rule, a chain or a set, which is open, and apply it
+export async function fill(f, dialog, fields, { keep = 'transient', refused } = {}) {
+    for (const [field, value] of Object.entries(fields)) {
+        const input = f.locator(`${dialog}-${field}`);
+        if (await input.evaluate(e => e.tagName) == 'SELECT') await input.selectOption(value);
+        else await input.fill(value);
     }
+    await f.check(`${dialog}-keep-${keep}`);
+    return await finish(f, dialog, refused);
+}
+
+export async function addChain(f, fields) {
+    await ready(f);
+    await f.click('#firewall-add-chain');
+    await fill(f, '#firewall-chain-dialog', fields);
+    await chain(f, fields.name || fields.kind).waitFor({ timeout: 15000 });
+}
+
+export async function addRule(f, name, fields, options = {}) {
+    await ready(f);
+    const before = await rows(f, name).count();
+    await chain(f, name).locator('.firewall-chain-add-rule').click();
+    const said = await fill(f, '#firewall-rule-dialog', fields, options);
+    if (options.refused) return said;
+    await rows(f, name).nth(before).waitFor({ timeout: 15000 });
+    return await rows(f, name).allInnerTexts();
+}
+
+export async function addSet(f, fields) {
+    await ready(f);
+    await f.click('#firewall-add-set');
+    await fill(f, '#firewall-set-dialog', fields);
+    await f.locator(`#firewall-sets tr[data-row-name="${fields.name}"]`).waitFor({ timeout: 15000 });
+}
+
+// Delete every chain and set: the test host has none but those of the tests
+export async function clean(f) {
+    await ready(f);
+    for (const [remove, dialog] of [['.firewall-chain-remove', '#firewall-chain-remove-dialog'], ['.firewall-set-remove', '#firewall-set-remove-dialog']]) {
+        for (let left; (left = await f.locator(remove).count()) > 0;) {
+            await f.locator(remove + ':not([disabled])').first().click();
+            await finish(f, dialog);
+            await f.waitForFunction(([s, n]) => document.querySelectorAll(s).length < n, [remove, left], { timeout: 15000 });
+        }
+    }
+    await f.locator('#firewall-empty').waitFor({ timeout: 15000 });
 }

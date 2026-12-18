@@ -51,7 +51,7 @@ systemd-machined keeps track of, such as those of systemd-nspawn and
 systemd-vmspawn.
 
 %package -n cockpit-nftables
-Summary:        Cockpit user interface for a firewall of zones on nftables
+Summary:        Cockpit user interface for a firewall on nftables
 License:        LGPL-2.1-or-later AND MIT AND 0BSD
 Requires: cockpit-bridge >= 215
 Requires: nftables
@@ -62,8 +62,8 @@ Requires: gawk
 %{NPM_PROVIDES_NFTABLES}
 
 %description -n cockpit-nftables
-Cockpit component for a firewall with zones, as firewalld has them, that is
-one table of nftables in a plain file.  Nothing but nft runs on the host.
+Cockpit component for a firewall of chains, rules and sets that is one
+table of nftables in a plain file.  Nothing but nft runs on the host.
 
 %prep
 %setup -q -n %{name}

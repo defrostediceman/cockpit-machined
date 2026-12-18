@@ -12,7 +12,8 @@
 
 import cockpit from 'cockpit';
 
-import { type Firewall as ZoneFirewall, type Verdict, PROTOCOLS, SERVICES, bits, inNetwork, isRest, matches, patterns, validAllowed, validInterface, validNetwork } from './engine';
+import { type Firewall as ZoneFirewall, isRest, patterns } from './legacy-zones';
+import { type Verdict, PROTOCOLS, SERVICES, bits, inNetwork, matches, validAllowed, validInterface, validNetwork } from './names';
 
 const _ = cockpit.gettext;
 
@@ -651,6 +652,40 @@ function takes(ruleset: Ruleset, rule: Rule, packet: Packet): boolean | null {
     return ranges.some(([first, last]) => port >= first && port <= last);
 }
 
+/* Does a rule take everything that another one is for?  Then the other one
+ * does nothing behind it.  When in doubt, no. */
+export function covers(ruleset: Ruleset, rule: Rule, other: Rule): boolean {
+    const resolve = (list: string[]) => list.flatMap(item => item.startsWith("@")
+        ? ruleset.sets.find(s => s.name == item.slice(1))?.elements ?? []
+        : [item]);
+    const within: Record<SetType, (inner: string, outer: string) => boolean> = {
+        // a pattern is in another one when its start is
+        interfaces: (inner, outer) => matches(outer, inner),
+        addresses: (inner, outer) => inNetwork(inner.split("/")[0], outer) &&
+            Number(inner.split("/")[1] ?? Infinity) >= Number(outer.split("/")[1] ?? 0) &&
+            (outer.includes("/") || !inner.includes("/")),
+        ports: (inner, outer) => {
+            const [a, b] = [inner, outer].map(p => PORT_RANGE.exec(p));
+            return inner == outer || (!!a && !!b && a[3] == b[3] && Number(a[1]) >= Number(b[1]) && Number(a[2] ?? a[1]) <= Number(b[2] ?? b[1]));
+        },
+    };
+    // names of services are their ports, to compare
+    const ports = (list: string[]) => {
+        const { tcp, udp, protocols } = resolveServices(list);
+        return [...tcp.map(p => p + "/tcp"), ...udp.map(p => p + "/udp"), ...protocols.map(String)];
+    };
+    return (!rule.ct || rule.ct == other.ct) && (!rule.fromHost || !!other.fromHost) && (!rule.family || rule.family == other.family) &&
+        FIELD_NAMES.every(field => {
+            const [outer, inner] = [rule[field], other[field]];
+            if (!outer)
+                return true;
+            if (!inner)
+                return false;
+            const [all, own] = [outer, inner].map(resolve).map(list => field == "services" ? ports(list) : list);
+            return own.length > 0 && own.every(i => all.some(o => within[FIELDS[field]](i, o)));
+        });
+}
+
 /* What the chain of a hook does with a packet.  Where that depends on a port
  * that is not known, a way that ends badly counts. */
 export function follow(ruleset: Ruleset, hook: Hook, packet: Packet): Fate {
@@ -696,4 +731,15 @@ export function blocks(ruleset: Ruleset, { link, address, port, peer }: Connecti
         follow(ruleset, "input", { ...incoming, open: true }),
         follow(ruleset, "output", { oif: link, from: address, to: peer, open: true, fromHost: true }),
     ].find(fate => !passes(fate)) ?? null;
+}
+
+/* Can a connection to this host fail at all?  Packets that make no sense
+ * are not held against a firewall. */
+export function turnsAway(ruleset: Ruleset): boolean {
+    const visit = (name: string): boolean => {
+        const chain = ruleset.chains.find(c => c.name == name);
+        return !!chain && (chain.policy == "drop" || chain.rules.some(({ action, ct }) =>
+            ct != "invalid" && (action.type == "jump" ? visit(action.chain) : ["reject", "drop", "dnat"].includes(action.type))));
+    };
+    return ["prerouting", "input", "output"].some(visit);
 }

@@ -2,7 +2,7 @@
 
 [Cockpit](https://cockpit-project.org/) pages for systemd: virtual machines
 with `systemd-vmspawn`, containers with `systemd-nspawn`, networking with
-systemd-networkd, and a firewall of zones on nftables.
+systemd-networkd, and a firewall on nftables.
 
 It is a fork of
 [cockpit-machines](https://github.com/cockpit-project/cockpit-machines) with
@@ -19,8 +19,9 @@ not instead of it.
   cockpit-podman.
 - **Networking (systemd)**: bridges, bonds, VLANs, addresses, routes and DNS
   for systemd-networkd, with an automatic undo if a change cuts you off.
-- **Firewall (nftables)**: zones as in firewalld, written to one plain
-  nftables file and loaded at boot. Nothing else runs on the host.
+- **Firewall (nftables)**: chains, rules and sets, with a wizard that
+  turns "let A reach B" into rules. One plain nftables file, loaded at boot.
+  Nothing else runs on the host.
 
 The first three pages ship in `cockpit-machined`, the firewall in
 `cockpit-nftables`. Either package installs without the other.

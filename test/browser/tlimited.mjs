@@ -53,8 +53,8 @@ await steps(t, 'limited', {
     },
     firewall: async () => {
         const f = await open('nftables');
-        await f.locator('#firewall-zones').getByText('Administrative access is needed to see the firewall').waitFor({ timeout: 20000 });
-        await disabled(f, '#firewall-add-zone');
+        await f.locator('#firewall-main').getByText('Administrative access is needed to see the firewall').waitFor({ timeout: 20000 });
+        await disabled(f, '#firewall-add-rule');
         await shot('limited-firewall');
         return (await f.locator('#app').innerText()).slice(0, 400);
     },
