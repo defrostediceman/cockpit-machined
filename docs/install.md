@@ -32,8 +32,20 @@ sudo dnf install -y $base/cockpit-machined-$v-1.fc45.noarch.rpm
 sudo dnf install -y $base/cockpit-nftables-$v-1.fc45.noarch.rpm
 ```
 
-Log in to Cockpit again. The menu shows "Virtual machines (systemd)",
-"Containers (systemd)", "Networking (systemd)" and "Firewall (nftables)".
+Log in to Cockpit again. The menu shows "Virtual machines",
+"Containers", "Networking" and "Firewall".
+
+A host that also has cockpit-machines, cockpit-podman, cockpit-networkmanager
+or firewalld's page shows two entries with the same name. Rename ours with an
+override file, for example:
+
+```sh
+echo '{ "menu": { "network": { "label": "Networking (systemd)" } } }' |
+    sudo tee /etc/cockpit/machined.override.json
+```
+
+The menu entries of `machined` are `index`, `containers` and `network`; the
+firewall's is `index` of `nftables`.
 
 ## On bootc and other image-based hosts
 

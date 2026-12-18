@@ -8,7 +8,7 @@
   ],
   "menu": {
      "index": {
-        "label": "Virtual machines (systemd)",
+        "label": "Virtual machines",
         "path": "index.html",
         "order": 61,
         "keywords": [
@@ -18,7 +18,7 @@
         ]
      },
      "containers": {
-        "label": "Containers (systemd)",
+        "label": "Containers",
         "path": "containers.html",
         "order": 62,
         "keywords": [
@@ -28,7 +28,7 @@
         ]
      },
      "network": {
-        "label": "Networking (systemd)",
+        "label": "Networking",
         "path": "network.html",
         "order": 63,
         "keywords": [
