@@ -18,7 +18,7 @@ import cockpit from 'cockpit';
 import type { Machine } from '../types';
 import { errorName, logDebug } from '../helpers';
 import { call, machined } from './client';
-import { machineStart, machineTerminate, setAutostart } from './engine';
+import { listBridges, machineStart, machineTerminate, setAutostart, validBridgeName as validBridge } from './engine';
 
 const _ = cockpit.gettext;
 
@@ -78,13 +78,7 @@ export interface ContainerSettings {
     extra: string[];
 }
 
-/* The bridges of the host, from the kernel */
-export async function listBridges(): Promise<string[]> {
-    const output = await cockpit.spawn(["ip", "-j", "link", "show", "type", "bridge"], { err: "message" });
-    return (JSON.parse(output) as { ifname: string }[]).map(l => l.ifname).filter(validBridge);
-}
-
-const validBridge = (name: string) => /^[A-Za-z0-9][A-Za-z0-9_.-]{0,14}$/.test(name);
+export { listBridges };
 
 /* The host's end of a private network gets its address, its DHCP server and
  * its NAT from systemd-networkd.  Without it a container is left to itself.

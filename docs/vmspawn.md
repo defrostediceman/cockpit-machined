@@ -16,8 +16,8 @@ The "Virtual machines" page runs disk images with
 - Starts, powers off, reboots and kills VMs.
 - Edits vCPUs and memory.
 - Adds and removes disks: new empty disks, existing images or block devices.
-- Switches networking between a tap interface on the host, QEMU user
-  networking, and none.
+- Switches networking between a tap interface on the host, a bridge of the
+  host, QEMU user networking, and none.
 - Opens VNC and serial consoles, and ejects the CD.
 - Opens the consoles of VMs that
   [spawnah](https://github.com/defrostediceman/spawnah) runs, from
@@ -34,6 +34,22 @@ The "Virtual machines" page runs disk images with
 | `/var/lib/machines` | Images |
 | `/var/lib/cockpit-machined` | New disks and cloud-init seeds |
 | `/etc/systemd/system/systemd-vmspawn@NAME.service.d` | Settings of a VM |
+| `/etc/systemd/network/50-cockpit-vm-NAME.network` | Bridge of a VM |
+
+## Networks
+
+- **Tap interface on the host:** systemd-vmspawn makes `vt-NAME`, and
+  systemd-networkd sets it up by its own rules. By default, systemd's
+  `80-vm-vt.network` gives it an address, a DHCP server and NAT. A host
+  that leaves `vt-*` unmanaged gives the VM no network this way.
+- **Bridge:** the VM is plugged into a bridge of the host, such as one made
+  on the Networking page. With a physical interface as a port of the bridge,
+  the VM is on that network and gets its address from there. The file of the
+  VM puts `vt-NAME` into the bridge. Its name sorts before
+  `80-vm-vt.network` and before files that leave `vt-*` unmanaged, such as
+  `50-vm-vt-unmanaged.network`.
+- Containers join the same bridges with "Private, with a link to bridge" on
+  the Containers page, so VMs and containers can share one network.
 
 ## Not done yet
 

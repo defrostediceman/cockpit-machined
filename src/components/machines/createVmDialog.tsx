@@ -22,11 +22,11 @@ import { appState } from '../../state';
 import { errorMessage, machineHref, validCpus, validDisk, validMemory } from '../../helpers';
 import {
     type ImageVerification, type VmNetwork,
-    downloadWarning, hashPassword, networkdActive, validLoginName, validMachineName, vmAddFirstLogin, vmConfigure,
+    downloadWarning, hashPassword, listBridges, networkdActive, validLoginName, validMachineName, vmAddFirstLogin, vmConfigure,
     vmConfigureAhead, vmCreateDisk, vmDiscard, vmImageInstall,
 } from '../../machinedApi/engine';
 import { startMachine, vmConfigProblem } from '../machine/machineActions.jsx';
-import { networkHelp, networkLabels, networkdWarning } from '../machine/vmDeviceDialogs.jsx';
+import { bridgeHelp, bridgeLabel, networkHelp, networkLabels, networkdWarning } from '../machine/vmDeviceDialogs.jsx';
 
 const _ = cockpit.gettext;
 
@@ -56,6 +56,8 @@ export const CreateVmDialog = ({ mode } : { mode: CreateMode }) => {
     const [memory, setMemory] = useState("2");
     const [disk, setDisk] = useState("");
     const [network, setNetwork] = useState<VmNetwork>("tap");
+    const [bridge, setBridge] = useState<string | null>(null);
+    const [bridges, setBridges] = useState<string[]>([]);
     const [networkd, setNetworkd] = useState(true);
     const [sshKeys, setSshKeys] = useState("");
     const [user, setUser] = useState("");
@@ -76,6 +78,7 @@ export const CreateVmDialog = ({ mode } : { mode: CreateMode }) => {
 
     useEffect(() => {
         networkdActive().then(setNetworkd);
+        listBridges().then(setBridges, () => null);
     }, []);
 
     const problems: Record<string, string | null> = {
@@ -133,6 +136,7 @@ export const CreateVmDialog = ({ mode } : { mode: CreateMode }) => {
             ...(iso ? { cdrom: source } : {}),
             ...(sshKeys.trim() && !iso ? { sshKeys: sshKeys.trim() } : {}),
             network,
+            bridge: network == "tap" ? bridge : null,
         };
         try {
             if (iso) {
@@ -288,15 +292,20 @@ export const CreateVmDialog = ({ mode } : { mode: CreateMode }) => {
                                    validated={validated("memory")} onChange={(_ev, value) => setMemory(value)} />
                     </Field>
                     <Field id="vm-network" label={_("Network")}>
-                        <FormSelect id="vm-network" value={network} isDisabled={inProgress}
-                                    onChange={(_ev, value) => setNetwork(value as VmNetwork)}>
-                            {(["tap", "user", "none"] as const).map(type =>
+                        <FormSelect id="vm-network" value={bridge ? "bridge:" + bridge : network} isDisabled={inProgress}
+                                    onChange={(_ev, value) => {
+                                        setBridge(value.startsWith("bridge:") ? value.slice(7) : null);
+                                        setNetwork(value.startsWith("bridge:") ? "tap" : value as VmNetwork);
+                                    }}>
+                            <FormSelectOption value="tap" label={networkLabels().tap} />
+                            {bridges.map(b => <FormSelectOption key={b} value={"bridge:" + b} label={bridgeLabel(b)} />)}
+                            {(["user", "none"] as const).map(type =>
                                 <FormSelectOption key={type} value={type} label={networkLabels()[type]} />)}
                         </FormSelect>
                         <HelperText>
                             {network == "tap" && !networkd
                                 ? <HelperTextItem id="vm-network-warning" variant="warning">{networkdWarning()}</HelperTextItem>
-                                : <HelperTextItem>{networkHelp()[network]}</HelperTextItem>}
+                                : <HelperTextItem>{bridge ? bridgeHelp() : networkHelp()[network]}</HelperTextItem>}
                         </HelperText>
                     </Field>
                     {!iso &&

@@ -59,6 +59,44 @@ export interface ExtraDisk {
  */
 export type VmNetwork = "tap" | "user" | "none";
 
+/* The bridges of the host, from the kernel */
+export const validBridgeName = (name: string) => /^[A-Za-z0-9][A-Za-z0-9_.-]{0,14}$/.test(name);
+
+export async function listBridges(): Promise<string[]> {
+    const output = await cockpit.spawn(["ip", "-j", "link", "show", "type", "bridge"], { err: "message" });
+    return (JSON.parse(output) as { ifname: string }[]).map(l => l.ifname).filter(validBridgeName);
+}
+
+/* A VM in a bridge of the host: systemd-networkd puts its tap interface into
+ * the bridge, by a file of its own.  The name sorts before the file of
+ * systemd for the tap interfaces of VMs, 80-vm-vt.network, and before files
+ * that leave them alone, such as "50-vm-vt-unmanaged.network".
+ */
+const vmNetworkFile = (name: string) => `/etc/systemd/network/50-cockpit-vm-${name}.network`;
+
+export function vmNetworkFileContent(name: string, bridge: string): string {
+    if (!validBridgeName(bridge))
+        throw new Error(cockpit.format(_("$0 is not the name of a bridge"), JSON.stringify(bridge)));
+    return [
+        `# The network of the virtual machine ${name}, written by cockpit-machined`,
+        "[Match]",
+        `Name=${vmTapName(name)}`,
+        "",
+        "[Link]",
+        "RequiredForOnline=no",
+        "",
+        "[Network]",
+        `Bridge=${bridge}`,
+        "",
+    ].join("\n");
+}
+
+/* The bridge in such a file, null when there is none */
+export function parseVmBridge(text: string | null): string | null {
+    const bridge = /^Bridge=(\S+)\s*$/m.exec(text ?? "")?.[1];
+    return bridge && validBridgeName(bridge) ? bridge : null;
+}
+
 const RUNNERS: Runner[] = ["nspawn", "vmspawn"];
 
 /* What this page writes for a VM needs systemd 261: "--console=headless" and
@@ -243,8 +281,13 @@ async function getUnitArgv(connectionName: ConnectionName, unit: string): Promis
 }
 
 /* What a VM has configured, which a running one might not have yet */
-export async function getVmSettings(machine: Pick<Machine, "connectionName" | "name">): Promise<ReturnType<typeof parseVmConfig>> {
-    return parseVmConfig(await getUnitArgv(machine.connectionName, runnerUnit("vmspawn", machine.name)));
+export async function getVmSettings(machine: Pick<Machine, "connectionName" | "name">): Promise<ReturnType<typeof parseVmConfig> & { bridge: string | null }> {
+    const settings = parseVmConfig(await getUnitArgv(machine.connectionName, runnerUnit("vmspawn", machine.name)));
+    const bridge = machine.connectionName == "system" && settings.network == "tap" && validMachineName(machine.name)
+        ? parseVmBridge(await cockpit.file(vmNetworkFile(machine.name)).read()
+                .catch((ex: unknown) => { logDebug("no network file of", machine.name, ex); return null }))
+        : null;
+    return { ...settings, bridge };
 }
 
 /* What a running VM was started with */
@@ -773,12 +816,13 @@ export async function imageClone(machine: Machine, newName: string): Promise<voi
     // an older systemd runs the copy as it runs the original, without a configuration of this page
     if (machine.connectionName == "system" && canConfigureVms(systemVersion)) {
         try {
-            const { vcpus, memoryTotal, network } = await getVmSettings(machine);
+            const { vcpus, memoryTotal, network, bridge } = await getVmSettings(machine);
             await vmConfigure(newName, {
                 ...(vcpus ? { cpus: vcpus } : {}),
                 ...(memoryTotal ? { memory: Math.round(memoryTotal / 1024 ** 2) } : {}),
                 // a VM without a network must not get a copy with one
                 network,
+                bridge,
             }, true);
         } catch (ex) {
             // no copy is better than one with other settings than its original
@@ -958,6 +1002,8 @@ export interface VmConfig {
     /* the option of a disk to remove */
     removeDisk?: string;
     network?: VmNetwork;
+    /* the bridge of the host for a tap interface; none when not given */
+    bridge?: string | null;
 }
 
 /* Where QEMU listens; only root can get there */
@@ -1064,9 +1110,22 @@ export function vmDropin(name: string, argv: string[]): string {
 
 /* Remove what this page wrote for the unit of a VM */
 async function vmForget(name: string): Promise<void> {
-    const script = 'rm -f "$1$2" "$1$3"; test ! -d "$1" || rmdir --ignore-fail-on-non-empty "$1"; systemctl daemon-reload';
-    await cockpit.spawn(["sh", "-ec", script, "sh", vmConfigDir(name), CONFIG_FILE, KEYS_FILE],
+    const script = 'rm -f "$1$2" "$1$3"; test ! -d "$1" || rmdir --ignore-fail-on-non-empty "$1"; systemctl daemon-reload; ' +
+        'if [ -e "$4" ]; then rm -f "$4"; networkctl reload || :; fi';
+    await cockpit.spawn(["sh", "-ec", script, "sh", vmConfigDir(name), CONFIG_FILE, KEYS_FILE, vmNetworkFile(name)],
                         { err: "message", superuser: "require" });
+}
+
+/* Put the tap interface of a VM into a bridge, or take it out */
+async function setVmBridge(name: string, bridge: string | null): Promise<void> {
+    const file = cockpit.file(vmNetworkFile(name), { superuser: "require" });
+    const content = bridge === null ? null : vmNetworkFileContent(name, bridge);
+    if (await file.read() === content)
+        return;
+    await file.replace(content);
+    // a host without systemd-networkd has nothing to reload
+    await cockpit.spawn(["networkctl", "reload"], { err: "message", superuser: "require" })
+            .catch((ex: unknown) => logDebug("networkctl reload failed", ex));
 }
 
 /* Is there an image of this name in /var/lib/machines, of any kind? */
@@ -1149,6 +1208,8 @@ export async function vmConfigure(name: string, config: VmConfig, fresh: boolean
         }
         throw Object.assign(new Error(errorMessage(ex)), { unitRestored: restored });
     }
+    if (config.network !== undefined)
+        await setVmBridge(name, config.network == "tap" ? config.bridge ?? null : null);
 }
 
 /* Disks that this page makes for a VM.  Not in /var/lib/machines, where

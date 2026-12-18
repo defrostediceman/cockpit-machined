@@ -37,7 +37,7 @@ import {
     type DiskSize, type ExtraDisk, type VmLink, type VmNetwork,
 } from '../../machinedApi/engine';
 import { MachineStateLabel } from '../common/stateIcon.jsx';
-import { AddDiskDialog, RemoveDiskDialog, VmNetworkDialog, networkLabels } from './vmDeviceDialogs.jsx';
+import { AddDiskDialog, RemoveDiskDialog, VmNetworkDialog, bridgeLabel, networkLabels } from './vmDeviceDialogs.jsx';
 import { VmResourceDialog } from './vmResourceDialog.jsx';
 import { VncConsole } from './VncConsole.jsx';
 import {
@@ -537,11 +537,12 @@ const NetworksCard = ({ machine } : { machine: Machine }) => {
     const [link, setLink] = useState<VmLink | null>(null);
     const [networkd, setNetworkd] = useState(true);
     const [network, setNetwork] = useState<VmNetwork | null>(null);
+    const [bridge, setBridge] = useState<string | null>(null);
     const canEdit = vm && !!machine.image && machine.connectionName == "system";
 
     const loadSettings = () => {
         if (vm && machine.image)
-            getVmSettings(machine).then(s => setNetwork(s.network), ex => console.warn("Failed to get VM settings:", errorMessage(ex)));
+            getVmSettings(machine).then(s => { setNetwork(s.network); setBridge(s.bridge) }, ex => console.warn("Failed to get VM settings:", errorMessage(ex)));
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
     useEffect(loadSettings, [machine.name, machine.connectionName, machine.state, vm]);
@@ -591,9 +592,9 @@ const NetworksCard = ({ machine } : { machine: Machine }) => {
             <CardHeader actions={{
                 actions: canEdit && network &&
                     <Flex spaceItems={{ default: 'spaceItemsMd' }} alignItems={{ default: 'alignItemsCenter' }}>
-                        <FlexItem id={`${id}-network-type`}>{networkLabels()[network]}</FlexItem>
+                        <FlexItem id={`${id}-network-type`}>{bridge ? bridgeLabel(bridge) : networkLabels()[network]}</FlexItem>
                         <Button id={`${id}-network-edit`} variant="secondary" isDisabled={vmConfigProblem() !== null}
-                                onClick={() => Dialogs.show(<VmNetworkDialog machine={machine} current={network} onDone={loadSettings} />)}>
+                                onClick={() => Dialogs.show(<VmNetworkDialog machine={machine} current={network} currentBridge={bridge} onDone={loadSettings} />)}>
                             {_("Edit")}
                         </Button>
                     </Flex>
