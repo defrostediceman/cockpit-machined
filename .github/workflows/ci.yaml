@@ -37,11 +37,10 @@ jobs:
       - uses: defrostediceman/actions/setup-just@main
       - uses: defrostediceman/actions/setup-podman@main
       - run: just assets v0.0.0 "$RUNNER_TEMP/dry-run"
-      - uses: defrostediceman/actions/rpm-sign@main
+      - uses: defrostediceman/actions/release-step@main
         with:
+          step: dry-run
           dir: ${{ runner.temp }}/dry-run
-          test: true
-      - run: just dry-run-sign "$RUNNER_TEMP/dry-run"
 
   browser:
     name: Browser tests
