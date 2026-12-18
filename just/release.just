@@ -96,13 +96,14 @@ rpm-check dir:
         shopt -s failglob
         fail() { echo "rpm-check: $1" >&2; exit 1; }
         unit=/usr/lib/systemd/system/cockpit-nftables.service
+        dropin=/usr/lib/systemd/system/nftables.service.d/50-cockpit-nftables.conf
         wanted=/etc/systemd/system/sysinit.target.wants/cockpit-nftables.service
         check_files() {
             local package=$1 page=${1#cockpit-} files more f
             shift
             files=$(rpm -qpl --nosignature /rpms/"$package"-[0-9]*.noarch.rpm)
             more=$(grep -Evx "/usr/share/cockpit/$page(/.*)?|/usr/share/(doc|licenses)/$package(/.*)?|/usr/share/metainfo/io\.github\.defrostediceman\.cockpit_$page\.metainfo\.xml" <<<"$files" || true)
-            [[ "$package" != cockpit-nftables ]] || more=$(grep -vx "$unit" <<<"$more" || true)
+            [[ "$package" != cockpit-nftables ]] || more=$(grep -vxF -e "$unit" -e "$dropin" -e "${dropin%/*}" <<<"$more" || true)
             [[ -z "$more" ]] || fail "$package holds more than its own page: $more"
             for f in "$@"; do
                 grep -qx "/usr/share/cockpit/$page/$f" <<<"$files" || fail "$package lacks $f"
@@ -111,6 +112,7 @@ rpm-check dir:
         check_files cockpit-machined manifest.json index.html index.js.gz containers.html containers.js.gz network.html network.js.gz
         check_files cockpit-nftables manifest.json index.html nftables.js.gz
         rpm -qpl --nosignature /rpms/cockpit-nftables-[0-9]*.noarch.rpm | grep -qx "$unit" || fail "cockpit-nftables lacks its unit"
+        rpm -qpl --nosignature /rpms/cockpit-nftables-[0-9]*.noarch.rpm | grep -qx "$dropin" || fail "cockpit-nftables lacks its drop-in for nftables.service"
 
         for package in cockpit-machined cockpit-nftables; do
             rpm=(/rpms/"$package"-[0-9]*.noarch.rpm) raw=(/rpms/"$package"-[0-9]*.raw)

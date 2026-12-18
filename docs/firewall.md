@@ -58,6 +58,7 @@ file.
 | `/etc/nftables/cockpit-nftables.nft` | Permanent rules, as one nftables table `inet cockpit_nftables` |
 | `/run/cockpit-nftables` | Rules until the next boot |
 | `cockpit-nftables.service` | Loads the permanent rules at boot with `nft -f` |
+| `nftables.service.d/50-cockpit-nftables.conf` | Loads them again after `nftables.service` starts or reloads |
 
 Nothing else runs on the host.
 

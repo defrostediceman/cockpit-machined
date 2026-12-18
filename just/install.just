@@ -22,6 +22,7 @@ install-machined: (_install "machined" "dist" metainfo_machined)
 install-nftables: (_install "nftables" "dist-nftables" metainfo_nftables)
     @echo "the unit loads the zones at boot; installing neither enables nor starts it, the page does"
     install -D -m 644 packaging/cockpit-nftables.service {{ quote(destdir + unitdir) }}/cockpit-nftables.service
+    install -D -m 644 packaging/nftables-cockpit-nftables.conf {{ quote(destdir + unitdir) }}/nftables.service.d/50-cockpit-nftables.conf
 
 [private]
 _install page dir metainfo: (_linguas page)

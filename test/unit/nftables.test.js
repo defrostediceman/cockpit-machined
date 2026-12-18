@@ -1632,14 +1632,11 @@ test("the unit that the page writes is the one of the package", t => {
     assert.equal(rest(UNIT_TEXT), rest(packaged));
 });
 
-test("the unit: before the network, after and with nftables.service, and it forgets the zones until the next boot", () => {
+test("the unit: before the network, on its own, and it forgets the zones until the next boot", () => {
     for (const line of [
         "DefaultDependencies=no",
         "Before=network-pre.target shutdown.target",
         "Conflicts=shutdown.target",
-        "After=nftables.service",
-        "PartOf=nftables.service",
-        "ReloadPropagatedFrom=nftables.service",
         `ConditionPathExists=${PERMANENT_FILE}`,
         `ExecStartPre=-/usr/bin/rm -f ${TRANSIENT_FILE}`,
         `ExecStart=/usr/sbin/nft -f ${PERMANENT_FILE}`,
@@ -1650,6 +1647,8 @@ test("the unit: before the network, after and with nftables.service, and it forg
     ])
         assert.equal(UNIT_TEXT.split("\n").includes(line), true, line);
     assert.equal(UNIT_TEXT.endsWith("\n"), true);
+    // waiting for nftables.service, which waits for sysinit.target, would hang a boot that starts it from a sysext
+    assert.equal(/^(After|PartOf|ReloadPropagatedFrom)=/m.test(UNIT_TEXT), false);
 });
 
 describe("the firewall of builds before 0.6", () => {
