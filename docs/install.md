@@ -62,7 +62,7 @@ be `8C6B7F56D40A521D14B12B90A119E03F2C621DB5`:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/defrostediceman/actions/main/SUMS-GPG-KEY-defrostediceman -o sums-key.asc
-gpg --show-keys --with-colons sums-key.asc | awk -F: '/^fpr:/ {print $10; exit}'
+gpg --show-keys sums-key.asc
 gpg --dearmor < sums-key.asc | sudo tee /etc/systemd/import-pubring.pgp > /dev/null
 ```
 
