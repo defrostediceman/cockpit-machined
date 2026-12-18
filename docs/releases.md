@@ -29,8 +29,8 @@ The Release workflow runs on the new tag. It calls the shared one of
    - `cockpit-machined-node-X.Y.Z.tar.xz`: npm modules, to rebuild the
      bundles
    - `cockpit-machined` and `cockpit-nftables` RPMs for Fedora 45
-   - `cockpit-machined-X.Y.Z.raw` and `cockpit-nftables-X.Y.Z.raw`:
-     systemd-sysext images of the RPMs, made by `just sysext`
+   - `cockpit-machined-X.Y.Z-fcNN.raw` and `cockpit-nftables-X.Y.Z-fcNN.raw`:
+     systemd-sysext images of the RPMs for Fedora NN, made by `just sysext`
 3. **Sign**, when the repository is public, in a job that runs none of this
    repository's code:
    - both RPMs with the shared post-quantum RPM key, the `RPM_SIGNING_KEY`

@@ -72,14 +72,18 @@ assets tag out:
     if [[ -e "$out" ]] && [[ -n "$(ls -A "$out")" ]]; then echo "$out is not empty; give a new or empty directory" >&2; exit 1; fi
     mkdir -p "$out"
     out=$(realpath "$out")
-    rm -f -- "$name-$version"-1.*.noarch.rpm "cockpit-nftables-$version"-1.*.noarch.rpm "$name-$version.raw" "cockpit-nftables-$version.raw"
+    rm -f -- "$name-$version"-1.*.noarch.rpm "cockpit-nftables-$version"-1.*.noarch.rpm "$name-$version"*.raw "cockpit-nftables-$version"*.raw
     in_build just clean
     in_build just version="$version" rpm
     shopt -s failglob
     rpms=("$name-$version"-1.*.noarch.rpm "cockpit-nftables-$version"-1.*.noarch.rpm)
     shopt -u failglob
     just sysext "${rpms[@]}"
-    raws=("$name-$version.raw" "cockpit-nftables-$version.raw")
+    [[ "${rpms[0]}" =~ \.fc([0-9]+)\.noarch\.rpm$ ]] || { echo "${rpms[0]} is not an RPM for Fedora" >&2; exit 1; }
+    fedora=${BASH_REMATCH[1]}
+    raws=("$name-$version-fc$fedora.raw" "cockpit-nftables-$version-fc$fedora.raw")
+    mv -- "$name-$version.raw" "${raws[0]}"
+    mv -- "cockpit-nftables-$version.raw" "${raws[1]}"
     cp -- "$name-$version.tar.xz" "$name-node-$version.tar.xz" "${rpms[@]}" "${raws[@]}" "$out/"
     just rpm-check "$out"
 

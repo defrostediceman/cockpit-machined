@@ -51,8 +51,9 @@ firewall's is `index` of `nftables`.
 
 Where `dnf install` does not last, as on a bootc host, use the
 [systemd-sysext](https://www.freedesktop.org/software/systemd/man/latest/systemd-sysext.html)
-images in each release: `cockpit-machined-X.Y.Z.raw` and
-`cockpit-nftables-X.Y.Z.raw`.
+images in each release: `cockpit-machined-X.Y.Z-fcNN.raw` and
+`cockpit-nftables-X.Y.Z-fcNN.raw`, for Fedora NN. Releases before v0.15.0 call
+them `cockpit-machined-X.Y.Z.raw` and `cockpit-nftables-X.Y.Z.raw`.
 
 [systemd-sysupdate](https://www.freedesktop.org/software/systemd/man/latest/systemd-sysupdate.html)
 installs them and keeps them up to date. It reads `SHA256SUMS` of the latest
@@ -80,12 +81,12 @@ Verify=yes
 [Source]
 Type=url-file
 Path=https://github.com/defrostediceman/cockpit-machined/releases/latest/download/
-MatchPattern=$p-@v.raw
+MatchPattern=$p-@v-fc%w.raw
 
 [Target]
 Type=regular-file
 Path=/var/lib/extensions.d/
-MatchPattern=$p-@v.raw
+MatchPattern=$p-@v-fc%w.raw
 CurrentSymlink=/var/lib/extensions/$p.raw
 InstancesMax=2
 EOF
@@ -109,6 +110,8 @@ sudo systemd-sysext refresh
 - `Verify=yes` checks `SHA256SUMS.gpg`, the GPG signature of `SHA256SUMS`,
   and then each image against `SHA256SUMS`. Releases before v0.14.0 have no
   `SHA256SUMS.gpg`: install those with `Verify=no`.
+- `%w` in `MatchPattern=` is the host's `VERSION_ID`, so a host only takes
+  the images for its own Fedora release.
 - The images merge into `/usr` at once and again at every boot.
   `systemd-sysext status` lists them.
 - To remove, run `sudo systemctl disable --now cockpit-nftables.service`,
