@@ -1,6 +1,6 @@
 # Containers
 
-The "Containers (systemd)" page runs images with `systemd-nspawn`. It looks
+The "Containers" page runs images with `systemd-nspawn`. It looks
 and works like cockpit-podman.
 
 ## Images and containers

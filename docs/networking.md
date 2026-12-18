@@ -1,6 +1,6 @@
 # Networking
 
-The "Networking (systemd)" page manages the network of hosts where
+The "Networking" page manages the network of hosts where
 systemd-networkd sets it up.
 
 ## What it does

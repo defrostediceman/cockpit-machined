@@ -3,7 +3,7 @@
   <id>io.github.defrostediceman.cockpit_machined</id>
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>LGPL-2.1-or-later</project_license>
-  <name>Virtual machines, containers and networking (systemd)</name>
+  <name>Virtual machines, containers and networking</name>
   <summary>Manage the virtual machines, containers and network interfaces of systemd</summary>
   <description>
     <p>
