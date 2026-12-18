@@ -123,7 +123,9 @@ rpm-check dir:
             got=$(unsquashfs -lls "${raw[0]}" | awk "\$1 !~ /^d/ {sub(/^squashfs-root/, \"\", \$NF); print \$NF}" | LC_ALL=C sort)
             [[ "$got" == "$want" ]] || fail "${raw[0]} does not hold the files of ${rpm[0]}:"$'\''\n'\''"$(diff <(echo "$want") <(echo "$got") || true)"
             release=$(unsquashfs -cat "${raw[0]}" "$id")
-            [[ "$release" == $'\''ID=fedora\nVERSION_ID='\''"$fedora"$'\''\nSYSEXT_SCOPE=system'\'' ]] || fail "${raw[0]}: $id says: $release"
+            want=$'\''ID=fedora\nVERSION_ID='\''"$fedora"$'\''\nSYSEXT_SCOPE=system'\''
+            [[ "$package" != cockpit-nftables ]] || want+=$'\''\nEXTENSION_RELOAD_MANAGER=1\nEXTENSION_RESTART_UNITS=cockpit-nftables.service'\''
+            [[ "$release" == "$want" ]] || fail "${raw[0]}: $id says: $release"
         done
         echo "rpm-check: each sysext image holds the files of its rpm, for Fedora $fedora"
 

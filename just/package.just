@@ -53,6 +53,8 @@ sysext *rpms:
     d=$({{ just_executable() }} --justfile {{ justfile() }} _actions)
     for rpm in "$@"; do
         [[ "${rpm##*/}" =~ ^(.+)-([^-]+)-[^-]+\.fc([0-9]+)\.noarch\.rpm$ ]] || { echo "$rpm is not a noarch RPM for Fedora" >&2; exit 1; }
-        SYSEXT_NAME=${BASH_REMATCH[1]} SYSEXT_VERSION=${BASH_REMATCH[2]} SYSEXT_ID=fedora SYSEXT_VERSION_ID=${BASH_REMATCH[3]} SYSEXT_RPMS=$rpm \
+        restart=
+        [[ ${BASH_REMATCH[1]} != cockpit-nftables ]] || restart=cockpit-nftables.service
+        SYSEXT_RELOAD_MANAGER=${restart:+1} SYSEXT_RESTART_UNITS=$restart SYSEXT_NAME=${BASH_REMATCH[1]} SYSEXT_VERSION=${BASH_REMATCH[2]} SYSEXT_ID=fedora SYSEXT_VERSION_ID=${BASH_REMATCH[3]} SYSEXT_RPMS=$rpm \
             {{ just_executable() }} --justfile "$d/just/shared.just" --working-directory . sysext .
     done
