@@ -14,7 +14,7 @@ import { afterEach, beforeEach, describe, test } from 'node:test';
 import cockpit from 'cockpit';
 
 import {
-    canConfigureVms, cloudUserData, downloadWarning, getSpawnahConsoles, hashPassword, vmAddFirstLogin, vmConfigureAhead, findVmTap, getVmDiskFiles, getVmNeighbors, imageClone, imageRemove,
+    canConfigureVms, cloudUserData, downloadWarning, getSpawnahConsoles, getVmSettings, parseVmBridge, vmNetworkFileContent, hashPassword, vmAddFirstLogin, vmConfigureAhead, findVmTap, getVmDiskFiles, getVmNeighbors, imageClone, imageRemove,
     imageSetReadOnly, initConnection, listMachines, machineStart, machineTerminate, ownsControlSocket,
     parseSystemdVersion, parseVmConfig, quoteArg, setAutostart, siphash24, startFailure, vmAddDisk,
     vmCommandLine, vmConfigure, vmControlAddress, vmCreateDisk, vmDropin, vmPause, vmPowerOffRetry, vmRemoveDisk, vmTapName,
@@ -135,6 +135,7 @@ beforeEach(() => {
     tmp = fs.mkdtempSync(path.join(os.tmpdir(), "cmtest-vms-"));
     fs.mkdirSync(`${tmp}/bin`);
     fs.writeFileSync(`${tmp}/bin/systemctl`, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    fs.writeFileSync(`${tmp}/bin/networkctl`, `#!/bin/sh\necho "$@" >> ${tmp}/networkctl.log\n`, { mode: 0o755 });
 });
 
 afterEach(() => fs.rmSync(tmp, { recursive: true, force: true }));
@@ -658,6 +659,70 @@ describe("what the page for containers manages", () => {
         }
         assert.deepEqual(busCalls, []);
         assert.deepEqual(stub.spawns, []);
+    });
+});
+
+describe("a VM in a bridge", () => {
+    const NETWORK = "/etc/systemd/network/50-cockpit-vm-web.network";
+    const reloads = () => stub.spawns.filter(s => s.argv[0] == "networkctl").map(s => s.argv);
+
+    test("its tap interface gets a file of systemd-networkd that puts it into the bridge", () => {
+        assert.equal(vmNetworkFileContent("web", "br0"),
+                     "# The network of the virtual machine web, written by cockpit-machined\n" +
+                     "[Match]\nName=vt-web\n\n[Link]\nRequiredForOnline=no\n\n[Network]\nBridge=br0\n");
+        // the name of the interface, shortened as systemd does it
+        assert.match(vmNetworkFileContent("a-rather-long-name", "br0"), new RegExp(`\nName=${vmTapName("a-rather-long-name")}\n`));
+        assert.equal(parseVmBridge(vmNetworkFileContent("web", "sp-lab")), "sp-lab");
+        assert.equal(parseVmBridge(null), null);
+        assert.equal(parseVmBridge("[Network]\nBridge=two words\n"), null);
+    });
+
+    test("only the name of a bridge is written", () => {
+        for (const bad of ["", "br0\nDHCP=yes", "a/b", "-br", "a-name-too-long-x"])
+            assert.throws(() => vmNetworkFileContent("web", bad), /not the name of a bridge/);
+    });
+
+    test("is configured with the tap interface, and taken out with another network", async () => {
+        await vmConfigure("web", { network: "tap", bridge: "br0" });
+        assert.equal(stub.replaced[NETWORK], vmNetworkFileContent("web", "br0"));
+        assert.deepEqual(reloads(), [["networkctl", "reload"]]);
+
+        // nothing changes, nothing is reloaded
+        await vmConfigure("web", { network: "tap", bridge: "br0" });
+        assert.equal(reloads().length, 1);
+
+        await vmConfigure("web", { network: "user" });
+        assert.equal(stub.replaced[NETWORK], null);
+        assert.equal(reloads().length, 2);
+
+        // other settings leave the network alone
+        stub.files[NETWORK] = vmNetworkFileContent("web", "br0");
+        await vmConfigure("web", { cpus: 2 });
+        assert.equal(reloads().length, 2);
+    });
+
+    test("its settings say which bridge", async () => {
+        stub.files[NETWORK] = vmNetworkFileContent("web", "vmguests");
+        assert.equal((await getVmSettings(machine())).bridge, "vmguests");
+        unitArgv = ["systemd-vmspawn", "--network-user-mode", "--machine=web"];
+        assert.equal((await getVmSettings(machine())).bridge, null);
+    });
+
+    test("the file goes with the VM, and a new VM of the name does not get it", async () => {
+        runScripts();
+        write(NETWORK, vmNetworkFileContent("web", "br0"));
+        await vmConfigure("web", { cpus: 2 }, true);
+        assert.equal(exists(NETWORK), false);
+        assert.equal(fs.readFileSync(`${tmp}/networkctl.log`, "utf8"), "reload\n");
+    });
+
+    test("a copy is in the same bridge", async () => {
+        stub.files[NETWORK] = vmNetworkFileContent("web", "br0");
+        onBusCall = call => call.method == "Get" && call.objectPath.includes("copy")
+            ? [{ v: [["systemd-vmspawn", ["systemd-vmspawn", "--quiet", "--network-tap", "--machine=copy"]]] }]
+            : unitBus(call);
+        await imageClone(machine(), "copy");
+        assert.equal(stub.replaced["/etc/systemd/network/50-cockpit-vm-copy.network"], vmNetworkFileContent("copy", "br0"));
     });
 });
 

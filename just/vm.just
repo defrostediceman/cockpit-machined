@@ -736,9 +736,24 @@ vm-check *args:
 
         page talp.mjs "create look"
         host "cmtest-alp runs from its own disk" 'machinectl show cmtest-alp -p State --value | grep -qx running && test -f /var/lib/machines/cmtest-alp.raw'
-        page tdev.mjs "off adddisk addbad rmdisk netuser nettap run lease"
+        vm sh -s <<'EOF' || die "cmtest-vmbr could not be made"
+    set -e
+    mkdir -p /run/systemd/network
+    printf '[NetDev]\nName=cmtest-vmbr\nKind=bridge\n' > /run/systemd/network/10-cmtest-vmbr.netdev
+    printf '[Match]\nName=cmtest-vmbr\n\n[Link]\nRequiredForOnline=no\n\n[Network]\nAddress=10.66.0.1/24\nDHCPServer=yes\nConfigureWithoutCarrier=yes\n' > /run/systemd/network/10-cmtest-vmbr.network
+    printf '[Match]\nName=vt-*\n\n[Link]\nUnmanaged=yes\n' > /run/systemd/network/50-vm-vt-unmanaged.network
+    networkctl reload
+    for i in $(seq 40); do ip link show cmtest-vmbr >/dev/null 2>&1 && exit 0; sleep 0.25; done
+    exit 1
+    EOF
+        page tdev.mjs "off adddisk addbad rmdisk netuser nettap netbridge run lease"
+        host "the tap interface of cmtest-alp is in cmtest-vmbr, although the interfaces of VMs are left alone" \
+            'test -f /etc/systemd/network/50-cockpit-vm-cmtest-alp.network && ip -j link show master cmtest-vmbr | grep -q "\"vt-cmtest-alp\""'
+        soon "cmtest-alp got its address from the DHCP server of cmtest-vmbr" \
+            'networkctl status cmtest-vmbr --no-pager | grep -q "10\.66\.0\.[0-9]* (to "'
         page talp2.mjs "serial shut-down delete"
-        host "cmtest-alp is gone with its disks and settings" '! ls -d /var/lib/machines/cmtest-alp* /etc/systemd/system/systemd-vmspawn@cmtest-alp.service.d 2>/dev/null'
+        host "cmtest-alp is gone with its disks and settings" '! ls -d /var/lib/machines/cmtest-alp* /etc/systemd/system/systemd-vmspawn@cmtest-alp.service.d /etc/systemd/network/50-cockpit-vm-cmtest-alp.network 2>/dev/null'
+        vm 'rm -f /run/systemd/network/10-cmtest-vmbr.* /run/systemd/network/50-vm-vt-unmanaged.network && networkctl reload && ip link del cmtest-vmbr' < /dev/null
 
         vm 'mkdir -p /run/cmtest && rm -f /run/cmtest/fu-key* && ssh-keygen -q -t ed25519 -N "" -f /run/cmtest/fu-key' < /dev/null
         CMTEST_SSH_KEY=$(vm cat /run/cmtest/fu-key.pub < /dev/null)

@@ -11,6 +11,7 @@ import { Checkbox } from "@patternfly/react-core/dist/esm/components/Checkbox";
 import { Form, FormGroup } from "@patternfly/react-core/dist/esm/components/Form";
 import { HelperText, HelperTextItem } from "@patternfly/react-core/dist/esm/components/HelperText";
 import { Modal, ModalBody, ModalFooter, ModalHeader } from '@patternfly/react-core/dist/esm/components/Modal';
+import { FormSelect, FormSelectOption } from "@patternfly/react-core/dist/esm/components/FormSelect";
 import { Radio } from "@patternfly/react-core/dist/esm/components/Radio";
 import { TextInput } from "@patternfly/react-core/dist/esm/components/TextInput";
 import { FileAutoComplete } from "cockpit-components-file-autocomplete";
@@ -20,7 +21,7 @@ import type { Machine } from '../../types';
 import { errorMessage, validDisk } from '../../helpers';
 import {
     type ExtraDisk, type VmNetwork,
-    networkdActive, vmAddDisk, vmConfigure, vmOwnsDisk, vmRemoveDisk,
+    listBridges, networkdActive, vmAddDisk, vmConfigure, vmOwnsDisk, vmRemoveDisk,
 } from '../../machinedApi/engine';
 
 const _ = cockpit.gettext;
@@ -139,41 +140,72 @@ export const RemoveDiskDialog = ({ machine, disk, onDone } : { machine: Machine,
 
 /* Functions, as the translations are loaded after the code of the page */
 export const networkLabels = (): Record<VmNetwork, string> => ({
-    tap: _("Host bridge"),
+    tap: _("Tap interface on the host"),
     user: _("User mode (NAT by QEMU)"),
     none: _("None"),
 });
 
 export const networkHelp = (): Record<VmNetwork, string> => ({
-    tap: _("An interface on the host that systemd-networkd connects; the VM is reachable from the host."),
+    tap: _("systemd-networkd sets up the interface by its rules for virtual machines: by default with an address, DHCP and NAT, and the VM is reachable from the host. Where those rules leave the interfaces of virtual machines alone, the VM has no network."),
     user: _("Outgoing connections only, made by the host itself: needs nothing on the host, but the VM can reach whatever the host can."),
     none: _("No network interface."),
 });
+
+export const bridgeLabel = (bridge: string) => cockpit.format(_("Bridge $0"), bridge);
+
+export const bridgeHelp = () =>
+    _("The VM is plugged into a bridge of the host, as into a switch: a bridge with a physical interface as a port puts it on that network. Bridges are made on the Networking page.");
+
+export const noBridges = () => _("This host has no bridges. Make one on the Networking page.");
 
 /* A tap interface is only of use when systemd-networkd sets it up */
 export const networkdWarning = () =>
     _("systemd-networkd does not run on this host. Nothing else sets up the interface on the host, so the virtual machine gets no address.");
 
-export const VmNetworkDialog = ({ machine, current, onDone } : { machine: Machine, current: VmNetwork, onDone: () => void }) => {
+interface VmNetworkDialogProps {
+    machine: Machine;
+    current: VmNetwork;
+    currentBridge: string | null;
+    onDone: () => void;
+}
+
+export const VmNetworkDialog = ({ machine, current, currentBridge, onDone } : VmNetworkDialogProps) => {
     const [network, setNetwork] = useState<VmNetwork>(current);
+    const [bridge, setBridge] = useState<string | null>(currentBridge);
+    const [bridges, setBridges] = useState<string[]>(currentBridge ? [currentBridge] : []);
     const [networkd, setNetworkd] = useState(true);
 
     useEffect(() => {
         networkdActive().then(setNetworkd);
-    }, []);
+        listBridges().then(found => setBridges(found.includes(currentBridge ?? "") || !currentBridge ? found : [currentBridge, ...found]),
+                           () => null);
+    }, [currentBridge]);
+
+    const inBridge = network == "tap" && bridge !== null;
+    const radio = (type: VmNetwork) =>
+        <Radio key={type} id={"vm-network-" + type} name="vm-network-type" label={networkLabels()[type]}
+               description={networkHelp()[type]}
+               isChecked={network == type && bridge === null} onChange={() => { setNetwork(type); setBridge(null) }} />;
 
     return (
         <ActionDialog id="vm-network-dialog" title={cockpit.format(_("$0 network interface"), machine.name)}
                       failure={_("Network interface could not be saved")} actionLabel={_("Save")} onDone={onDone}
-                      action={() => vmConfigure(machine.name, { network })}>
+                      action={() => vmConfigure(machine.name, { network, bridge: inBridge ? bridge : null })}>
             <AfterShutdown machine={machine} />
             {network == "tap" && !networkd &&
                 <Alert id="vm-network-warning" variant="warning" isInline title={networkdWarning()} />}
             <FormGroup label={_("Type")} role="radiogroup" hasNoPaddingTop>
-                {(["tap", "user", "none"] as const).map(type =>
-                    <Radio key={type} id={"vm-network-" + type} name="vm-network-type" label={networkLabels()[type]}
-                           description={networkHelp()[type]}
-                           isChecked={network == type} onChange={() => setNetwork(type)} />)}
+                {radio("tap")}
+                <Radio id="vm-network-bridge" name="vm-network-type" label={_("Bridge")}
+                       description={bridges.length > 0 ? bridgeHelp() : noBridges()} isDisabled={bridges.length == 0}
+                       isChecked={inBridge} onChange={() => { setNetwork("tap"); setBridge(bridge ?? bridges[0]) }}
+                       body={inBridge &&
+                           <FormSelect id="vm-network-bridge-name" aria-label={_("Bridge")} value={bridge}
+                                       onChange={(_ev, value) => setBridge(value)}>
+                               {bridges.map(b => <FormSelectOption key={b} value={b} label={b} />)}
+                           </FormSelect>} />
+                {radio("user")}
+                {radio("none")}
             </FormGroup>
         </ActionDialog>
     );
