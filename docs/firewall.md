@@ -1,6 +1,6 @@
 # Firewall
 
-The "Firewall (nftables)" page, in the `cockpit-nftables` package. It needs
+The "Firewall" page, in the `cockpit-nftables` package. It needs
 only `nft`, and works whatever manages the network.
 
 It speaks the language of nftables: chains, rules and sets, in one table of

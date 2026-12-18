@@ -11,15 +11,15 @@ not instead of it.
 
 ## Highlights
 
-- **Virtual machines (systemd)**: create from a cloud image, an ISO or a
+- **Virtual machines**: create from a cloud image, an ISO or a
   local disk, with a first user through cloud-init. VNC and serial consoles,
   disks, networking, vCPUs and memory.
-- **Containers (systemd)**: pull OCI images or OS tarballs, then create,
+- **Containers**: pull OCI images or OS tarballs, then create,
   run, inspect and open a shell in containers, with the dialogs of
   cockpit-podman.
-- **Networking (systemd)**: bridges, bonds, VLANs, addresses, routes and DNS
+- **Networking**: bridges, bonds, VLANs, addresses, routes and DNS
   for systemd-networkd, with an automatic undo if a change cuts you off.
-- **Firewall (nftables)**: chains, rules and sets, with a wizard that
+- **Firewall**: chains, rules and sets, with a wizard that
   turns "let A reach B" into rules. One plain nftables file, loaded at boot.
   Nothing else runs on the host.
 

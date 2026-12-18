@@ -1,6 +1,6 @@
 # Virtual machines
 
-The "Virtual machines (systemd)" page runs disk images with
+The "Virtual machines" page runs disk images with
 `systemd-vmspawn`. It looks and works like cockpit-machines.
 
 ## What it does
