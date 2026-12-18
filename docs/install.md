@@ -199,5 +199,10 @@ For development, `just devel-install` links the build into
 at boot. Installing the package does not enable it. The page enables it when
 you save the first permanent rule.
 
+It runs early, before the network, and waits for nothing else. Fedora's
+`nftables.service` starts later and flushes the whole ruleset when it
+reloads. A drop-in for it, `nftables.service.d/50-cockpit-nftables.conf`,
+loads our rules again after every start and reload of `nftables.service`.
+
 Removing the package stops and disables the unit, which unloads the rules.
 `/etc/nftables/cockpit-nftables.nft` stays.

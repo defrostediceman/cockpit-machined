@@ -92,6 +92,7 @@ for page in machined nftables; do
     fi
 done
 install -D -m 644 packaging/cockpit-nftables.service %{buildroot}%{_unitdir}/cockpit-nftables.service
+install -D -m 644 packaging/nftables-cockpit-nftables.conf %{buildroot}%{_unitdir}/nftables.service.d/50-cockpit-nftables.conf
 
 %check
 appstream-util validate-relax --nonet %{buildroot}/%{_datadir}/metainfo/*
@@ -122,5 +123,7 @@ fi
 %{_datadir}/cockpit/nftables
 %{_datadir}/metainfo/io.github.defrostediceman.cockpit_nftables.metainfo.xml
 %{_unitdir}/cockpit-nftables.service
+%dir %{_unitdir}/nftables.service.d
+%{_unitdir}/nftables.service.d/50-cockpit-nftables.conf
 
 %changelog
