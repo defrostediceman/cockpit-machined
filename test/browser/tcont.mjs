@@ -1,5 +1,5 @@
 // The containers page, with an image from docker.io that the test host has to be able to download.
-// Steps (CMTEST_STEPS): pull create details stop start restart forcestop delete imgdelete,
+// Steps (CMTEST_STEPS): pull create details netbridge netveth stop start restart forcestop delete imgdelete,
 // and shot rename quote repull env fail delbad prune.  tcontclean.mjs deletes what is left of them.
 // The waits of fixed length give a console or a log the time to fill: the page does not tell when they have.
 import { hostHas, onHost, start, steps } from './lib.mjs';
@@ -60,6 +60,18 @@ await steps(t, 'cont', {
         await tab(C, 'Console'); await page.waitForTimeout(3000);
         await crow(C).locator('.container-console').click(); await page.keyboard.type('cat /host-os-release | head -2; echo $FOO; id; grep ^Seccomp /proc/self/status > /cmtest-seccomp\n'); await page.waitForTimeout(2000); await shot('console');
         return d + ' || ' + i;
+    },
+    netbridge: async () => {
+        await expand(C); await tab(C, 'Details');
+        await f.click('#container-network-edit-' + C); await f.selectOption('#container-network-dialog-network', 'bridge:cmtest-ctbr');
+        await shot('network'); await f.click('#container-network-dialog-save'); await gone(f.locator('#container-network-dialog-network'));
+        await crow(C).locator('.container-network', { hasText: 'bridge cmtest-ctbr' }).waitFor({ timeout: 10000 });
+    },
+    netveth: async () => {
+        await expand(C); await tab(C, 'Details');
+        await f.click('#container-network-edit-' + C); await f.selectOption('#container-network-dialog-network', 'veth');
+        await f.click('#container-network-dialog-save'); await gone(f.locator('#container-network-dialog-network'));
+        await crow(C).locator('.container-network', { hasText: 'link to the host' }).waitFor({ timeout: 10000 });
     },
     stop: async () => { await menu(C, 'Stop'); await state(C, 'exited', 40000) },
     start: async () => { await menu(C, 'Start'); await state(C, 'running') },

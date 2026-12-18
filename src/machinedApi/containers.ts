@@ -45,6 +45,8 @@ const TAKEN = 76;
 const COPYING = 77;
 const SETTINGS_TAKEN = 78;
 const NOT_DIRECTORY = 79;
+/* ... and settings that this page did not write */
+const NOT_OURS = 80;
 const CLONE_TIMEOUT = 30 * 60 * 1000;
 
 const root: cockpit.SpawnOptions & { binary?: false } = { err: "message", superuser: "require" };
@@ -1412,6 +1414,58 @@ export async function containerRename(machine: Machine, newName: string): Promis
     }
     if (enabled)
         await setAutostart(asMachine(newName), "nspawn", true);
+}
+
+/* The settings of a container with another network.  Only [Network] changes:
+ * its published ports stay for a private network and go with the network of
+ * the host, which has none, and what this page has no field for stays.
+ */
+const NETWORK_KEYS = ["Private", "VirtualEthernet", "Bridge", "Port"];
+
+export function withNetwork(text: string, network: ContainerNetwork, bridge: string | null): string {
+    if (bridge !== null && (network != "veth" || !validBridge(bridge)))
+        throw new Error(_("This is not the name of a bridge"));
+    const lines = text.replace(/\n+$/, "").split("\n");
+    const start = lines.findIndex(l => l.trim() == "[Network]");
+    let end = start < 0 ? lines.length : lines.findIndex((l, i) => i > start && /^\s*\[/.test(l));
+    if (end < 0)
+        end = lines.length;
+    const old = start < 0 ? [] : lines.slice(start + 1, end).filter(l => l.trim() != "");
+    const keyOf = (line: string) => line.split("=")[0].trim();
+    const ports = old.filter(l => keyOf(l) == "Port");
+    const other = old.filter(l => !NETWORK_KEYS.includes(keyOf(l)));
+    const section = ["[Network]",
+        ...(network == "host"
+            ? ["Private=no", "VirtualEthernet=no"]
+            : [bridge ? "Bridge=" + bridge : "VirtualEthernet=yes", ...ports]),
+        ...other];
+    const before = start < 0 ? lines : lines.slice(0, start);
+    const after = start < 0 ? [] : lines.slice(end);
+    while (before.length > 0 && before[before.length - 1].trim() == "")
+        before.pop();
+    return [...before, "", ...section, ...(after.length > 0 ? ["", ...after] : [])].join("\n") + "\n";
+}
+
+/* Replaces the settings of a container that this page made, only for root */
+const SET_SETTINGS = `
+f="${SETTINGS}/$1.nspawn"
+[ -f "$f" ] && [ "$(head -n 1 "$f")" = "# Written by cockpit-machined" ] || exit ${NOT_OURS}
+umask 077
+cat > "$f.new"
+mv -f -- "$f.new" "$f"
+`;
+
+/* The network of a container, from the next time it starts */
+export async function containerSetNetwork(machine: Machine, network: ContainerNetwork, bridge: string | null): Promise<void> {
+    if (machine.connectionName != "system" || !validName(machine.name))
+        throw new Error(_("Only containers of the system have settings here"));
+    const file = `${SETTINGS}/${machine.name}.nspawn`;
+    const text = await cockpit.file(file, { superuser: "require" }).read();
+    if (text === null)
+        throw new Error(cockpit.format(_("$0 has no settings of this page"), machine.name));
+    await runScript(SET_SETTINGS, [machine.name], {
+        [NOT_OURS]: cockpit.format(_("The settings of $0 were not written by this page"), machine.name),
+    }, withNetwork(text, network, bridge));
 }
 
 /* What the container wrote to the journal of the host */
