@@ -24,6 +24,12 @@ writable layer. Containers from other images get a full copy.
   network that gets an address from the host when systemd-networkd runs on
   both sides.
 - Starts, stops, restarts, renames and deletes containers.
+- Changes the network of a container, from its next start: a private link to
+  the host, a link to a bridge of the host, or the host's own network. Only
+  `[Network]` of its `.nspawn` file changes. Published ports stay on a
+  private network and go with the host's. A container and a VM on the same
+  bridge, such as one with a physical interface as its port, share that
+  network.
 - Shows CPU and memory, settings, the journal and a shell.
 - Pulls an image again from its source, and prunes images with no
   containers.

@@ -4,7 +4,7 @@
 
 /* The small dialogs of cockpit-podman, for systemd-nspawn */
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import cockpit from 'cockpit';
 
 import { Alert } from "@patternfly/react-core/dist/esm/components/Alert";
@@ -23,8 +23,8 @@ import type { Machine } from '../types';
 import { appState } from '../state';
 import { errorMessage } from '../helpers';
 import {
-    type DownloadSupport, type ImageVerification,
-    containerDelete, containerRename, imageDelete, imageNameFor, isUrl, validateContainerName,
+    type ContainerNetwork, type ContainerSettings, type DownloadSupport, type ImageVerification,
+    containerDelete, containerRename, containerSetNetwork, imageDelete, imageNameFor, isUrl, listBridges, validateContainerName,
 } from '../machinedApi/containers';
 import { containerState } from './state';
 
@@ -300,6 +300,73 @@ export const ImageDeleteModal = ({ image }: { image: Machine }) => {
             <ModalFooter>
                 <Button variant="danger" id="btn-img-delete" onClick={onDelete}>{_("Delete image")}</Button>
                 <Button variant="link" onClick={Dialogs.close}>{_("Cancel")}</Button>
+            </ModalFooter>
+        </Modal>
+    );
+};
+
+export const ContainerNetworkModal = ({ container, settings }: { container: Machine, settings: ContainerSettings }) => {
+    const Dialogs = useDialogs();
+    const [network, setNetwork] = useState<ContainerNetwork>(settings.network);
+    const [bridge, setBridge] = useState<string | null>(settings.network == "veth" ? settings.bridge : null);
+    const [bridges, setBridges] = useState<string[]>(settings.bridge ? [settings.bridge] : []);
+    const [dialogError, setDialogError] = useState<string | null>(null);
+    const [inProgress, setInProgress] = useState(false);
+
+    useEffect(() => {
+        const current = settings.bridge;
+        listBridges().then(found => setBridges(!current || found.includes(current) ? found : [current, ...found]), () => null);
+    }, [settings.bridge]);
+
+    async function onSave() {
+        if (inProgress)
+            return;
+        setInProgress(true);
+        try {
+            await containerSetNetwork(container, network, network == "veth" ? bridge : null);
+            await containerState.refreshAll();
+            Dialogs.close();
+        } catch (ex) {
+            setDialogError(errorMessage(ex));
+            setInProgress(false);
+        }
+    }
+
+    return (
+        <Modal isOpen position="top" variant="medium" onClose={() => { if (!inProgress) Dialogs.close(); }}>
+            <ModalHeader title={cockpit.format(_("Network of $0"), container.name)} />
+            <ModalBody>
+                {dialogError &&
+                    <ModalError dialogError={cockpit.format(_("Failed to change the network of $0"), container.name)}
+                                dialogErrorDetail={dialogError} />}
+                {container.running &&
+                    <Alert variant="warning" isInline title={_("Changes take effect the next time the container starts")} />}
+                <Form isHorizontal onSubmit={ev => { ev.preventDefault(); onSave() }}>
+                    <FormGroup fieldId="container-network-dialog-network" label={_("Network")}>
+                        <FormSelect id="container-network-dialog-network"
+                                    value={bridge ? "bridge:" + bridge : network}
+                                    onChange={(_ev, value) => {
+                                        setBridge(value.startsWith("bridge:") ? value.slice(7) : null);
+                                        setNetwork(value == "host" ? "host" : "veth");
+                                    }}>
+                            <FormSelectOption value='veth' label={_("Private, with a link to the host")} />
+                            {bridges.map(b =>
+                                <FormSelectOption key={b} value={"bridge:" + b}
+                                                  label={cockpit.format(_("Private, with a link to bridge $0"), b)} />)}
+                            <FormSelectOption value='host' label={_("Share the network of the host")} />
+                        </FormSelect>
+                        {network == "host" && settings.ports.length > 0 &&
+                            <FormHelper fieldId="container-network-dialog-network" variant="warning"
+                                        helperText={_("The network of the host has no published ports: those of this container are removed.")} />}
+                    </FormGroup>
+                </Form>
+            </ModalBody>
+            <ModalFooter>
+                <Button variant="primary" id="container-network-dialog-save"
+                        isDisabled={inProgress} isLoading={inProgress} onClick={onSave}>
+                    {_("Save")}
+                </Button>
+                <Button variant="link" isDisabled={inProgress} onClick={Dialogs.close}>{_("Cancel")}</Button>
             </ModalFooter>
         </Modal>
     );

@@ -44,7 +44,7 @@ import {
     containerUnit, hasShell, hasUnit, quoteWords,
 } from '../machinedApi/containers';
 import { containerState } from './state';
-import { ContainerDeleteModal, ContainerRenameModal, runAction } from './dialogs';
+import { ContainerDeleteModal, ContainerNetworkModal, ContainerRenameModal, runAction } from './dialogs';
 import { ImageRunModal } from './ImageRunModal';
 import { Owner, sortRows } from './util';
 
@@ -131,6 +131,7 @@ const ContainerActions = ({ container }: { container: Machine }) => {
 };
 
 const ContainerDetails = ({ container }: { container: Machine }) => {
+    const Dialogs = useDialogs();
     const settings = settingsOf(container);
     const running = container.running;
     const unit = running?.unit || (hasUnit(container) ? containerUnit(container.name) : "");
@@ -175,6 +176,12 @@ const ContainerDetails = ({ container }: { container: Machine }) => {
                                     : settings.bridge
                                         ? cockpit.format(_("Private, with a link to bridge $0"), settings.bridge)
                                         : _("Private, with a link to the host")}
+                                {" "}
+                                <Button variant="link" isInline id={"container-network-edit-" + container.name}
+                                        isDisabled={!superuser.allowed}
+                                        onClick={() => Dialogs.show(<ContainerNetworkModal container={container} settings={settings} />)}>
+                                    {_("edit")}
+                                </Button>
                             </DescriptionListDescription>
                         </DescriptionListGroup>}
                     {settings && container.image?.type == "mstack" &&

@@ -16,7 +16,7 @@ import cockpit from 'cockpit';
 
 import {
     SHELL_PROGRAM, shellMessages,
-    checkPorts, containerCreate, containerDelete, containerShellChannel, defaultSettings, emptyStore,
+    checkPorts, containerCreate, containerDelete, containerSetNetwork, containerShellChannel, withNetwork, defaultSettings, emptyStore,
     cancelDownload, downloadFailure, forgetDownload, formatDropin, formatSettings, hasShell, imageDelete, imageNameFor,
     iniLines, isContainer, isImage, parseDownloads, readDownloads, startDownload,
     parseDropin, parseIni, parseListeners, parsePullHelp, parseSettings, parseStoreListing, portProblems, quoteWord,
@@ -853,6 +853,42 @@ describe("the shell in a container", () => {
  * The scripts, on a copy of the directories
  */
 
+describe("another network for a container", () => {
+    const made = formatSettings({ ...defaultSettings(), image: "alpine", ports: [{ protocol: "tcp", hostPort: "8080", containerPort: "80" }] }, false);
+
+    test("a bridge keeps the published ports and everything else", () => {
+        const text = withNetwork(made, "veth", "br0");
+        const settings = parseSettings(text);
+        assert.equal(settings.bridge, "br0");
+        assert.equal(settings.network, "veth");
+        assert.deepEqual(settings.ports, [{ protocol: "tcp", hostPort: "8080", containerPort: "80" }]);
+        assert.equal(text.replace(/\n\[Network\][^]*/, ""), made.replace(/\n\[Network\][^]*/, ""));
+        assert.ok(!text.includes("VirtualEthernet=yes"));
+        // and back
+        assert.equal(parseSettings(withNetwork(text, "veth", null)).bridge, null);
+        assert.match(withNetwork(text, "veth", null), /\nVirtualEthernet=yes\nPort=tcp:8080:80\n$/);
+    });
+
+    test("the network of the host has no published ports", () => {
+        const settings = parseSettings(withNetwork(made, "host", null));
+        assert.equal(settings.network, "host");
+        assert.deepEqual(settings.ports, []);
+    });
+
+    test("what the page has no field for stays, also after [Network]", () => {
+        const text = "# Written by cockpit-machined\n[Exec]\nBoot=yes\n\n[Network]\nVirtualEthernet=yes\nZone=lab\n\n[Files]\nBind=/srv\n";
+        assert.equal(withNetwork(text, "veth", "br0"),
+                     "# Written by cockpit-machined\n[Exec]\nBoot=yes\n\n[Network]\nBridge=br0\nZone=lab\n\n[Files]\nBind=/srv\n");
+        assert.equal(withNetwork("[Exec]\nBoot=yes\n", "veth", "br0"), "[Exec]\nBoot=yes\n\n[Network]\nBridge=br0\n");
+    });
+
+    test("only the name of a bridge, and only for a private network", () => {
+        for (const bad of ["", "br0\nPrivate=no", "a/b", "-x"])
+            assert.throws(() => withNetwork(made, "veth", bad), /not the name of a bridge/);
+        assert.throws(() => withNetwork(made, "host", "br0"), /not the name of a bridge/);
+    });
+});
+
 describe("with files", () => {
     let tmp;
     const dir = (...parts) => path.join(tmp, ...parts);
@@ -972,6 +1008,32 @@ describe("with files", () => {
     afterEach(() => {
         children.splice(0).forEach(child => child.kill());
         fs.rmSync(tmp, { recursive: true, force: true });
+    });
+
+    describe("another network for a container", () => {
+        const container = { connectionName: "system", name: "web", state: "shut off" };
+        const FILE = "/etc/systemd/nspawn/web.nspawn";
+
+        test("replaces the settings, only for root", async () => {
+            const text = formatSettings({ ...defaultSettings(), env: ["SECRET=x"] }, false);
+            write(nspawn("web.nspawn"), text);
+            stub.files[FILE] = text;
+            await containerSetNetwork(container, "veth", "br0");
+            const now = fs.readFileSync(nspawn("web.nspawn"), "utf8");
+            assert.equal(parseSettings(now).bridge, "br0");
+            assert.deepEqual(parseSettings(now).env, ["SECRET=x"]);
+            assert.equal(fs.statSync(nspawn("web.nspawn")).mode & 0o777, 0o600);
+            assert.ok(!fs.existsSync(nspawn("web.nspawn.new")));
+        });
+
+        test("leaves settings of somebody else alone", async () => {
+            write(nspawn("web.nspawn"), "[Exec]\nBoot=yes\n");
+            stub.files[FILE] = "[Exec]\nBoot=yes\n";
+            await assert.rejects(containerSetNetwork(container, "veth", "br0"), /not written by this page/);
+            assert.equal(fs.readFileSync(nspawn("web.nspawn"), "utf8"), "[Exec]\nBoot=yes\n");
+            await assert.rejects(containerSetNetwork({ ...container, name: "other" }, "host", null), /no settings of this page/);
+            await assert.rejects(containerSetNetwork({ ...container, connectionName: "session" }, "host", null), /Only containers of the system/);
+        });
     });
 
     describe("the listing", () => {
