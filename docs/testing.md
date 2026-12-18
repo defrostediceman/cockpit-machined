@@ -126,6 +126,7 @@ CI runs on every pull request:
 3. `just dry-run`
 4. `just vm-ci`, which builds the test VM from the PR's RPMs, boots it under
    KVM and runs every browser test group
+   (on GitHub's AMD runners, VMs inside the test VM are emulated)
 
 `just act` runs the same workflow locally with
 [act](https://nektosact.com/). `just act check` runs one job, `just act list`
