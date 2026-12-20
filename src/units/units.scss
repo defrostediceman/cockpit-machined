@@ -1,0 +1,11 @@
+// SPDX-License-Identifier: LGPL-2.1-or-later
+@use "ct-card.scss";
+@use "page.scss";
+
+.units-name {
+    overflow-wrap: anywhere;
+}
+
+.units-subtle {
+    color: var(--pf-t--global--text--color--subtle);
+}

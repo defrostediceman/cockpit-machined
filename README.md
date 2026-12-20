@@ -21,11 +21,13 @@ not instead of it.
   for systemd-networkd, with an automatic undo if a change cuts you off.
 - **System extensions**: sysext and confext images, turned on and off,
   updated with systemd-sysupdate, added and removed.
+- **Customised units**: what was added, overridden, extended or masked on
+  the host, with its files and state.
 - **Firewall**: chains, rules and sets, with a wizard that
   turns "let A reach B" into rules. One plain nftables file, loaded at boot.
   Nothing else runs on the host.
 
-The first four pages ship in `cockpit-machined`, the firewall in
+The first five pages ship in `cockpit-machined`, the firewall in
 `cockpit-nftables`. Either package installs without the other.
 
 ## Install
@@ -67,6 +69,7 @@ checking signatures and installing from source.
 | [Containers](docs/nspawn.md) | The `systemd-nspawn` page |
 | [Networking](docs/networking.md) | The systemd-networkd page |
 | [System extensions](docs/sysext.md) | The sysext and confext page |
+| [Customised units](docs/units.md) | The page for changed units |
 | [Firewall](docs/firewall.md) | The nftables page |
 | [Development](docs/development.md) | Building, linting, translations |
 | [Testing](docs/testing.md) | Unit tests, the test VM, browser tests |
