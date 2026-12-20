@@ -36,6 +36,8 @@ jobs:
           persist-credentials: false
       - uses: defrostediceman/actions/setup-just@main
       - uses: defrostediceman/actions/setup-podman@main
+        with:
+          version: runner
       - run: just assets v0.0.0 "$RUNNER_TEMP/dry-run"
       - uses: defrostediceman/actions/release-step@main
         with:
