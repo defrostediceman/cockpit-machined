@@ -36,6 +36,16 @@
                 "matches": ["networkd", "networkctl", "bridge", "bond", "vlan", "interface", "dhcp"]
             }
         ]
+     },
+     "extensions": {
+        "label": "System extensions",
+        "path": "extensions.html",
+        "order": 65,
+        "keywords": [
+            {
+                "matches": ["sysext", "confext", "extension", "image", "sysupdate", "update"]
+            }
+        ]
      }
   }
 }

@@ -1,0 +1,15 @@
+// SPDX-License-Identifier: LGPL-2.1-or-later
+@use "ct-card.scss";
+@use "page.scss";
+
+.extensions-subtle {
+    color: var(--pf-t--global--text--color--subtle);
+}
+
+.extensions-path {
+    overflow-wrap: anywhere;
+}
+
+.extensions-dialog-alert {
+    margin-block-end: var(--pf-t--global--spacer--md);
+}

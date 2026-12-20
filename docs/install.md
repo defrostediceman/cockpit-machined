@@ -112,6 +112,7 @@ sudo systemd-sysext refresh
   `SHA256SUMS.gpg`: install those with `Verify=no`.
 - `%w` in `MatchPattern=` is the host's `VERSION_ID`, so a host only takes
   the images for its own Fedora release.
+- The "System extensions" page checks for updates and installs them too.
 - The images merge into `/usr` at once and again at every boot.
   `systemd-sysext status` lists them.
 - To remove, run `sudo systemctl disable --now cockpit-nftables.service`,

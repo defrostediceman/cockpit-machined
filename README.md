@@ -2,7 +2,7 @@
 
 [Cockpit](https://cockpit-project.org/) pages for systemd: virtual machines
 with `systemd-vmspawn`, containers with `systemd-nspawn`, networking with
-systemd-networkd, and a firewall on nftables.
+systemd-networkd, system extensions, and a firewall on nftables.
 
 It is a fork of
 [cockpit-machines](https://github.com/cockpit-project/cockpit-machines) with
@@ -19,11 +19,13 @@ not instead of it.
   cockpit-podman.
 - **Networking**: bridges, bonds, VLANs, addresses, routes and DNS
   for systemd-networkd, with an automatic undo if a change cuts you off.
+- **System extensions**: sysext and confext images, turned on and off,
+  updated with systemd-sysupdate, added and removed.
 - **Firewall**: chains, rules and sets, with a wizard that
   turns "let A reach B" into rules. One plain nftables file, loaded at boot.
   Nothing else runs on the host.
 
-The first three pages ship in `cockpit-machined`, the firewall in
+The first four pages ship in `cockpit-machined`, the firewall in
 `cockpit-nftables`. Either package installs without the other.
 
 ## Install
@@ -64,6 +66,7 @@ checking signatures and installing from source.
 | [Virtual machines](docs/vmspawn.md) | The `systemd-vmspawn` page |
 | [Containers](docs/nspawn.md) | The `systemd-nspawn` page |
 | [Networking](docs/networking.md) | The systemd-networkd page |
+| [System extensions](docs/sysext.md) | The sysext and confext page |
 | [Firewall](docs/firewall.md) | The nftables page |
 | [Development](docs/development.md) | Building, linting, translations |
 | [Testing](docs/testing.md) | Unit tests, the test VM, browser tests |

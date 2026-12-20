@@ -81,7 +81,7 @@ vm-ci rpmdir workdir *groups:
     mkdir -p "$2"
     work=$(realpath "$2")
     shift 2
-    groups=${*:-firewall network containers vms limited}
+    groups=${*:-firewall network containers vms extensions limited}
     cd {{ quote(root) }}
     [ -w /dev/kvm ] || { echo "/dev/kvm is not there, or not for $(id -un)" >&2; exit 2; }
     sudo -n true 2>/dev/null || { echo "sudo has to work without asking for a password" >&2; exit 2; }
@@ -168,7 +168,7 @@ vm-check *args:
         cat >&2 <<'USAGE'
     usage: just vm-check [-n] KEY [GROUP...]
       KEY    the private key for root on the test host, as given to vm-build
-      GROUP  firewall, network (both when none is named), containers, vms, limited, foreign, or clean to only
+      GROUP  firewall, network (both when none is named), containers, vms, extensions, limited, foreign, or clean to only
              remove what tests left behind.  containers needs the test host to reach docker.io.  vms serves a disk
              image to the test host from here: CMTEST_IMAGE_FILE, by default alpine-cloud.qcow2 next to KEY, an
              Alpine cloud image with cloud-init (see vm-ci).  limited looks at every page as "viewer", who has no
@@ -265,6 +265,10 @@ vm-check *args:
     for ns in $(ip netns | sed -n 's/^\(cmtest-[^ ]*\).*/\1/p'); do ip netns del "$ns"; done
     networkctl reload
     systemctl stop 'cmtest-*' 2>/dev/null
+    if ls -d /var/lib/extensions/cmtest-* >/dev/null 2>&1 || systemd-sysext status --json=short | grep -q cmtest-; then
+        rm -rf /etc/extensions/cmtest-* /run/extensions/cmtest-* /var/lib/extensions/cmtest-* /var/lib/extensions.d/cmtest-* /etc/sysupdate.cmtest.d
+        systemd-sysext refresh 2>/dev/null
+    fi
     for m in $(machinectl list --no-legend 2>/dev/null | awk '$1 ~ /^cmtest-/ {print $1}'); do machinectl terminate "$m" 2>/dev/null; done
     systemctl stop 'systemd-nspawn@cmtest-*' 'systemd-vmspawn@cmtest-*' 2>/dev/null
     systemctl disable 'systemd-nspawn@cmtest-*' 'systemd-vmspawn@cmtest-*' 2>/dev/null
@@ -295,7 +299,8 @@ vm-check *args:
             /run/cockpit-nftables/zones-rollback /run/cockpit-machined/net-rollback /run/cmtest /run/cmtest-fwnet2 \
             /var/lib/machines/cmtest-* /var/lib/machines/.#cmtest-* /etc/systemd/nspawn/cmtest-* /etc/systemd/system/systemd-nspawn@cmtest-* \
             /etc/systemd/system/systemd-vmspawn@cmtest-* /var/lib/cockpit-machined/images/cmtest-* /var/lib/cockpit-machined/disks/cmtest-* \
-            /var/tmp/cmtest-* /run/cockpit-machined/downloads/cmtest-* 2>/dev/null
+            /var/tmp/cmtest-* /run/cockpit-machined/downloads/cmtest-* /etc/extensions/cmtest-* /run/extensions/cmtest-* \
+            /var/lib/extensions/cmtest-* /var/lib/extensions.d/cmtest-* /etc/sysupdate.cmtest.d /usr/share/cmtest 2>/dev/null
         machinectl list --no-legend 2>/dev/null | awk '$1 ~ /^cmtest-/ {print "machine " $1}'
         printf '%s\n' "$units" | sed '/^$/d; s/ .*//'
         ! systemctl -q is-active cockpit-nftables.service || echo "cockpit-nftables.service, which is active"
@@ -819,6 +824,60 @@ vm-check *args:
         page t7.mjs delete
     }
 
+    extensions() {
+        set -e
+        note "extensions that fit and that do not, an update and a download"
+        vm bash -s <<'EOF' || die "the extensions could not be made"
+    set -e
+    mk() {
+        mkdir -p "$1/usr/lib/extension-release.d" "$1/usr/share/cmtest"
+        echo "$3" > "$1/usr/share/cmtest/$2"
+        printf 'ID=fedora\nVERSION_ID=%s\n' "$4" > "$1/usr/lib/extension-release.d/extension-release.$2"
+    }
+    image() { mk "/run/cmtest/ext/$2" "$2" "$3" "$4"; truncate -s 4M "$1"; mkfs.ext4 -q -d "/run/cmtest/ext/$2" "$1"; }
+    version=$(. /etc/os-release && echo "$VERSION_ID")
+    mkdir -p /var/lib/extensions /var/lib/extensions.d /var/tmp/cmtest-src /etc/sysupdate.cmtest.d
+    mk /var/lib/extensions/cmtest-good cmtest-good good "$version"
+    mk /var/lib/extensions/cmtest-old cmtest-old old 1
+    image /var/lib/extensions.d/cmtest-up_1.raw cmtest-up 1 "$version"
+    ln -s ../extensions.d/cmtest-up_1.raw /var/lib/extensions/cmtest-up.raw
+    image /var/tmp/cmtest-src/cmtest-up_2.raw cmtest-up 2 "$version"
+    image /var/tmp/cmtest-src/cmtest-web-1.0.raw cmtest-web web "$version"
+    (cd /var/tmp/cmtest-src && sha256sum cmtest-web-1.0.raw > SHA256SUMS)
+    printf '[Transfer]\nVerify=no\n\n[Source]\nType=regular-file\nPath=/var/tmp/cmtest-src\nMatchPattern=cmtest-up_@v.raw\n\n[Target]\nType=regular-file\nPath=/var/lib/extensions.d\nMatchPattern=cmtest-up_@v.raw\nCurrentSymlink=/var/lib/extensions/cmtest-up.raw\nInstancesMax=2\n' > /etc/sysupdate.cmtest.d/up.transfer
+    systemd-run --quiet --collect --unit=cmtest-www python3 -m http.server -b 127.0.0.1 -d /var/tmp/cmtest-src 8099
+    systemd-sysext refresh
+    EOF
+        merged() { host "$1" "grep -qx '$3' /usr/share/cmtest/$2"; }
+        absent() { host "$1" "! ls -d $2 2>/dev/null"; }
+        merged "cmtest-good is merged" cmtest-good good
+        absent "cmtest-old is not" /usr/share/cmtest/cmtest-old
+        page text.mjs "look off"
+        absent "the files of cmtest-good are gone from the system" /usr/share/cmtest/cmtest-good
+        host "it is off for good, and its image is still there" 'test -d /etc/extensions/cmtest-good && test -d /var/lib/extensions/cmtest-good'
+        page text.mjs "on boot"
+        host "it is off until the next boot" 'test ! -e /etc/extensions/cmtest-good && test -d /run/extensions/cmtest-good && test ! -e /usr/share/cmtest/cmtest-good'
+        page text.mjs on
+        merged "and on again" cmtest-good good
+        absent "with no mask left" "/etc/extensions/cmtest-good /run/extensions/cmtest-good"
+
+        vm 'd=/var/lib/extensions/cmtest-late; mkdir -p $d/usr/lib/extension-release.d $d/usr/share/cmtest; echo late > $d/usr/share/cmtest/cmtest-late; echo ID=_any > $d/usr/lib/extension-release.d/extension-release.cmtest-late' < /dev/null
+        page text.mjs merge
+        merged "what was put there by hand is merged" cmtest-late late
+        page text.mjs remove
+        absent "and gone once it is removed" "/usr/share/cmtest/cmtest-late /var/lib/extensions/cmtest-late"
+
+        page text.mjs check
+        merged "a check changes nothing" cmtest-up 1
+        page text.mjs update
+        merged "the update is merged" cmtest-up 2
+        page text.mjs refuse
+        absent "nothing is kept of a download without a signature" "/var/lib/extensions/cmtest-web* /usr/share/cmtest/cmtest-web"
+        page text.mjs add
+        merged "a download with a checksum is merged" cmtest-web web
+        web
+    }
+
     limited() {
         set -e
         if ! vm id viewer < /dev/null >/dev/null 2>&1; then
@@ -828,7 +887,8 @@ vm-check *args:
         state() { vm 'nft -s list ruleset; ls /etc/systemd/network /run/systemd/network /etc/systemd/nspawn /var/lib/machines; machinectl list --no-legend' < /dev/null 2>&1; }
         before=$(state)
         CMTEST_USER=viewer CMTEST_PASSWORD=cmtest page tlimited.mjs
-        [ "$(state)" = "$before" ] || die "the host changed while somebody without administrative access looked"
+        after=$(state)
+        [ "$after" = "$before" ] || { printf 'before:\n%s\nafter:\n%s\n' "$before" "$after"; die "the host changed while somebody without administrative access looked"; }
         echo "ok        the host is as it was"
     }
 
@@ -883,7 +943,7 @@ vm-check *args:
     failed=
     for group in $groups; do
         case "$group" in
-        firewall|network|containers|vms|limited|foreign)
+        firewall|network|containers|vms|extensions|limited|foreign)
             ($group)
             [ $? -eq 0 ] || failed="$failed $group"
             ;;

@@ -115,7 +115,7 @@ function watch_dirs(dir, on_change) {
 const context = await esbuild.context({
     ...!production ? { sourcemap: "linked" } : {},
     bundle: true,
-    entryPoints: [`${srcdir}/src/index.js`, `${srcdir}/src/containers.js`, `${srcdir}/src/network.js`, `${srcdir}/src/nftables/nftables.js`],
+    entryPoints: [`${srcdir}/src/index.js`, `${srcdir}/src/containers.js`, `${srcdir}/src/network.js`, `${srcdir}/src/extensions.js`, `${srcdir}/src/nftables/nftables.js`],
     // Allow external font files which live in ../../static/fonts
     external: ['*.woff', '*.woff2', '*.jpg', '*.svg', '../../assets*'],
     // Move all legal comments to a .LEGAL.txt file
@@ -143,6 +143,7 @@ const context = await esbuild.context({
                         fs.copyFileSync(`${srcdir}/src/index.html`, `${outdir}/index.html`);
                         fs.copyFileSync(`${srcdir}/src/containers.html`, `${outdir}/containers.html`);
                         fs.copyFileSync(`${srcdir}/src/network.html`, `${outdir}/network.html`);
+                        fs.copyFileSync(`${srcdir}/src/extensions.html`, `${outdir}/extensions.html`);
                     }
                 });
             }
