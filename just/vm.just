@@ -81,7 +81,7 @@ vm-ci rpmdir workdir *groups:
     mkdir -p "$2"
     work=$(realpath "$2")
     shift 2
-    groups=${*:-firewall network containers vms extensions limited}
+    groups=${*:-firewall network containers vms extensions units limited}
     cd {{ quote(root) }}
     [ -w /dev/kvm ] || { echo "/dev/kvm is not there, or not for $(id -un)" >&2; exit 2; }
     sudo -n true 2>/dev/null || { echo "sudo has to work without asking for a password" >&2; exit 2; }
@@ -168,7 +168,7 @@ vm-check *args:
         cat >&2 <<'USAGE'
     usage: just vm-check [-n] KEY [GROUP...]
       KEY    the private key for root on the test host, as given to vm-build
-      GROUP  firewall, network (both when none is named), containers, vms, extensions, limited, foreign, or clean to only
+      GROUP  firewall, network (both when none is named), containers, vms, extensions, units, limited, foreign, or clean to only
              remove what tests left behind.  containers needs the test host to reach docker.io.  vms serves a disk
              image to the test host from here: CMTEST_IMAGE_FILE, by default alpine-cloud.qcow2 next to KEY, an
              Alpine cloud image with cloud-init (see vm-ci).  limited looks at every page as "viewer", who has no
@@ -265,6 +265,8 @@ vm-check *args:
     for ns in $(ip netns | sed -n 's/^\(cmtest-[^ ]*\).*/\1/p'); do ip netns del "$ns"; done
     networkctl reload
     systemctl stop 'cmtest-*' 2>/dev/null
+    rm -rf /etc/systemd/system/cmtest-* /etc/systemd/system/systemd-timedated.service.d/cmtest.conf
+    rmdir /etc/systemd/system/systemd-timedated.service.d 2>/dev/null
     if ls -d /var/lib/extensions/cmtest-* >/dev/null 2>&1 || systemd-sysext status --json=short | grep -q cmtest-; then
         rm -rf /etc/extensions/cmtest-* /run/extensions/cmtest-* /var/lib/extensions/cmtest-* /var/lib/extensions.d/cmtest-* /etc/sysupdate.cmtest.d
         systemd-sysext refresh 2>/dev/null
@@ -300,7 +302,8 @@ vm-check *args:
             /var/lib/machines/cmtest-* /var/lib/machines/.#cmtest-* /etc/systemd/nspawn/cmtest-* /etc/systemd/system/systemd-nspawn@cmtest-* \
             /etc/systemd/system/systemd-vmspawn@cmtest-* /var/lib/cockpit-machined/images/cmtest-* /var/lib/cockpit-machined/disks/cmtest-* \
             /var/tmp/cmtest-* /run/cockpit-machined/downloads/cmtest-* /etc/extensions/cmtest-* /run/extensions/cmtest-* \
-            /var/lib/extensions/cmtest-* /var/lib/extensions.d/cmtest-* /etc/sysupdate.cmtest.d /usr/share/cmtest 2>/dev/null
+            /var/lib/extensions/cmtest-* /var/lib/extensions.d/cmtest-* /etc/sysupdate.cmtest.d /usr/share/cmtest \
+            /etc/systemd/system/cmtest-* /etc/systemd/system/systemd-timedated.service.d/cmtest.conf 2>/dev/null
         machinectl list --no-legend 2>/dev/null | awk '$1 ~ /^cmtest-/ {print "machine " $1}'
         printf '%s\n' "$units" | sed '/^$/d; s/ .*//'
         ! systemctl -q is-active cockpit-nftables.service || echo "cockpit-nftables.service, which is active"
@@ -878,6 +881,24 @@ vm-check *args:
         web
     }
 
+    units() {
+        set -e
+        note "units that were added, extended and masked"
+        vm bash -s <<'EOF' || die "the units could not be made"
+    cd /etc/systemd/system
+    printf '[Service]\nType=oneshot\nRemainAfterExit=yes\nExecStart=true\n' | tee cmtest-added.service > cmtest-t@.service
+    printf '[Service]\nType=oneshot\nExecStart=false\n' > cmtest-failed.service
+    ln -s /dev/null cmtest-masked.service
+    mkdir -p systemd-timedated.service.d
+    printf '[Service]\nEnvironment=CMTEST=extended\n' > systemd-timedated.service.d/cmtest.conf
+    systemctl daemon-reload
+    systemctl start cmtest-added.service cmtest-t@1.service
+    systemctl start cmtest-failed.service 2>/dev/null
+    systemd-run --quiet --collect --unit=cmtest-run sleep 600
+    EOF
+        page tunits.mjs
+    }
+
     limited() {
         set -e
         if ! vm id viewer < /dev/null >/dev/null 2>&1; then
@@ -943,7 +964,7 @@ vm-check *args:
     failed=
     for group in $groups; do
         case "$group" in
-        firewall|network|containers|vms|extensions|limited|foreign)
+        firewall|network|containers|vms|extensions|units|limited|foreign)
             ($group)
             [ $? -eq 0 ] || failed="$failed $group"
             ;;

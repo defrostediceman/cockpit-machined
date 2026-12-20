@@ -1,6 +1,6 @@
 // The pages as somebody sees them who has no administrative access (CMTEST_USER=viewer): each says
 // so, offers nothing that needs it, and changes nothing.  What is on the host is checked by just vm-check.
-// Steps (CMTEST_STEPS): vms containers network firewall extensions
+// Steps (CMTEST_STEPS): vms containers network firewall extensions units
 import { start, steps } from './lib.mjs';
 const t = await start('machined', { readOnly: true, superuser: false });
 const { page, shot } = t;
@@ -66,4 +66,10 @@ await steps(t, 'limited', {
         await shot('limited-extensions');
         return (await f.locator('#app').innerText()).slice(0, 400);
     },
-}, 'vms containers network firewall extensions');
+    units: async () => {
+        const f = await open('machined/units');
+        await f.locator('#units-list').waitFor({ timeout: 20000 });
+        await shot('limited-units');
+        return (await f.locator('#app').innerText()).slice(0, 400);
+    },
+}, 'vms containers network firewall extensions units');

@@ -91,7 +91,7 @@ just vm-ci /var/tmp/cmtest-rpms ~/.cache/cmtest
 
 ```sh
 just vm-check KEY
-just vm-check KEY firewall network containers vms extensions limited
+just vm-check KEY firewall network containers vms extensions units limited
 just pw-vm tfwlook.mjs
 ```
 

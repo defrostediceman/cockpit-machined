@@ -46,6 +46,16 @@
                 "matches": ["sysext", "confext", "extension", "image", "sysupdate", "update"]
             }
         ]
+     },
+     "units": {
+        "label": "Customised units",
+        "path": "units.html",
+        "order": 66,
+        "keywords": [
+            {
+                "matches": ["systemd", "unit", "service", "override", "drop-in", "masked", "timer"]
+            }
+        ]
      }
   }
 }
