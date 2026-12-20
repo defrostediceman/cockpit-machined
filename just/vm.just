@@ -944,8 +944,17 @@ vm-check *args:
     for group in $groups; do
         case "$group" in
         firewall|network|containers|vms|extensions|limited|foreign)
+            since=$(vm 'date +%s' < /dev/null 2>/dev/null)
             ($group)
-            [ $? -eq 0 ] || failed="$failed $group"
+            if [ $? -ne 0 ]; then
+                failed="$failed $group"
+                echo "--- the journal of the test host during $group"
+                vm "journalctl -q --no-pager -o short-precise --since=@${since:-0} | grep -v ' audit' | grep -v gnutls_handshake | tail -n 150" < /dev/null
+                echo "---"
+                cleanup
+                trap cleanup EXIT
+                trap 'exit 1' INT TERM
+            fi
             ;;
         *) echo "no group called $group" >&2; failed="$failed $group";;
         esac
