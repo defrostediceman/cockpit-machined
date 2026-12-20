@@ -1,6 +1,6 @@
 // The pages as somebody sees them who has no administrative access (CMTEST_USER=viewer): each says
 // so, offers nothing that needs it, and changes nothing.  What is on the host is checked by just vm-check.
-// Steps (CMTEST_STEPS): vms containers network firewall
+// Steps (CMTEST_STEPS): vms containers network firewall extensions
 import { start, steps } from './lib.mjs';
 const t = await start('machined', { readOnly: true, superuser: false });
 const { page, shot } = t;
@@ -58,4 +58,12 @@ await steps(t, 'limited', {
         await shot('limited-firewall');
         return (await f.locator('#app').innerText()).slice(0, 400);
     },
-}, 'vms containers network firewall');
+    // everybody may see what is merged
+    extensions: async () => {
+        const f = await open('machined/extensions');
+        await f.locator('#extensions-limited').waitFor({ timeout: 20000 });
+        await disabled(f, '#extensions-add');
+        await shot('limited-extensions');
+        return (await f.locator('#app').innerText()).slice(0, 400);
+    },
+}, 'vms containers network firewall extensions');

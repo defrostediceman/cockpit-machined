@@ -17,6 +17,10 @@
       sets it up: interfaces, bridges, bonds and VLANs, and their
       configuration files.
     </p>
+    <p>
+      Another page manages system and configuration extensions, the images
+      that systemd-sysext and systemd-confext merge into the system.
+    </p>
   </description>
   <extends>org.cockpit_project.cockpit</extends>
   <launchable type="cockpit-manifest">machined</launchable>

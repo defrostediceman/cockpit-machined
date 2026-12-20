@@ -4,7 +4,7 @@
 
 | Package | Pages | Source |
 | --- | --- | --- |
-| `cockpit-machined` | Virtual machines, Containers, Networking | `src/` except `src/nftables` |
+| `cockpit-machined` | Virtual machines, Containers, Networking, System extensions | `src/` except `src/nftables` |
 | `cockpit-nftables` | Firewall | `src/nftables`, `src/shared` |
 
 `build.js` bundles each package with esbuild, into `dist/` and
@@ -32,6 +32,9 @@ ESLint enforces that.
   channel cannot carry the file descriptors that systemd-machined hands out.
 - Files under `/etc/systemd` and `/run/systemd`, written through
   `cockpit.file`, for settings, drop-ins and networkd configuration.
+- `systemd-sysext`, `systemd-confext` and `systemd-sysupdate`, as commands, for
+  system extensions. They run in the user's administrative session: as a
+  unit, SELinux keeps `systemd-pull` from the images.
 - `nft` for the firewall.
 
 ## System and session

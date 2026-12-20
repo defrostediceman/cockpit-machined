@@ -47,7 +47,7 @@ check:
         step env CMTEST_REQUIRE_NFT=1 just unit
         step sh -c "git ls-files -z | xargs -0 codespell"
         step env NODE_ENV=production ./build.js
-        for f in dist/manifest.json dist/index.js.gz dist/containers.js.gz dist/network.js.gz \
+        for f in dist/manifest.json dist/index.js.gz dist/containers.js.gz dist/network.js.gz dist/extensions.js.gz \
             dist-nftables/manifest.json dist-nftables/nftables.js.gz; do
             [[ -s "$f" ]] || { echo "the build did not make $f" >&2; exit 1; }
         done
@@ -113,7 +113,7 @@ rpm-check dir:
                 grep -qx "/usr/share/cockpit/$page/$f" <<<"$files" || fail "$package lacks $f"
             done
         }
-        check_files cockpit-machined manifest.json index.html index.js.gz containers.html containers.js.gz network.html network.js.gz
+        check_files cockpit-machined manifest.json index.html index.js.gz containers.html containers.js.gz network.html network.js.gz extensions.html extensions.js.gz
         check_files cockpit-nftables manifest.json index.html nftables.js.gz
         rpm -qpl --nosignature /rpms/cockpit-nftables-[0-9]*.noarch.rpm | grep -qx "$unit" || fail "cockpit-nftables lacks its unit"
         rpm -qpl --nosignature /rpms/cockpit-nftables-[0-9]*.noarch.rpm | grep -qx "$dropin" || fail "cockpit-nftables lacks its drop-in for nftables.service"
