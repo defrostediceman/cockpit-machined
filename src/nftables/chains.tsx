@@ -213,12 +213,15 @@ export const FirewallCards = ({
     const [host, setHost] = useState<Host>({ links: [], forwards: false });
     // the rules of the table change with the firewall
     const refresh = () => { setChanges(c => c + 1); onChange() };
+    // null while it is not known yet.  What was read before it was there was
+    // refused, and the page is only reloaded when it was known to be missing.
+    const access = superuser.allowed;
 
     useEffect(() => {
         let gone = false;
         readFirewall().then(s => { if (!gone) setState(s); });
         return () => { gone = true };
-    }, [generation, changes]);
+    }, [generation, changes, access]);
 
     // Interfaces come and go, and become ports, without a change to the rules
     useEffect(() => {
@@ -243,10 +246,8 @@ export const FirewallCards = ({
             return file;
         });
         return () => files.forEach(file => file.close());
-    }, []);
+    }, [access]);
 
-    // null while it is not known yet
-    const access = superuser.allowed;
     const empty = !state || isEmpty(state.ruleset);
     const noNft = state?.problem == "no-nft";
     const changeable = !!access && !!state && !state.unreadable && !noNft;
