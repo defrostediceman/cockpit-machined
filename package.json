@@ -34,7 +34,7 @@
     "stylelint-formatter-pretty": "5.0.0",
     "stylelint-use-logical": "3.0.0",
     "typescript": "6.0.3",
-    "typescript-eslint": "8.75.0"
+    "typescript-eslint": "8.76.0"
   },
   "dependencies": {
     "@novnc/novnc": "1.5.0",
