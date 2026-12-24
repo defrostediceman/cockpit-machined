@@ -81,7 +81,7 @@ vm-ci rpmdir workdir *groups:
     mkdir -p "$2"
     work=$(realpath "$2")
     shift 2
-    groups=${*:-firewall network containers vms extensions units limited}
+    groups=${*:-firewall network containers vms extensions units guests limited}
     cd {{ quote(root) }}
     [ -w /dev/kvm ] || { echo "/dev/kvm is not there, or not for $(id -un)" >&2; exit 2; }
     sudo -n true 2>/dev/null || { echo "sudo has to work without asking for a password" >&2; exit 2; }
@@ -175,7 +175,7 @@ vm-check *args:
         cat >&2 <<'USAGE'
     usage: just vm-check [-n] KEY [GROUP...]
       KEY    the private key for root on the test host, as given to vm-build
-      GROUP  firewall, network (both when none is named), containers, vms, extensions, units, limited, foreign, or clean to only
+      GROUP  firewall, network (both when none is named), containers, vms, extensions, units, guests, limited, foreign, or clean to only
              remove what tests left behind.  containers needs the test host to reach docker.io.  vms serves a disk
              image to the test host from here: CMTEST_IMAGE_FILE, by default alpine-cloud.qcow2 next to KEY, an
              Alpine cloud image with cloud-init (see vm-ci).  limited looks at every page as "viewer", who has no
@@ -987,6 +987,38 @@ vm-check *args:
         page tunits.mjs
     }
 
+    guests() {
+        set -e
+        note "guests in the units of somebody else"
+        vm bash -s <<'EOF' || die "the units with guests could not be made"
+    set -e
+    mkdir -p /var/tmp/cmtest-guests
+    truncate -s 64M /var/tmp/cmtest-guests/vm.raw /var/tmp/cmtest-guests/scope.raw
+    cd /etc/systemd/system
+    unit() {
+        printf '[Unit]\nDescription=%s\nDocumentation=file:///etc/cmtest.toml\n\n[Service]\nType=exec\nDelegate=yes\nKillMode=mixed\nTimeoutStopSec=10\nRestart=always\nRestartSec=1\nExecStart=%s\n' "$2" "$3" > "$1"
+    }
+    unit cmtest-g-ct.service "The database of cmtest" \
+        "/usr/bin/systemd-nspawn --quiet --keep-unit --machine=cmtest-gct --directory=/ --volatile=yes --as-pid2 -- /usr/bin/sleep infinity"
+    unit cmtest-g-vm.service "The web server of cmtest" \
+        "/usr/bin/nice --adjustment=1 -- /usr/bin/systemd-vmspawn --machine=cmtest-gvm --image=/var/tmp/cmtest-guests/vm.raw --cpus=1 --ram=256M --keep-unit --tpm=no --secure-boot=no --pass-ssh-key=no --console=read-only"
+    unit cmtest-g-scope.service "The mail server of cmtest" \
+        "/usr/bin/systemd-vmspawn -M cmtest-gsc --image=/var/tmp/cmtest-guests/scope.raw --ram=256M --tpm=no --secure-boot=no --pass-ssh-key=no --console=read-only"
+    systemctl daemon-reload
+    EOF
+        inactive() { host "$1 is stopped and has not failed" "test \"\$(systemctl show -P ActiveState $1)\" = inactive && ! machinectl list --no-legend | grep -q $2"; }
+        page tguests.mjs "ct-listed ct-start"
+        host "the unit of the container was started" 'systemctl -q is-active cmtest-g-ct && test "$(machinectl show cmtest-gct -P Unit --value)" = cmtest-g-ct.service'
+        page tguests.mjs "ct-restart ct-stop ct-force"
+        inactive cmtest-g-ct cmtest-gct
+        page tguests.mjs "vm-listed vm-start"
+        host "the unit of the virtual machine was started" 'systemctl -q is-active cmtest-g-vm && test "$(machinectl show cmtest-gvm -P Unit --value)" = cmtest-g-vm.service'
+        page tguests.mjs "vm-open vm-pause vm-off vm-force"
+        inactive cmtest-g-vm cmtest-gvm
+        page tguests.mjs vm-scope
+        inactive cmtest-g-scope cmtest-gsc
+    }
+
     limited() {
         set -e
         if ! vm id viewer < /dev/null >/dev/null 2>&1; then
@@ -1068,7 +1100,7 @@ vm-check *args:
     failed=
     for group in $groups; do
         case "$group" in
-        firewall|network|containers|vms|extensions|units|limited|foreign)
+        firewall|network|containers|vms|extensions|units|guests|limited|foreign)
             since=$(vm 'date +%s' < /dev/null 2>/dev/null)
             ($group)
             if [ $? -ne 0 ]; then

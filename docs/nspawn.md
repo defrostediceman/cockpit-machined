@@ -34,6 +34,15 @@ writable layer. Containers from other images get a full copy.
 - Pulls an image again from its source, and prunes images with no
   containers.
 
+## Containers in other units
+
+Containers that run in a service of your own, or of a tool such as spawnah,
+are listed too, whether they run or not. The page finds services with
+`systemd-nspawn` and `--machine=NAME` in `ExecStart=`. It starts, stops and
+restarts them with their unit, so `Restart=` does not undo a stop, and shows
+their journal. It does not rename, change or delete them. See
+[Virtual machines in other units](vmspawn.md#virtual-machines-in-other-units).
+
 ## Isolation
 
 Containers from OCI images run without user namespaces. Root in the container

@@ -19,6 +19,7 @@ import type { Machine } from '../types';
 import { errorName, logDebug } from '../helpers';
 import { call, machined } from './client';
 import { listBridges, machineStart, machineTerminate, setAutostart, validBridgeName as validBridge } from './engine';
+import { forceStopUnit, stopUnit } from './guestunits';
 
 const _ = cockpit.gettext;
 
@@ -596,6 +597,8 @@ const isTree = (machine: Machine) => !!machine.image && ["directory", "subvolume
 export function isContainer(machine: Machine, store: ContainerStore): boolean {
     if (machine.running)
         return machine.running.class == "container";
+    if (machine.guest)
+        return machine.guest.class == "container";
     return machine.connectionName == "system" && isTree(machine) && store.readable && machine.name in store.containers;
 }
 
@@ -605,7 +608,7 @@ export const isImage = (machine: Machine, store: ContainerStore) =>
 
 /* Our own unit runs it, so systemd can stop and restart it */
 export const hasUnit = (machine: Machine) =>
-    machine.connectionName == "system" && (!machine.running || machine.running.unit == containerUnit(machine.name));
+    machine.connectionName == "system" && !machine.guest && (!machine.running || machine.running.unit == containerUnit(machine.name));
 
 /* A shell is for the containers that the system runs for root, and for
  * those of the user.  Anybody with a session can register a machine with
@@ -1311,36 +1314,22 @@ async function createReserved(image: Machine, name: string, all: ContainerSettin
 
 const systemctl = (...args: string[]) => cockpit.spawn(["systemctl", ...args], root);
 
+/* The unit that starts and stops a container: ours, or that of somebody else */
+export const unitOf = (machine: Machine) => machine.guest?.unit ?? containerUnit(machine.name);
+
 export async function containerStart(machine: Machine): Promise<void> {
     // a container that failed or timed out earlier starts all the same
-    await systemctl("reset-failed", containerUnit(machine.name)).catch(() => null);
+    await systemctl("reset-failed", unitOf(machine)).catch(() => null);
     await machineStart(machine, "nspawn");
 }
 
-/* Stopping with systemd keeps to the time limit of the unit, and does not
- * count as a failure that "Restart=" would act on.
- */
-export async function containerStop(machine: Machine): Promise<void> {
-    try {
-        await systemctl("stop", containerUnit(machine.name));
-    } finally {
-        await systemctl("reset-failed", containerUnit(machine.name)).catch(() => null);
-    }
-}
+export const containerStop = (machine: Machine): Promise<void> => stopUnit(unitOf(machine));
 
 export async function containerForceStop(machine: Machine): Promise<void> {
-    if (!hasUnit(machine)) {
+    if (hasUnit(machine) || machine.guest)
+        await forceStopUnit(unitOf(machine), machine.name);
+    else
         await machineTerminate(machine);
-        return;
-    }
-    // Kill what runs in the container and not systemd-nspawn itself, which
-    // takes down its port forwards on the way out.  The stop job is there
-    // first, so that "Restart=" does not bring the container back.
-    await systemctl("stop", "--no-block", containerUnit(machine.name));
-    // machined refuses to signal a machine that is stopping
-    const script = 'pid=$(machinectl show "$1" --property=Leader --value) && [ -n "$pid" ] && kill -KILL "$pid"';
-    await cockpit.spawn(["sh", "-c", script, "sh", machine.name], root).catch(ex => logDebug("nothing to kill", ex));
-    await containerStop(machine);
 }
 
 export async function containerRestart(machine: Machine, force: boolean): Promise<void> {
@@ -1472,7 +1461,7 @@ export async function containerSetNetwork(machine: Machine, network: ContainerNe
 export function containerLogsChannel(machine: Machine): cockpit.Channel<string> {
     return cockpit.channel({
         payload: "stream",
-        spawn: ["journalctl", "--follow", "--output=cat", "--all", "--lines=1000", "--unit=" + containerUnit(machine.name)],
+        spawn: ["journalctl", "--follow", "--output=cat", "--all", "--lines=1000", "--unit=" + unitOf(machine)],
         pty: true,
         superuser: "try",
     });

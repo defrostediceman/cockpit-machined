@@ -27,6 +27,25 @@ The "Virtual machines" page runs disk images with
 - Clones and deletes images, and makes them read-only.
 - Covers both system VMs and the logged-in user's.
 
+## Virtual machines in other units
+
+A VM can also run in a service that you or a tool such as spawnah wrote. The
+page finds the services of the system that have `systemd-vmspawn` and
+`--machine=NAME` in `ExecStart=`, also behind a wrapper.
+
+- They are listed when they do not run as well, with their unit, its
+  description, and the files in `Documentation=`. Those from a template or a
+  generator are only listed while they run.
+- Run, shut down and force shut down act on the unit, so `Restart=` does not
+  start the VM again.
+- Nothing about them is changed here: not the settings, the disks or the
+  autostart. Change the unit, or use the tool that wrote it.
+
+Give such a unit `KillMode=mixed`. With systemd's default, stopping the unit
+kills QEMU at once. For those, the page presses the VM's power button instead
+when it can. With `Restart=always` the VM then starts again; force it to shut
+down to keep it off.
+
 ## Files
 
 | Path | What |

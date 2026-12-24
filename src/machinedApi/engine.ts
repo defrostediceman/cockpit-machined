@@ -15,9 +15,10 @@
 import cockpit from 'cockpit';
 import ipaddr from 'ipaddr.js';
 
-import type { ConnectionInfo, ConnectionName, Consoles, ImageInfo, Machine, MachineState, Runner, RunningInfo } from '../types';
+import type { ConnectionInfo, ConnectionName, Consoles, GuestUnit, ImageInfo, Machine, MachineState, Runner, RunningInfo } from '../types';
 import { errorMessage, errorName, isVm, logDebug } from '../helpers';
 import { call, get, getAll, known, machined, num, str, systemd } from './client';
+import { forceStopUnit, guestUnitOf, listGuestUnits, restartUnit, stopUnit } from './guestunits';
 
 const _ = cockpit.gettext;
 
@@ -281,9 +282,9 @@ async function getUnitArgv(connectionName: ConnectionName, unit: string): Promis
 }
 
 /* What a VM has configured, which a running one might not have yet */
-export async function getVmSettings(machine: Pick<Machine, "connectionName" | "name">): Promise<ReturnType<typeof parseVmConfig> & { bridge: string | null }> {
-    const settings = parseVmConfig(await getUnitArgv(machine.connectionName, runnerUnit("vmspawn", machine.name)));
-    const bridge = machine.connectionName == "system" && settings.network == "tap" && validMachineName(machine.name)
+export async function getVmSettings(machine: Pick<Machine, "connectionName" | "name" | "guest">): Promise<ReturnType<typeof parseVmConfig> & { bridge: string | null }> {
+    const settings = parseVmConfig(machine.guest?.argv ?? await getUnitArgv(machine.connectionName, runnerUnit("vmspawn", machine.name)));
+    const bridge = machine.connectionName == "system" && !machine.guest && settings.network == "tap" && validMachineName(machine.name)
         ? parseVmBridge(await cockpit.file(vmNetworkFile(machine.name)).read()
                 .catch((ex: unknown) => { logDebug("no network file of", machine.name, ex); return null }))
         : null;
@@ -381,8 +382,9 @@ async function getRunning(
     name: string,
     objectPath: string,
     pollUsage: boolean,
-    userId: number
-): Promise<{ state: MachineState, running: RunningInfo } | null> {
+    userId: number,
+    guests: GuestUnit[]
+): Promise<{ state: MachineState, running: RunningInfo, guest?: GuestUnit } | null> {
     let props;
     try {
         props = await getAll(machined(connectionName), objectPath, MACHINE);
@@ -408,8 +410,11 @@ async function getRunning(
 
     const isVmspawn = str(props, "Service") == "systemd-vmspawn";
     // "Service" is whatever the one who registered the machine said
-    const control = isVmspawn && ownsControlSocket(connectionName, name, unit, uid, userId);
     const ours = unit === runnerUnit("vmspawn", name);
+    const guest = connectionName == "system" && unit && !ours && unit !== runnerUnit("nspawn", name)
+        ? await guestUnitOf(guests, name, unit, uid)
+        : undefined;
+    const control = isVmspawn && ownsControlSocket(connectionName, name, unit, uid, userId, guest?.unit);
     // the consoles of VMs that this page did not set up
     const foreign = connectionName == "system" && isVmspawn && state == "running" && !!unit && !ours;
 
@@ -423,11 +428,12 @@ async function getRunning(
         isVmspawn && unit
             ? getVmConfig(connectionName, unit)
             : Promise.resolve<Config>({ vcpus: null, memoryTotal: null, consoles: false }),
-        control && pollUsage && state == "running" ? isPaused(connectionName, name) : Promise.resolve(false),
+        control && pollUsage && state == "running" ? isPaused({ connectionName, name, ...(guest && { guest }) }) : Promise.resolve(false),
         foreign ? getSpawnahConsoles(name, key, started) : Promise.resolve(NO_CONSOLES),
     ]);
 
     return {
+        ...(guest && { guest }),
         state: state == "opening" || state == "closing" ? state : paused ? "paused" : "running",
         running: {
             objectPath,
@@ -506,7 +512,7 @@ async function getFailedVmUnits(connectionName: ConnectionName): Promise<Set<str
 export async function listMachines(connectionName: ConnectionName): Promise<Machine[]> {
     const client = machined(connectionName);
 
-    const [[listedMachines], listedImages, failedUnits, user] = await Promise.all([
+    const [[listedMachines], listedImages, failedUnits, user, guests] = await Promise.all([
         call<[ListedMachine[]]>(client, MANAGER_PATH, MANAGER, "ListMachines"),
         call<[ListedImage[]]>(client, MANAGER_PATH, MANAGER, "ListImages")
                 .then(([images]) => images)
@@ -516,6 +522,7 @@ export async function listMachines(connectionName: ConnectionName): Promise<Mach
                 }),
         getFailedVmUnits(connectionName),
         cockpit.user(),
+        connectionName == "system" ? listGuestUnits() : Promise.resolve([]),
     ]);
 
     // Names with a leading dot are special, like ".host" for the host itself
@@ -555,14 +562,37 @@ export async function listMachines(connectionName: ConnectionName): Promise<Mach
     }));
 
     await Promise.all(visibleMachines.map(async ([name, , , objectPath]) => {
-        const result = await getRunning(connectionName, name, objectPath, pollUsage, user.id);
+        const result = await getRunning(connectionName, name, objectPath, pollUsage, user.id, guests);
         if (!result)
             return;
         const machine = machines.get(name) ??
             { connectionName, id: name, name, state: "shut off", running: null, image: null };
         // what has failed is the run before this one
-        machines.set(name, { ...machine, ...result, failed: false });
+        // what the unit of somebody else runs is not our image of that name
+        machines.set(name, { ...machine, ...result, ...(result.guest && { image: null }), failed: false });
     }));
+
+    for (const guest of guests) {
+        const { name } = guest;
+        if (!name || !validMachineName(name) || [...machines.values()].some(m => m.guest?.unit == guest.unit))
+            continue;
+        // The name can be that of a machine that something else runs, or of
+        // an image, which is only for this unit when the unit is in use.
+        const known = machines.get(name);
+        if (known && (known.running || known.guest || !(guest.enabled || guest.activeState != "inactive")))
+            continue;
+        machines.set(name, {
+            connectionName,
+            id: name,
+            name,
+            // it can run without being known to machined
+            state: ({ active: "running", activating: "opening", deactivating: "closing" } as Record<string, MachineState>)[guest.activeState] ?? "shut off",
+            running: null,
+            image: null,
+            failed: guest.activeState == "failed",
+            guest,
+        });
+    }
 
     return [...machines.values()];
 }
@@ -594,7 +624,7 @@ export function startFailure(message: string, journal: string, unit: string): st
  */
 export async function machineStart(machine: Machine, runner: Runner): Promise<void> {
     const system = machine.connectionName == "system";
-    const unit = runnerUnit(runner, machine.name);
+    const unit = machine.guest?.unit ?? runnerUnit(runner, machine.name);
     try {
         await cockpit.spawn(["systemctl", ...(system ? [] : ["--user"]), "start", "--job-mode=fail", unit],
                             spawnOptions(machine.connectionName));
@@ -617,9 +647,9 @@ export async function machineStart(machine: Machine, runner: Runner): Promise<vo
  * a machine with the system instance, as a VM of systemd-vmspawn and with
  * any path as its control socket.
  */
-export function ownsControlSocket(connectionName: ConnectionName, name: string, unit: unknown, uid: unknown, userId: number): boolean {
+export function ownsControlSocket(connectionName: ConnectionName, name: string, unit: unknown, uid: unknown, userId: number, guestUnit?: string): boolean {
     return connectionName == "system"
-        ? unit === runnerUnit("vmspawn", name) && uid === 0
+        ? unit === (guestUnit ?? runnerUnit("vmspawn", name)) && uid === 0
         : uid === userId;
 }
 
@@ -634,12 +664,13 @@ export function vmControlAddress(
     connectionName: ConnectionName,
     name: string,
     listed: { unit?: unknown, UID?: unknown, controlAddress?: unknown },
-    userId: number
+    userId: number,
+    guestUnit?: string
 ): string {
     const address = listed.controlAddress;
     if (!address)
         throw new Error(_("This virtual machine has no control socket; that needs systemd 261 or later"));
-    if (!ownsControlSocket(connectionName, name, listed.unit, listed.UID, userId))
+    if (!ownsControlSocket(connectionName, name, listed.unit, listed.UID, userId, guestUnit))
         throw new Error(_("This virtual machine was not started by the system or by you, so its control socket is not used"));
     if (typeof address != "string" || !address.startsWith("/") || hasControlCharacters(address))
         throw new Error(_("The control socket of this virtual machine has an address that cannot be used"));
@@ -650,7 +681,7 @@ export function vmControlAddress(
  * 261.  This fails on older versions, which have no control address.
  */
 async function vmControl(
-    connectionName: ConnectionName, name: string, method: string, leader?: number
+    { connectionName, name, guest }: Pick<Machine, "connectionName" | "name" | "guest">, method: string, leader?: number
 ): Promise<{ status?: string } | null> {
     const options = spawnOptions(connectionName);
     const userId = (await cockpit.user()).id;
@@ -670,7 +701,7 @@ async function vmControl(
     // only that very VM, and not one that was started again since
     if (leader !== undefined && leaderPid(listed.leader) != leader)
         return null;
-    return JSON.parse(await varlink(vmControlAddress(connectionName, name, listed, userId),
+    return JSON.parse(await varlink(vmControlAddress(connectionName, name, listed, userId, guest?.unit),
                                     "io.systemd.MachineInstance." + method, {}));
 }
 
@@ -684,12 +715,12 @@ const leaderPid = (leader: unknown): number | null =>
             ? (leader as { pid: number }).pid
             : null);
 
-async function isPaused(connectionName: ConnectionName, name: string): Promise<boolean> {
+async function isPaused(machine: Pick<Machine, "connectionName" | "name" | "guest">): Promise<boolean> {
     try {
-        return (await vmControl(connectionName, name, "Describe"))?.status == "paused";
+        return (await vmControl(machine, "Describe"))?.status == "paused";
     } catch (ex) {
         // Expected without administrative access, and for older systemd
-        logDebug("no status for", name, ex);
+        logDebug("no status for", machine.name, ex);
         return false;
     }
 }
@@ -699,8 +730,14 @@ async function isPaused(connectionName: ConnectionName, name: string): Promise<b
  * systemd-vmspawn only those with a control socket that is ours to use.
  */
 export function canShutDown(machine: Machine): boolean {
-    return machine.running?.class == "container" || !!machine.running?.control;
+    return machine.running?.class == "container" || !!machine.running?.control || !!machine.guest;
 }
+
+/* Does the unit of somebody else shut its guest down when it is stopped?  If
+ * that would pull the plug of a VM, the VM is asked first, as others are.
+ */
+export const unitShutsDown = (machine: Machine): boolean =>
+    !!machine.guest && !(machine.guest.abrupt && machine.running?.control);
 
 function kill(machine: Machine, signal: number): Promise<[]> {
     return call(machined(machine.connectionName), MANAGER_PATH, MANAGER, "KillMachine", "ssi",
@@ -711,8 +748,10 @@ function kill(machine: Machine, signal: number): Promise<[]> {
  * to an init system that follows the container interface, such as systemd.
  */
 export async function machinePowerOff(machine: Machine): Promise<void> {
-    if (machine.running?.class == "vm")
-        await vmControl(machine.connectionName, machine.name, "PowerOff");
+    if (machine.guest && unitShutsDown(machine))
+        await stopUnit(machine.guest.unit);
+    else if (machine.running?.class == "vm")
+        await vmControl(machine, "PowerOff");
     else
         await kill(machine, SIGRTMIN + 4);
 }
@@ -733,7 +772,7 @@ export async function vmPowerOffRetry(
         await new Promise(resolve => setTimeout(resolve, delay * 1000));
         const method = index < delays.length - 1 ? "PowerOff" : "Describe";
         try {
-            if (await vmControl(machine.connectionName, machine.name, method, leader) === null)
+            if (await vmControl(machine, method, leader) === null)
                 return true;
         } catch (ex) {
             // such as when it went away right after it was looked up
@@ -745,18 +784,20 @@ export async function vmPowerOffRetry(
 
 /* Ask the machine to reboot */
 export async function machineReboot(machine: Machine): Promise<void> {
-    if (machine.running?.class == "vm")
-        await vmControl(machine.connectionName, machine.name, "Reboot");
+    if (machine.guest && !machine.running?.control)
+        await restartUnit(machine.guest.unit);
+    else if (machine.running?.class == "vm")
+        await vmControl(machine, "Reboot");
     else
         await kill(machine, SIGINT);
 }
 
 export async function vmPause(machine: Machine): Promise<void> {
-    await vmControl(machine.connectionName, machine.name, "Pause");
+    await vmControl(machine, "Pause");
 }
 
 export async function vmResume(machine: Machine): Promise<void> {
-    await vmControl(machine.connectionName, machine.name, "Resume");
+    await vmControl(machine, "Resume");
 }
 
 /* Take the machine down right away, without asking what runs in it.
@@ -768,6 +809,11 @@ export async function vmResume(machine: Machine): Promise<void> {
  * up after it and exits.
  */
 export async function machineTerminate(machine: Machine): Promise<void> {
+    if (machine.guest) {
+        await forceStopUnit(machine.guest.unit, machine.name);
+        return;
+    }
+
     const terminate = () =>
         call(machined(machine.connectionName), MANAGER_PATH, MANAGER, "TerminateMachine", "s", [machine.name]);
     const unit = machine.running?.unit;
