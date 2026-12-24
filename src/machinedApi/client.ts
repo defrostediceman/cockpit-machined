@@ -36,6 +36,7 @@ function client(service: string, connectionName: ConnectionName): cockpit.DBusCl
 
 export const machined = (connectionName: ConnectionName) => client("org.freedesktop.machine1", connectionName);
 export const systemd = (connectionName: ConnectionName) => client("org.freedesktop.systemd1", connectionName);
+export const networkManager = () => client("org.freedesktop.NetworkManager", "system");
 
 /* Call a D-Bus method.  The signature of the arguments is always passed
  * explicitly, so that the bridge does not need to introspect the service

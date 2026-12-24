@@ -23,16 +23,16 @@ export const words = (value: string) => value.split(/[\s,]+/).filter(Boolean);
 
 /* Where a change goes: for good, or until the next boot */
 export const PersistenceGroup = ({
-    id, value, onChange, permanent, transient
+    id, value, onChange, permanent, transient, helperText
 }: {
-    id: string, value: Persistence, onChange: (p: Persistence) => void, permanent: string, transient: string
+    id: string, value: Persistence, onChange: (p: Persistence) => void, permanent: string, transient: string, helperText?: string
 }) => (
     <FormGroup label={_("Keep")} isInline hasNoPaddingTop fieldId={id + "-permanent"}>
         <Radio id={id + "-permanent"} name={id} label={_("Permanently")}
                isChecked={value == "permanent"} onChange={() => onChange("permanent")} />
         <Radio id={id + "-transient"} name={id} label={_("Until the next boot")}
                isChecked={value == "transient"} onChange={() => onChange("transient")} />
-        <FormHelper helperText={cockpit.format(
+        <FormHelper helperText={helperText ?? cockpit.format(
             _("Written to $0. If the change cuts the connection to this host, it is undone after 30 seconds."),
             value == "permanent" ? permanent : transient)} />
     </FormGroup>

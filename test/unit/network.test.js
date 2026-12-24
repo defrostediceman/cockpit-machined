@@ -18,7 +18,7 @@ import {
     linkOutcome, linkUsers, listFiles, listLinks, lostSettings, madeHere, matchesOnly, matchUnclear, mayMatch, parseLinkSettings, parseRouteList,
     parseRoutes, persistenceOf, portFiles, readLinkForm, readLinkSettings, relativePath, reloadScript, removeLink, saveFile,
     saveLink, saveStateScript, SECRET_MODE_LINK, SECRET_MODE_SCRIPT, settingsErrors, settingsFromState, unusedFiles, validAddress, validLinkName,
-    validLinkPattern, validPrefixedAddress, vlanParentChange,
+    validLinkPattern, validPrefixedAddress, vlanParentChange, validRoute, routeLines, keepRouteExtras, routesDropin, readDropinRoutes, saveDropinRoutes, formatRoutesDropin, fileForOne, routesToAdd,
 } from '../../src/machinedApi/network.ts';
 import { prepareScript, restoreScript } from '../../src/shared/rollback.ts';
 
@@ -298,14 +298,16 @@ DNS=_server_address
 [Route]
 Destination=10.0.0.0/8
 Metric=5
+Protocol=static
 `;
         const written = formatNetwork("guestbr", parseLinkSettings(text, ""), "bridge");
         assert.deepEqual(lostSettings(text, written, false),
-                         ["Type=bridge", "LinkLocalAddressing=no", "IPv6AcceptRA=no", "PersistLeases=runtime", "DNS=_server_address",
-                             "Metric=5"]);
+                         ["Type=bridge", "LinkLocalAddressing=no", "IPv6AcceptRA=no", "PersistLeases=runtime", "DNS=_server_address"]);
+        // a route keeps what it has, also what there is no field for
+        assert.match(written, /\[Route\]\nDestination=10\.0\.0\.0\/8\nMetric=5\nProtocol=static\n/);
         // in a file of this page, not what earlier versions wrote into every file
         assert.deepEqual(lostSettings(text, written, true),
-                         ["Type=bridge", "LinkLocalAddressing=no", "IPv6AcceptRA=no", "PersistLeases=runtime", "Metric=5"]);
+                         ["Type=bridge", "LinkLocalAddressing=no", "IPv6AcceptRA=no", "PersistLeases=runtime"]);
 
         // what this page writes has nothing that it does not read
         const own = formatNetwork("br0", settings({ addresses: ["10.0.0.1/24"], dns: ["9.9.9.9"], dhcpServer: true, nat: true }), "bridge");
@@ -386,6 +388,53 @@ describe("what is typed into the dialog", () => {
         assert.equal(parseRouteList("10.0.0.0/8 dev eth0"), null);
         const routes = [{ destination: "10.0.0.0/8", gateway: "192.168.1.1" }, { destination: "10.9.0.0/16", gateway: "" }];
         assert.deepEqual(parseRouteList(formatRouteList(routes)), routes);
+    });
+
+    test("routes with metric, table, scope and onlink", () => {
+        const typed = "198.18.5.0/24 via 192.0.2.254 metric 1, 0.0.0.0/0 scope link metric 10, " +
+            "203.0.113.0/24 via 192.0.2.1 table 112, 10.5.0.0/16 via 10.9.9.9 onlink";
+        const routes = [
+            { destination: "198.18.5.0/24", gateway: "192.0.2.254", metric: "1" },
+            { destination: "0.0.0.0/0", gateway: "", scope: "link", metric: "10" },
+            { destination: "203.0.113.0/24", gateway: "192.0.2.1", table: "112" },
+            { destination: "10.5.0.0/16", gateway: "10.9.9.9", onlink: true },
+        ];
+        assert.deepEqual(parseRouteList(typed), routes);
+        assert.deepEqual(parseRouteList(formatRouteList(routes)), routes);
+        assert.ok(routes.every(validRoute));
+        // twice the same, or a word without its value
+        assert.equal(parseRouteList("10.0.0.0/8 metric 1 metric 2"), null);
+        assert.equal(parseRouteList("10.0.0.0/8 metric"), null);
+
+        for (const bad of ["10.0.0.0/8 via fe80::1", "10.0.0.0/8 metric x", "10.0.0.0/8 metric 4294967296", "10.0.0.0/8 scope nowhere",
+            "10.0.0.0/8 onlink", "10.0.0.0/8 table 1;2"])
+            assert.equal(parseRouteList(bad).every(validRoute), false, bad);
+        const errors = readLinkForm(form({ addresses: "10.0.0.1/24", routes: "10.0.0.0/8 scope nowhere" }), null, "", []).errors;
+        assert.ok(errors.routes);
+
+        // the file and back, with what there is no field for kept
+        const text = "[Route]\nDestination=10.1.0.0/16\nGateway=10.0.0.1\nMetric=100\nTable=112\nScope=global\n" +
+            "GatewayOnLink=yes\nProtocol=static\nInitialCongestionWindow=30\n";
+        const read = parseRoutes(text);
+        assert.deepEqual(read, [{
+            destination: "10.1.0.0/16",
+            gateway: "10.0.0.1",
+            metric: "100",
+            table: "112",
+            scope: "global",
+            onlink: true,
+            extra: ["Protocol=static", "InitialCongestionWindow=30"],
+        }]);
+        assert.equal("[Route]\n" + routeLines(read[0]).join("\n") + "\n", text);
+        assert.deepEqual(parseRoutes("[Route]\nDestination=10.1.0.0/16\nGatewayOnLink=no\n"), [{ destination: "10.1.0.0/16", gateway: "" }]);
+
+        // typed again, a route keeps what it had besides; a changed one does not
+        const again = readLinkForm(form({ addresses: "10.0.0.1/24", routes: "10.1.0.0/16 via 10.0.0.1 metric 5 table 112, 10.2.0.0/16" }),
+                                   null, "", [], read).settings.routes;
+        assert.deepEqual(again[0].extra, ["Protocol=static", "InitialCongestionWindow=30"]);
+        assert.equal(again[0].metric, "5");
+        assert.equal(again[1].extra, undefined);
+        assert.deepEqual(keepRouteExtras([{ destination: "10.1.0.0/16", gateway: "10.0.0.2" }], read), [{ destination: "10.1.0.0/16", gateway: "10.0.0.2" }]);
     });
 
     const form = more => ({
@@ -724,11 +773,11 @@ describe("the outcome of a change", () => {
     });
 
     test("ports with a full name use the file for the ports", () => {
-        const links = [bridge(), link("enp1s0", { networkFile: port }), link("enp2s0", { networkFile: ETC + "/10-uplink.network" }),
+        const links = [bridge(), link("enp1s0", { networkFile: port }), link("enp2s0", { networkFile: ETC + "/10-wan.network" }),
             link("vt-a", { networkFile: LIB + "/80-vm-vt.network" })];
         assert.deepEqual(linkOutcome(links, expected({ ports: ["enp1s0"] })), { problem: null, wait: false });
         const outcome = linkOutcome(links, expected({ ports: ["enp1s0", "enp2s0"] }));
-        assert.match(outcome.problem, /10-uplink\.network configures enp2s0 and comes before the settings made here, so enp2s0 did not join br0/);
+        assert.match(outcome.problem, /10-wan\.network configures enp2s0 and comes before the settings made here, so enp2s0 did not join br0/);
         // a port that is not there cannot be looked at
         assert.deepEqual(linkOutcome(links, expected({ ports: ["enp9s0"] })), { problem: null, wait: false });
         // a failure counts before something that may still change
@@ -932,6 +981,100 @@ describe("changes on the host", () => {
         assert.deepEqual(undoSteps(), []);
     });
 
+    test("routes in a drop-in for a file of the image that comes first", async () => {
+        const uplink = link("enp1s0", { networkFile: LIB + "/10-wan.network" });
+        const host = fakeHost([uplink]);
+        stub.files[LIB + "/10-wan.network"] = "[Match]\nName=enp1s0\n\n[Network]\nDHCP=yes\n\n[Route]\nDestination=10.8.0.0/16\nGateway=198.51.100.1\n";
+        assert.equal(fileInTheWay(uplink, "permanent"), LIB + "/10-wan.network");
+        const dropin = ETC + "/10-wan.network.d/50-cockpit-routes.conf";
+        assert.equal(routesDropin("permanent", uplink.networkFile), dropin);
+        assert.equal(routesDropin("transient", uplink.networkFile), RUN + "/10-wan.network.d/40-cockpit-routes.conf");
+
+        let found = await readDropinRoutes(uplink, [uplink]);
+        assert.deepEqual(found, { routes: [], persistence: "permanent", fixed: [{ destination: "10.8.0.0/16", gateway: "198.51.100.1" }], permanent: false, shared: false });
+
+        host.reload = () => { host.links = [{ ...uplink, dropins: [dropin] }] };
+        const routes = [{ destination: "198.18.5.0/24", gateway: "192.0.2.254", metric: "1" }];
+        const { error } = await settle(saveDropinRoutes(uplink, routes, "permanent"));
+        assert.equal(error, undefined);
+        assert.equal(stub.replaced[dropin], `${MARK}\n\n[Route]\nDestination=198.18.5.0/24\nGateway=192.0.2.254\nMetric=1\n`);
+        assert.deepEqual(parseRoutes(formatRoutesDropin(routes)), routes);
+
+        // kept for good: a change until the next boot is refused, before anything is written
+        stub.files[dropin] = stub.replaced[dropin];
+        found = await readDropinRoutes({ ...uplink, files: [uplink.networkFile, dropin] }, [uplink]);
+        assert.deepEqual(found.routes, routes);
+        assert.equal(found.permanent, true);
+        assert.deepEqual(found.fixed, [{ destination: "10.8.0.0/16", gateway: "198.51.100.1" }]);
+        stub.replaced = {};
+        const refused = await settle(saveDropinRoutes(uplink, [], "transient"));
+        assert.match(refused.error.message, /permanently/);
+        assert.deepEqual(stub.replaced, {});
+        assert.match((await settle(saveDropinRoutes(uplink, [{ destination: "10.0.0.0/8", gateway: "", scope: "nowhere" }], "permanent"))).error.message,
+                     /prefix length/);
+    });
+
+    test("a drop-in that systemd-networkd does not take is undone", async () => {
+        const uplink = link("enp1s0", { networkFile: LIB + "/10-wan.network" });
+        fakeHost([uplink]);
+        stub.files[uplink.networkFile] = "[Match]\nName=enp1s0\n";
+        const { error } = await settle(saveDropinRoutes(uplink, [{ destination: "10.9.0.0/16", gateway: "" }], "transient"));
+        assert.match(error.message, /does not use .*40-cockpit-routes\.conf for enp1s0/);
+    });
+
+    test("no routes in a drop-in for a file that other interfaces use, or may use", async () => {
+        const wired = link("enp1s0", { networkFile: LIB + "/10-wired.network" });
+        const other = link("enp2s0", { networkFile: LIB + "/10-wired.network" });
+        const route = [{ destination: "10.9.0.0/16", gateway: "" }];
+        for (const [match, links] of [["Name=en*", [wired]], ["Name=enp1s0 enp2s0", [wired]], ["MACAddress=52:54:00:12:34:56 52:54:00:12:34:57", [wired]],
+            ["Name=enp1s0", [wired, other]]]) {
+            fakeHost(links);
+            stub.files[wired.networkFile] = `[Match]\n${match}\n`;
+            assert.equal((await readDropinRoutes(wired, links)).shared, true, match);
+            const { error } = await settle(saveDropinRoutes(wired, route, "permanent"));
+            assert.match(error.message, /other interfaces as well/, match);
+            assert.deepEqual(stub.replaced, {});
+        }
+        // more to match by than the name is still for the one
+        assert.equal(fileForOne("[Match]\nName=enp1s0\nKind=bridge\n", wired, [wired]), true);
+        // one card by its address, unless something on top of it, such as a VLAN, uses the file as well
+        const card = { ...wired, mac: "52:54:00:12:34:56" };
+        assert.equal(fileForOne("[Match]\nMACAddress=52:54:00:12:34:56\n", card, [card]), true);
+        assert.equal(fileForOne("[Match]\nPermanentMACAddress=52:54:00:12:34:56\n", card, [card]), true);
+        assert.equal(fileForOne("[Match]\nMACAddress=52:54:00:12:34:57\n", card, [card]), false);
+        assert.equal(fileForOne("[Match]\nMACAddress=52:54:00:12:34:56\n", card, [card, other]), false);
+        assert.equal(fileForOne("[Match]\nType=ether\n", card, [card]), false);
+    });
+
+    test("only routes changed: a drop-in; anything else: a file of its own", () => {
+        const fixed = [{ destination: "10.8.0.0/16", gateway: "10.0.0.1" }];
+        const mine = [{ destination: "10.9.0.0/16", gateway: "10.0.0.1", metric: "5" }];
+        const found = { routes: mine, fixed, persistence: "permanent", permanent: true, shared: false };
+        const before = settings({ addresses: ["10.0.0.5/24"], routes: [...fixed, ...mine] });
+        const more = { destination: "10.10.0.0/16", gateway: "" };
+        assert.deepEqual(routesToAdd(before, { ...before, routes: [...fixed, ...mine, more] }, found), [...mine, more]);
+        assert.deepEqual(routesToAdd(before, { ...before, routes: fixed }, found), []);
+        // nothing changed, a route of the file changed or gone, or another setting
+        assert.equal(routesToAdd(before, before, found), null);
+        assert.equal(routesToAdd(before, { ...before, routes: mine }, found), null);
+        assert.equal(routesToAdd(before, { ...before, mtu: "1400", routes: fixed }, found), null);
+        assert.equal(routesToAdd(before, { ...before, routes: fixed }, { ...found, shared: true }), null);
+    });
+
+    test("a file of its own takes the routes of the drop-in with it", async () => {
+        const br = link("guests0", { kind: "bridge", networkFile: LIB + "/50-guests0.network" });
+        const host = fakeHost([br]);
+        const dropin = ETC + "/50-guests0.network.d/50-cockpit-routes.conf";
+        stub.files[br.networkFile] = "[Match]\nName=guests0\n";
+        stub.files[dropin] = "[Route]\nDestination=10.9.0.0/16\n";
+        host.reload = () => { host.links = [link("guests0", { kind: "bridge", networkFile: ETC + "/50-cockpit-guests0.network" })] };
+        const { error } = await settle(saveLink("guests0", settings({ addresses: ["10.0.0.1/24"], routes: parseRoutes(stub.files[dropin]) }),
+                                                "permanent", null, "bridge"));
+        assert.equal(error, undefined);
+        assert.ok(host.removed.includes(dropin));
+        assert.match(stub.replaced[ETC + "/50-cockpit-guests0.network"], /Destination=10\.9\.0\.0\/16/);
+    });
+
     test("a VLAN on an interface with settings of this page", async () => {
         const parent = link("enp0s3", { networkFile: RUN + "/40-cockpit-enp0s3.network" });
         const host = fakeHost([parent]);
@@ -1079,11 +1222,11 @@ describe("changes on the host", () => {
     });
 
     test("a port that another file configures: undone, and the file is named", async () => {
-        const host = fakeHost([link("enp1s0", { networkFile: ETC + "/10-uplink.network" })]);
+        const host = fakeHost([link("enp1s0", { networkFile: ETC + "/10-wan.network" })]);
         host.reload = () => host.links.push(link("br0", { index: 7, kind: "bridge", networkFile: ETC + "/50-cockpit-br0.network" }));
         const bridge = settings({ addresses: ["10.0.0.1/24"], ports: ["enp1s0", "vt-*"] });
         const { error } = await settle(saveLink("br0", bridge, "permanent", { kind: "bridge" }, "bridge"));
-        assert.match(error.message, /\/etc\/systemd\/network\/10-uplink\.network configures enp1s0 .* did not join br0/);
+        assert.match(error.message, /\/etc\/systemd\/network\/10-wan\.network configures enp1s0 .* did not join br0/);
         assert.deepEqual(undoSteps(), ["prepare", "undo"]);
     });
 
@@ -1219,11 +1362,11 @@ describe("changes on the host", () => {
     test("a name for a new file that is taken, in any of the directories", async () => {
         fakeHost([]);
         stub.files[LIB + "/80-wired.network"] = "x";
-        stub.files[RUN + "/10-uplink.network"] = "x";
-        stub.files[ETC + "/10-uplink.network"] = "x";
+        stub.files[RUN + "/10-wan.network"] = "x";
+        stub.files[ETC + "/10-wan.network"] = "x";
         assert.equal(await findFile("80-wired.network"), LIB + "/80-wired.network");
         // the one that systemd-networkd reads
-        assert.equal(await findFile("10-uplink.network"), ETC + "/10-uplink.network");
+        assert.equal(await findFile("10-wan.network"), ETC + "/10-wan.network");
         assert.equal(await findFile("60-new.network"), null);
         assert.deepEqual(stub.spawns[0].argv.slice(4), ["80-wired.network", ETC, RUN, "/usr/local/lib/systemd/network", LIB]);
     });
@@ -1472,7 +1615,7 @@ describe("changes on the host", () => {
     });
 
     test("a port pattern takes only the interfaces without settings, and looks at them afterwards", async () => {
-        const host = fakeHost([link("enp1s0"), link("enp2s0", { index: 3, networkFile: ETC + "/10-uplink.network" }), link("vt-a", { index: 4 })]);
+        const host = fakeHost([link("enp1s0"), link("enp2s0", { index: 3, networkFile: ETC + "/10-wan.network" }), link("vt-a", { index: 4 })]);
         host.reload = () => {
             host.links.push(link("br0", { index: 7, kind: "bridge", networkFile: ETC + "/50-cockpit-br0.network" }));
         };
