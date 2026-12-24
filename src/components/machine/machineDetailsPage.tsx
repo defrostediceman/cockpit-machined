@@ -155,9 +155,11 @@ const OverviewCard = ({ machine } : { machine: Machine }) => {
     // where to look when it does not start.
     const unitName = running
         ? running.unit
-        : machine.image && appState.connections[machine.connectionName]?.runners[runnerFor(machine)]
-            ? `systemd-${runnerFor(machine)}@${machine.name}.service`
-            : "";
+        : machine.guest
+            ? machine.guest.unit
+            : machine.image && appState.connections[machine.connectionName]?.runners[runnerFor(machine)]
+                ? `systemd-${runnerFor(machine)}@${machine.name}.service`
+                : "";
     // The Services page shows the units of the system and of the user
     const unit = unitName && (
         <Button variant="link" isInline
@@ -185,6 +187,10 @@ const OverviewCard = ({ machine } : { machine: Machine }) => {
                             </Field>
                             {vm && <VmResources machine={machine} />}
                             {machine.image && <Autostart machine={machine} />}
+                            {machine.guest &&
+                                <Field id={`${id}-autostart`} term={_("Autostart")}>
+                                    {machine.guest.enabled ? _("Runs when host boots") : _("Does not run when host boots")}
+                                </Field>}
                         </DescriptionList>
                     </FlexItem>
                     <FlexItem>
@@ -199,6 +205,12 @@ const OverviewCard = ({ machine } : { machine: Machine }) => {
                                 {running ? running.service : "systemd-" + runnerFor(machine)}
                             </Field>
                             <Field id={`${id}-unit`} term={_("Unit")}>{unit}</Field>
+                            {machine.guest && <>
+                                <Field id={`${id}-unit-description`} term={_("Description")}>{machine.guest.description}</Field>
+                                <Field id={`${id}-unit-file`} term={_("Set up in")}>
+                                    {[machine.guest.file, ...machine.guest.documentation.map(address => address.replace(/^file:\/\//, ""))].join(", ")}
+                                </Field>
+                            </>}
                         </DescriptionList>
                     </FlexItem>
                 </Flex>
@@ -364,7 +376,7 @@ const ConsoleCard = ({ machine } : { machine: Machine }) => {
 
     let body;
     if (!isUp) {
-        const runButton = machine.image && machine.state == "shut off" &&
+        const runButton = (machine.image || machine.guest) && machine.state == "shut off" &&
             <Button variant="secondary" onClick={() => startMachine(machine, runnerFor(machine))}>{_("Run")}</Button>;
         body = empty(vm ? _("Start the virtual machine to access the console") : _("Start the container to open a shell in it"),
                      runButton);

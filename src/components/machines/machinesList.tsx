@@ -124,7 +124,7 @@ const MachinesCard = ({
                             key: mid + "-row",
                             'data-row-id': mid,
                             // registered with machined, but there is no image to start it from again
-                            'data-vm-transient': !machine.image,
+                            'data-vm-transient': !machine.image && !machine.guest,
                         },
                     };
                 })}

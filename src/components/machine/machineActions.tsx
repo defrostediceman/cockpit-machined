@@ -29,13 +29,13 @@ import { fmt_to_fragments } from 'utils.jsx';
 
 import type { ConnectionName, Machine, Runner } from '../../types';
 import { appState } from '../../state';
-import { errorMessage, isVm, logDebug, machineId } from '../../helpers';
+import { errorMessage, isActive, isVm, logDebug, machineId } from '../../helpers';
 import {
     type VmDiskFile,
     canConfigureVms, canShutDown, getVmDiskFiles,
     imageClone, imageRemove, imageSetReadOnly,
     machinePowerOff, machineReboot, machineStart, machineTerminate,
-    validMachineName, vmPause, vmPowerOffRetry, vmResume, vmVersionProblem,
+    unitShutsDown, validMachineName, vmPause, vmPowerOffRetry, vmResume, vmVersionProblem,
 } from '../../machinedApi/engine';
 
 const _ = cockpit.gettext;
@@ -91,7 +91,7 @@ async function runOperation(machine: Machine, failure: string, operation: () => 
  * keeps running all the same.
  */
 async function shutDown(machine: Machine): Promise<void> {
-    if (!await runOperation(machine, _("$0 failed to shut down"), () => machinePowerOff(machine)) || !isVm(machine))
+    if (!await runOperation(machine, _("$0 failed to shut down"), () => machinePowerOff(machine)) || !isVm(machine) || unitShutsDown(machine))
         return;
     try {
         if (await vmPowerOffRetry(machine))
@@ -365,8 +365,8 @@ export const MachineActions = ({
 
     let primary = null;
 
-    if (machine.running) {
-        if (vm && machine.running.control) {
+    if (isActive(machine)) {
+        if (vm && machine.running?.control) {
             if (machine.state == "running") {
                 item("pause", _("Pause"), () => runOperation(machine, _("$0 failed to pause"), () => vmPause(machine)));
                 divider("pause");
@@ -379,7 +379,7 @@ export const MachineActions = ({
         const onShutdown = () => confirm(_("Shut down $0?"), PowerOffIcon, [doShutdown]);
         const onForceOff = () => confirm(_("Force shut down $0?"), PowerOffIcon, [doForceOff]);
 
-        if (canShutDown(machine) && machine.state == "running") {
+        if (canShutDown(machine) && (machine.state == "running" || (machine.guest && !machine.running))) {
             primary = (
                 <Button id={`${id}-shutdown-button`}
                         size="sm"
@@ -400,28 +400,28 @@ export const MachineActions = ({
         if (vm)
             item("forceOff", _("Force shut down"), onForceOff);
 
-        if (canShutDown(machine) && machine.state == "running") {
+        if (canShutDown(machine) && (machine.state == "running" || (machine.guest && !machine.running))) {
             divider("shutdown");
             item("reboot", _("Reboot"), () => confirm(_("Reboot $0?"), RedoIcon, [doReboot]));
         }
-    } else if (machine.image) {
-        const { readOnly } = machine.image;
+    } else if (machine.image || machine.guest) {
         const run = (
             <Button id={`${id}-run`}
                     size="sm"
                     variant={isDetailsPage ? "primary" : "secondary"}
                     isLoading={busy}
                     isDisabled={busy}
-                    isAriaDisabled={!canRun || !!access}
+                    isAriaDisabled={!(canRun || machine.guest) || !!access}
                     onClick={() => startMachine(machine, runner)}>
                 {_("Run")}
             </Button>
         );
-        const reason = access ?? (canRun ? null : cockpit.format(_("The systemd-$0@.service unit is not available here"), runner));
+        const reason = access ?? (canRun || machine.guest ? null : cockpit.format(_("The systemd-$0@.service unit is not available here"), runner));
         primary = reason ? <Tooltip content={reason}>{run}</Tooltip> : run;
 
         // containers and their images are cloned, changed and deleted on the page for containers
-        if (vm) {
+        if (vm && machine.image) {
+            const { readOnly } = machine.image;
             item("clone", _("Clone"), () => Dialogs.show(<CloneDialog machine={machine} />));
             divider("clone");
             item("read-only", readOnly ? _("Make writable") : _("Make read-only"),

@@ -55,8 +55,15 @@ export function machineHref(machine: Machine): string {
 export function isVm(machine: Machine): boolean {
     if (machine.running)
         return machine.running.class == "vm";
+    if (machine.guest)
+        return machine.guest.class == "vm";
     return machine.image?.type == "raw" || machine.image?.type == "block";
 }
+
+/* Does it run, or does a unit try to start or stop it?  A guest that fails
+ * again and again is never quite there, and can be stopped all the same.
+ */
+export const isActive = (machine: Machine) => !!machine.running || (!!machine.guest && machine.state != "shut off");
 
 const inRange = (value: string, min: number, max: number) => /^\d+(\.\d+)?$/.test(value) && +value >= min && +value <= max;
 

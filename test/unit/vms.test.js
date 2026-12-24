@@ -886,7 +886,7 @@ describe("the list of machines", () => {
         assert.deepEqual(machines.find(m => m.name == "web").running.consoles,
                          { vnc: "/run/cockpit-vm-web/vnc", serial: "/run/cockpit-vm-web/serial" });
         assert.deepEqual(machines.find(m => m.name == "fake").running.consoles, { vnc: null, serial: "/run/spawnah/fake/console" });
-        const checks = stub.spawns.filter(s => s.argv[0] == "sh");
+        const checks = stub.spawns.filter(s => s.argv[0] == "sh" && s.argv[2].includes("[ -S"));
         assert.equal(checks.length, 1);
         assert.ok(checks[0].argv.includes("/run/spawnah/fake/console"));
     });

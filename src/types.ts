@@ -70,6 +70,28 @@ export interface RunningInfo {
     control: boolean;
 }
 
+/* A service of the system that somebody else wrote and that runs a guest */
+export interface GuestUnit {
+    /* "vm" or "container" */
+    class: string;
+    /* The name of the machine, when the command line has one */
+    name: string | null;
+    unit: string;
+    argv: string[];
+    description: string;
+    /* Where to read more: addresses such as man:, https: or file: */
+    documentation: string[];
+    /* The unit file */
+    file: string;
+    activeState: string;
+    /* Does it start at boot? */
+    enabled: boolean;
+    /* Does stopping the unit kill QEMU of a VM right away, instead of leaving
+     * it to systemd-vmspawn to shut the guest down?
+     */
+    abrupt: boolean;
+}
+
 export interface Machine {
     connectionName: ConnectionName;
     /* Same as name; machine names are unique per connection */
@@ -78,6 +100,10 @@ export interface Machine {
     state: MachineState;
     running: RunningInfo | null;
     image: ImageInfo | null;
+    /* The unit that runs it, when that is not one of these pages.  Such a
+     * machine has no image here: what its unit uses is not ours to change.
+     */
+    guest?: GuestUnit;
     /* The unit that runs it as a VM has failed, and it is not running */
     failed?: boolean;
 }

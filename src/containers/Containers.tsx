@@ -36,12 +36,12 @@ import { superuser } from "superuser.js";
 
 import type { Machine } from '../types';
 import { appState } from '../state';
-import { hasWebgl2 } from '../helpers';
+import { hasWebgl2, isActive } from '../helpers';
 import { machinePowerOff, machineReboot } from '../machinedApi/engine';
 import {
     type ContainerSettings,
     containerForceStop, containerLogsChannel, containerRestart, containerShellChannel, containerStart, containerStop,
-    containerUnit, hasShell, hasUnit, quoteWords,
+    hasShell, hasUnit, quoteWords, unitOf,
 } from '../machinedApi/containers';
 import { containerState } from './state';
 import { ContainerDeleteModal, ContainerNetworkModal, ContainerRenameModal, runAction } from './dialogs';
@@ -51,7 +51,7 @@ import { Owner, sortRows } from './util';
 const _ = cockpit.gettext;
 
 const settingsOf = (container: Machine): ContainerSettings | undefined =>
-    container.connectionName == "system" ? containerState.store.containers[container.name] : undefined;
+    container.connectionName == "system" && !container.guest ? containerState.store.containers[container.name] : undefined;
 
 /* The states that cockpit-podman shows, in the order that it sorts them */
 const STATES = ["Running", "Starting", "Stopping", "Exited"];
@@ -65,12 +65,15 @@ const stateLabel = (state: string): string =>
     ({ Running: _("Running"), Starting: _("Starting"), Stopping: _("Stopping"), Exited: _("Exited") })[state] ?? state;
 
 const failedRun = (container: Machine) =>
-    container.connectionName == "system" && !container.running && containerState.store.failed.includes(container.name);
+    container.connectionName == "system" && !container.running &&
+        (container.guest ? !!container.failed : containerState.store.failed.includes(container.name));
 
 const ContainerActions = ({ container }: { container: Machine }) => {
     const Dialogs = useDialogs();
-    const isRunning = !!container.running;
+    const isRunning = isActive(container);
     const own = hasUnit(container);
+    // a unit runs it, of these pages or of somebody else
+    const hasService = own || !!container.guest;
     const allowed = container.connectionName != "system" || !!superuser.allowed;
     // one thing at a time: what is being deleted cannot be started
     const busy = appState.isOperationInProgress(container);
@@ -81,7 +84,7 @@ const ContainerActions = ({ container }: { container: Machine }) => {
         actions.push(
             <DropdownItem key="stop"
                           onClick={() => runAction(_("Failed to stop container $0"), container,
-                                                   () => own ? containerStop(container) : machinePowerOff(container))}>
+                                                   () => hasService ? containerStop(container) : machinePowerOff(container))}>
                 {_("Stop")}
             </DropdownItem>,
             <DropdownItem key="force-stop"
@@ -90,11 +93,11 @@ const ContainerActions = ({ container }: { container: Machine }) => {
             </DropdownItem>,
             <DropdownItem key="restart"
                           onClick={() => runAction(_("Failed to restart container $0"), container,
-                                                   () => own ? containerRestart(container, false) : machineReboot(container))}>
+                                                   () => hasService ? containerRestart(container, false) : machineReboot(container))}>
                 {_("Restart")}
             </DropdownItem>,
         );
-        if (own) {
+        if (hasService) {
             actions.push(
                 <DropdownItem key="force-restart"
                               onClick={() => runAction(_("Failed to restart container $0"), container,
@@ -103,12 +106,16 @@ const ContainerActions = ({ container }: { container: Machine }) => {
                 </DropdownItem>
             );
         }
-    } else if (own) {
+    } else if (hasService) {
         actions.push(
             <DropdownItem key="start"
                           onClick={() => runAction(_("Failed to start container $0"), container, () => containerStart(container))}>
                 {_("Start")}
-            </DropdownItem>,
+            </DropdownItem>
+        );
+    }
+    if (own && !isRunning) {
+        actions.push(
             <DropdownItem key="rename"
                           onClick={() => Dialogs.show(<ContainerRenameModal container={container} />)}>
                 {_("Rename")}
@@ -134,7 +141,7 @@ const ContainerDetails = ({ container }: { container: Machine }) => {
     const Dialogs = useDialogs();
     const settings = settingsOf(container);
     const running = container.running;
-    const unit = running?.unit || (hasUnit(container) ? containerUnit(container.name) : "");
+    const unit = running?.unit || (hasUnit(container) || container.guest ? unitOf(container) : "");
     const system = container.connectionName == "system";
 
     return (
@@ -360,7 +367,7 @@ function renderRow(container: Machine): ListingTableRowProps {
                 <span className="container-name">{container.name}</span>
                 {hasUnit(container) && settings?.restart == "always" && <Badge className='ct-badge-service'>{_("service")}</Badge>}
             </Flex>
-            <small>{settings?.image ?? running?.service}</small>
+            <small>{container.guest?.description ?? settings?.image ?? running?.service}</small>
             <small>{settings?.command.length ? quoteWords(settings.command) : ""}</small>
         </div>
     );
@@ -369,10 +376,10 @@ function renderRow(container: Machine): ListingTableRowProps {
         { name: _("Details"), renderer: ContainerDetails, data: { container } },
         { name: _("Integration"), renderer: ContainerIntegration, data: { container } },
     ];
-    if (hasUnit(container))
+    if (hasUnit(container) || container.guest)
         tabs.push({ name: _("Logs"), renderer: ContainerTerminal, data: { container, shell: false } });
     // not for what somebody else has registered as a machine of the system
-    if (!running || hasShell(container))
+    if (!isActive(container) || hasShell(container))
         tabs.push({ name: _("Console"), renderer: ContainerTerminal, data: { container, shell: true } });
 
     const key = container.connectionName + ":" + container.name;
