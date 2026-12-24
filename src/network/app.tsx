@@ -35,6 +35,7 @@ import {
     unusedFiles,
 } from '../machinedApi/network';
 import { fromImage, readNetwork } from '../machinedApi/networkmanager';
+import { type Origin, readOrigins } from '../machinedApi/extensionfiles';
 import { type NewKind, FileDialog, LinkDialog, RemoveFileDialog, RemoveLinkDialog } from './dialogs';
 import { Loaded } from '../shared/keep';
 
@@ -52,11 +53,15 @@ let changes = 0;
 /* Poll networkd, NetworkManager, the files of networkd, the rules of policy
  * routing and the traffic counters
  */
+/* The files that configuration extensions bring to /etc, by their path */
+type Origins = Map<string, Origin>;
+
 function useNetwork() {
     const [links, setLinks] = useState<Link[] | null>(null);
     const [managers, setManagers] = useState({ networkd: true, networkManager: false });
     const [rules, setRules] = useState<Rule[]>([]);
     const [files, setFiles] = useState<string[]>([]);
+    const [origins, setOrigins] = useState<Origins>(new Map());
     const [rates, setRates] = useState<Rates>({});
     const [problem, setProblem] = useState<string | null>(null);
 
@@ -70,8 +75,9 @@ function useNetwork() {
             if (cockpit.hidden)
                 return;
             try {
-                const [network, traffic, newFiles, newRules] = await Promise.all([
-                    readNetwork(), readTraffic(), listFiles(), readRules().catch(() => [])]);
+                const [network, traffic, newFiles, newRules, newOrigins] = await Promise.all([
+                    readNetwork(), readTraffic(), listFiles(), readRules().catch(() => []),
+                    superuser.allowed ? readOrigins().catch((): Origins => new Map()) : new Map<string, Origin>()]);
                 if (stopped)
                     return;
                 const at = performance.now();
@@ -94,6 +100,7 @@ function useNetwork() {
                 setManagers({ networkd: network.networkd, networkManager: network.networkManager });
                 setRules(newRules);
                 setFiles(network.networkd ? newFiles : []);
+                setOrigins(newOrigins);
                 setProblem(null);
             } catch (ex) {
                 if (!stopped)
@@ -109,7 +116,7 @@ function useNetwork() {
         };
     }, [generation]);
 
-    return { links, managers, rules, files, rates, problem, refresh: () => { changes++; setGeneration(g => g + 1) } };
+    return { links, managers, rules, files, origins, rates, problem, refresh: () => { changes++; setGeneration(g => g + 1) } };
 }
 
 const stateColor = (state: string) => {
@@ -126,7 +133,7 @@ const stateColor = (state: string) => {
  * them, all files of systemd-networkd that can be changed, and how to read
  * everything again after a change
  */
-interface Shared { links: Link[], files: string[], refresh: () => void }
+interface Shared { links: Link[], files: string[], origins: Origins, refresh: () => void }
 
 const LinkActions = ({ link, links, files, refresh }: { link: Link } & Shared) => {
     const Dialogs = useDialogs();
@@ -217,18 +224,35 @@ const LinkDetailsList = ({ link }: { link: Link }) => (
  * file of systemd itself, and does so once the interface is set up again.
  * For a .link file that is at the next boot.
  */
-const FileActions = ({ path, link, files, refresh }: { path: string, link?: Link, files: string[], refresh: () => void }) => {
+const FileActions = ({ path, link, files, origins, refresh }: {
+    path: string, link?: Link, files: string[], origins: Origins, refresh: () => void
+}) => {
     const Dialogs = useDialogs();
     const override = isWritable(path) ? undefined : files.find(f => relativePath(f) == relativePath(path));
+    const origin = origins.get(path);
+    // changed in its place, the file of an extension would get no more updates
+    const shipped = origin?.state == "used";
+    const canExtend = /\.(network|netdev|link)$/.test(path);
     return (
         <Flex alignItems={{ default: 'alignItemsCenter' }}>
             <strong>{path}</strong>
             {override && <small className="network-subtle">{cockpit.format(_("overridden by $0"), override)}</small>}
-            <Button variant="link" isInline className="network-file-edit" isDisabled={!superuser.allowed}
-                    onClick={() => Dialogs.show(<FileDialog path={override ?? path} onDone={refresh} />)}>
-                {isWritable(override ?? path) ? _("Edit") : _("Override")}
-            </Button>
-            {isWritable(path) &&
+            {origin && (shipped
+                ? <Label isCompact className="network-file-shipped">{cockpit.format(_("from the extension $0"), origin.extension)}</Label>
+                : <Label isCompact color="orange" className="network-file-changed" onClick={() => cockpit.jump("/machined/extensions")}>
+                    {cockpit.format(_("in place of the file of the extension $0"), origin.extension)}
+                </Label>)}
+            {shipped && canExtend &&
+                <Button variant="link" isInline className="network-file-extend" isDisabled={!superuser.allowed}
+                        onClick={() => Dialogs.show(<FileDialog dropinFor={path} onDone={refresh} />)}>
+                    {_("Add drop-in")}
+                </Button>}
+            {!shipped &&
+                <Button variant="link" isInline className="network-file-edit" isDisabled={!superuser.allowed}
+                        onClick={() => Dialogs.show(<FileDialog path={override ?? path} onDone={refresh} />)}>
+                    {isWritable(override ?? path) ? _("Edit") : _("Override")}
+                </Button>}
+            {isWritable(path) && !origin &&
                 <Button variant="link" isInline isDanger className="network-file-delete" isDisabled={!superuser.allowed}
                         onClick={() => Dialogs.show(<RemoveFileDialog path={path} {...(link ? { link } : {})} onDone={refresh} />)}>
                     {_("Delete")}
@@ -262,12 +286,12 @@ const NmConfiguration = ({ link }: { link: Link }) => {
     );
 };
 
-const LinkConfiguration = ({ link, files, refresh }: { link: Link, files: string[], refresh: () => void }) => (
+const LinkConfiguration = ({ link, files, origins, refresh }: { link: Link, files: string[], origins: Origins, refresh: () => void }) => (
     <Stack hasGutter className="network-link-files">
         {managerOf(link) == "NetworkManager" && <NmConfiguration link={link} />}
         {[...link.files, ...portFiles(link, files)].map(path => (
             <div key={path} data-file={path}>
-                <FileActions path={path} link={link} files={files} refresh={refresh} />
+                <FileActions path={path} link={link} files={files} origins={origins} refresh={refresh} />
                 <Loaded load={() => readFile(path)} deps={path + link.setupState + changes} />
             </div>
         ))}
@@ -278,7 +302,7 @@ const LinkConfiguration = ({ link, files, refresh }: { link: Link, files: string
  * is not there now, overridden by another file, or not read until the next
  * boot, as a .link file is.
  */
-const FilesCard = ({ files, refresh }: { files: string[], refresh: () => void }) => (
+const FilesCard = ({ files, origins, refresh }: { files: string[], origins: Origins, refresh: () => void }) => (
     <Card id="network-files" className="ct-card">
         <CardHeader>
             <CardTitle component="h2">{_("Configuration files that no interface uses now")}</CardTitle>
@@ -287,7 +311,7 @@ const FilesCard = ({ files, refresh }: { files: string[], refresh: () => void })
             <Stack hasGutter className="network-link-files">
                 {files.map(path => (
                     <div key={path} data-file={path}>
-                        <FileActions path={path} files={files} refresh={refresh} />
+                        <FileActions path={path} files={files} origins={origins} refresh={refresh} />
                     </div>
                 ))}
             </Stack>
@@ -337,7 +361,7 @@ const LinkRoutes = ({ link }: { link: Link }) => {
 function linkRow(link: Link, rates: Rates, shared: Shared): ListingTableRowProps {
     const tabs: NonNullable<React.ComponentProps<typeof ListingPanel>["tabRenderers"]> = [
         { name: _("Details"), renderer: LinkDetails, data: { link, ...shared } },
-        { name: _("Configuration"), renderer: LinkConfiguration, data: { link, files: shared.files, refresh: shared.refresh } },
+        { name: _("Configuration"), renderer: LinkConfiguration, data: { link, files: shared.files, origins: shared.origins, refresh: shared.refresh } },
         { name: _("Routes"), renderer: LinkRoutes, data: { link } },
     ];
     if (link.leases)
@@ -402,7 +426,7 @@ const RulesCard = ({ rules }: { rules: Rule[] }) => (
 
 export const NetworkApp = () => {
     useEvent(superuser, "changed");
-    const { links, managers, rules, files, rates, problem, refresh } = useNetwork();
+    const { links, managers, rules, files, origins, rates, problem, refresh } = useNetwork();
 
     if (links === null) {
         return (
@@ -419,17 +443,18 @@ export const NetworkApp = () => {
     const shown = links.filter(l => l.type != "loopback");
     return (
         <WithDialogs>
-            <NetworkPage links={shown} files={files} unused={unusedFiles(files, links)} rates={rates} problem={problem}
+            <NetworkPage links={shown} files={files} origins={origins} unused={unusedFiles(files, links)} rates={rates} problem={problem}
                          managers={managers} rules={rules} refresh={refresh} />
         </WithDialogs>
     );
 };
 
 const NetworkPage = ({
-    links: shown, files, unused, rates, problem, managers, rules, refresh
+    links: shown, files, origins, unused, rates, problem, managers, rules, refresh
 }: {
     links: Link[],
     files: string[],
+    origins: Origins,
     unused: string[],
     rates: Rates,
     problem: string | null,
@@ -438,7 +463,7 @@ const NetworkPage = ({
     refresh: () => void
 }) => {
     const Dialogs = useDialogs();
-    const shared = { links: shown, files, refresh };
+    const shared = { links: shown, files, origins, refresh };
     // bridges, bonds, VLANs and files are made for systemd-networkd only
     const actions = managers.networkd && (
         <Flex>
@@ -480,7 +505,7 @@ const NetworkPage = ({
                                links={shown.filter(l => managerOf(l) == "")}
                                empty={_("No other interfaces")} />
                     {rules.length > 0 && <RulesCard rules={rules} />}
-                    {unused.length > 0 && <FilesCard files={unused} refresh={refresh} />}
+                    {unused.length > 0 && <FilesCard files={unused} origins={origins} refresh={refresh} />}
                 </Stack>
             </PageSection>
         </Page>

@@ -27,7 +27,7 @@ import {
 const _ = cockpit.gettext;
 
 /* Run what a dialog is for: it closes when that worked, and says why not otherwise */
-function useAction(onDone: () => void) {
+export function useAction(onDone: () => void) {
     const Dialogs = useDialogs();
     const [error, setError] = useState<string | null>(null);
     const [inProgress, setInProgress] = useState(false);
@@ -162,7 +162,7 @@ export const AddDialog = ({ onDone }: { onDone: () => void }) => {
                             <FormSelectOption value="confext" label={_("Configuration: /etc")} />
                         </FormSelect>
                         {extensionClass == "confext" &&
-                            <FormHelper variant="warning" helperText={_("/etc is read-only for as long as a configuration extension is merged")} />}
+                            <FormHelper variant="warning" helperText={_("/etc is read-only for as long as a configuration extension is merged, unless this host keeps changes to it apart, as Mutable= in confext.conf says")} />}
                     </FormGroup>
                     <FormGroup fieldId="extensions-add-dialog-verify" label={_("Verification")}>
                         <FormSelect id="extensions-add-dialog-verify" value={verify}

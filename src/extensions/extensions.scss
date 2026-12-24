@@ -13,3 +13,15 @@
 .extensions-dialog-alert {
     margin-block-end: var(--pf-t--global--spacer--md);
 }
+
+.extensions-files-filter {
+    max-inline-size: 30rem;
+}
+
+.extensions-diff {
+    max-block-size: 20rem;
+    overflow: auto;
+    margin-block-start: var(--pf-t--global--spacer--sm);
+    font-family: var(--pf-t--global--font--family--mono);
+    font-size: var(--pf-t--global--font--size--body--sm);
+}

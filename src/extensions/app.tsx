@@ -28,13 +28,15 @@ import { useEvent } from "hooks";
 import { superuser } from "superuser.js";
 import { distanceToNow } from 'timeformat';
 
-import { errorMessage } from '../helpers';
+import { errorMessage, logDebug } from '../helpers';
 import {
     type Component, type Extension, type ExtensionStore,
     OWN_NAME, checkForUpdate, componentOf, filesOf, isPending, maskDurations, mismatch, readComponents, readExtensions,
     refreshExtensions, turnOn, updateComponent, versionOf,
 } from '../machinedApi/extensions';
+import { type EtcLayers, type Shipped, type ShippedFile, hiddenCount, readLayers, readShipped } from '../machinedApi/extensionfiles';
 import { AddDialog, RemoveDialog, TurnOffDialog } from './dialogs';
+import { Files } from './files';
 
 const _ = cockpit.gettext;
 
@@ -42,7 +44,24 @@ const REFRESH_INTERVAL = 10000;
 
 superuser.reload_page_on_change();
 
-interface Known { store: ExtensionStore, components: Component[] }
+interface Known {
+    store: ExtensionStore;
+    components: Component[];
+    /* How /etc is put together, and what is in use of each configuration extension */
+    layers: EtcLayers | null;
+    shipped: Shipped;
+}
+
+async function readEtc(extensions: Extension[]): Promise<{ layers: EtcLayers | null, shipped: Shipped }> {
+    try {
+        const layers = await readLayers();
+        return { layers, shipped: layers && superuser.allowed ? await readShipped(layers, extensions) : new Map() };
+    } catch (ex) {
+        // the rest of the page does not need it
+        logDebug("cannot tell which files of /etc are in use", ex);
+        return { layers: null, shipped: new Map() };
+    }
+}
 
 function useExtensions() {
     const [known, setKnown] = useState<Known | null>(null);
@@ -53,10 +72,10 @@ function useExtensions() {
         const turn = ++latest.current;
         try {
             const store = await readExtensions();
-            const components = await readComponents(store.extensions);
+            const [components, etc] = await Promise.all([readComponents(store.extensions), readEtc(store.extensions)]);
             // only the newest look counts, however long the others take
             if (turn == latest.current) {
-                setKnown({ store, components });
+                setKnown({ store, components, ...etc });
                 setProblem(null);
             }
         } catch (ex) {
@@ -74,13 +93,23 @@ function useExtensions() {
     return { known, problem, refresh };
 }
 
-const State = ({ extension, store }: { extension: Extension, store: ExtensionStore }) => {
+const State = ({ extension, store, files }: { extension: Extension, store: ExtensionStore, files: ShippedFile[] | null | undefined }) => {
     if (!extension.path)
         return <Label color="orange">{_("Removed, still merged")}</Label>;
     if (extension.masks.length > 0)
         return extension.merged ? <Label color="orange">{_("Off, still merged")}</Label> : <Label color="grey">{_("Off")}</Label>;
-    if (extension.merged)
-        return <Label color="green">{_("Merged")}</Label>;
+    if (extension.merged) {
+        const hidden = hiddenCount(files);
+        return (
+            <Flex columnGap={{ default: 'columnGapXs' }}>
+                <Label color="green">{_("Merged")}</Label>
+                {hidden > 0 &&
+                    <Label color="orange" className="extensions-hidden">
+                        {cockpit.format(cockpit.ngettext("$0 file changed on this host", "$0 files changed on this host", hidden), hidden)}
+                    </Label>}
+            </Flex>
+        );
+    }
     if (mismatch(extension, store.host))
         return <Label color="red">{_("Not for this host")}</Label>;
     return <Label color="orange">{_("Not merged")}</Label>;
@@ -125,7 +154,7 @@ type Updates = Record<string, { version: string | null } | { error: string }>;
 
 const ExtensionsPage = ({ known, problem, refresh }: { known: Known, problem: string | null, refresh: () => Promise<void> }) => {
     const Dialogs = useDialogs();
-    const { store, components } = known;
+    const { store, components, layers, shipped } = known;
     const [busy, setBusy] = useState<string | null>(null);
     const [failure, setFailure] = useState<{ title: string, detail: string } | null>(null);
     const [updates, setUpdates] = useState<Updates>({});
@@ -178,6 +207,7 @@ const ExtensionsPage = ({ known, problem, refresh }: { known: Known, problem: st
         const update = component && updates[component.name];
         const off = extension.masks.length > 0;
         const removable = filesOf(extension).length > 0;
+        const files = extension.class == "confext" && extension.merged ? shipped.get(extension.name) : undefined;
 
         let updateText: React.ReactNode = null;
         if (component && update && "version" in update && update.version) {
@@ -200,7 +230,7 @@ const ExtensionsPage = ({ known, problem, refresh }: { known: Known, problem: st
                 { title: extension.name, header: true, props: { modifier: "breakWord" } },
                 { title: extension.class == "sysext" ? _("System") : _("Configuration") },
                 { title: versionOf(extension) ?? component?.version ?? "" },
-                { title: <State extension={extension} store={store} /> },
+                { title: <State extension={extension} store={store} files={files} /> },
                 { title: updateText },
                 {
                     title: (
@@ -232,7 +262,10 @@ const ExtensionsPage = ({ known, problem, refresh }: { known: Known, problem: st
                     props: { className: "pf-v6-c-table__action" },
                 },
             ],
-            expandedContent: <ListingPanel tabRenderers={[{ name: _("Details"), renderer: Details, data: { extension, store, component } }]} />,
+            expandedContent: <ListingPanel tabRenderers={[
+                { name: _("Details"), renderer: Details, data: { extension, store, component } },
+                ...extension.path ? [{ name: _("Files"), renderer: Files, data: { extension, layers, shipped: files, onDone: refresh } }] : [],
+            ]} />,
             props: { key, ...({ "data-row-id": key, "data-row-name": extension.name } as object) },
         };
     });
@@ -282,11 +315,11 @@ const ExtensionsPage = ({ known, problem, refresh }: { known: Known, problem: st
                         </Alert>}
                     <Card id="extensions-list" className="ct-card">
                         <CardHeader actions={{ actions }}>
-                            <CardTitle component="h2">{_("System extensions")}</CardTitle>
+                            <CardTitle component="h2">{_("Extensions")}</CardTitle>
                         </CardHeader>
                         <CardBody>
                             <ListingTable variant="compact"
-                                          aria-label={_("System extensions")}
+                                          aria-label={_("Extensions")}
                                           emptyCaption={_("No extensions are installed")}
                                           columns={[
                                               _("Name"), _("Type"), _("Version"), _("State"), _("Updates"),

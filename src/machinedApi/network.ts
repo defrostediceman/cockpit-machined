@@ -10,6 +10,7 @@ import cockpit from 'cockpit';
 
 import { errorMessage, logDebug } from '../helpers';
 import { type Persistence, withRollback } from '../shared/rollback';
+import { readOrigins } from './extensionfiles';
 
 const _ = cockpit.gettext;
 
@@ -544,6 +545,14 @@ export async function applyChanges(changes: FileChange[], options: ChangeOptions
         throw new Error(_("Not a name for an interface"));
     if (!changes.every(c => isWritable(c.path)))
         throw new Error(_("Not a file of systemd-networkd that can be changed here"));
+
+    // a file here in its place would hide what every update brings
+    const origins = await readOrigins().catch(ex => { logDebug("cannot tell where files are from", ex); return null });
+    for (const { path } of changes) {
+        const origin = origins?.get(path);
+        if (origin?.state == "used")
+            throw new Error(cockpit.format(_("$0 comes from the extension $1. Changed here, it would not get the updates of $1 any more. Add a drop-in for it instead."), path, origin.extension));
+    }
 
     await withRollback({
         owner: "cockpit-machined",

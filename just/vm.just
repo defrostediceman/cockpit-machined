@@ -289,6 +289,13 @@ vm-check *args:
     systemctl stop 'cmtest-*' 2>/dev/null
     rm -rf /etc/systemd/system/cmtest-* /etc/systemd/system/systemd-timedated.service.d/cmtest.conf
     rmdir /etc/systemd/system/systemd-timedated.service.d 2>/dev/null
+    if ls -d /var/lib/confexts/cmtest-* >/dev/null 2>&1 || systemd-confext status --json=short | grep -q cmtest-; then
+        systemd-confext unmerge 2>/dev/null
+        rm -rf /var/lib/confexts/cmtest-* /run/confexts/cmtest-* /etc/systemd/confext.conf.d/cmtest.conf
+        [ ! -e /var/lib/extensions.mutable/cmtest ] || rm -rf /var/lib/extensions.mutable
+        systemd-confext refresh 2>/dev/null
+        networkctl reload
+    fi
     if ls -d /var/lib/extensions/cmtest-* >/dev/null 2>&1 || systemd-sysext status --json=short | grep -q cmtest-; then
         rm -rf /etc/extensions/cmtest-* /run/extensions/cmtest-* /var/lib/extensions/cmtest-* /var/lib/extensions.d/cmtest-* /etc/sysupdate.cmtest.d
         systemd-sysext refresh 2>/dev/null
@@ -325,6 +332,7 @@ vm-check *args:
             /etc/systemd/system/systemd-vmspawn@cmtest-* /var/lib/cockpit-machined/images/cmtest-* /var/lib/cockpit-machined/disks/cmtest-* \
             /var/tmp/cmtest-* /run/cockpit-machined/downloads/cmtest-* /etc/extensions/cmtest-* /run/extensions/cmtest-* \
             /var/lib/extensions/cmtest-* /var/lib/extensions.d/cmtest-* /etc/sysupdate.cmtest.d /usr/share/cmtest \
+            /var/lib/confexts/cmtest-* /run/confexts/cmtest-* /etc/systemd/confext.conf.d/cmtest.conf /var/lib/extensions.mutable/cmtest /etc/cmtest \
             /etc/systemd/system/cmtest-* /etc/systemd/system/systemd-timedated.service.d/cmtest.conf 2>/dev/null
         machinectl list --no-legend 2>/dev/null | awk '$1 ~ /^cmtest-/ {print "machine " $1}'
         printf '%s\n' "$units" | sed '/^$/d; s/ .*//'
@@ -923,6 +931,42 @@ vm-check *args:
         page text.mjs add
         merged "a download with a checksum is merged" cmtest-web web
         web
+
+        note "a configuration extension, and the files that the host has in place of its own"
+        vm bash -s <<'EOF' || die "the configuration extension could not be made"
+    set -e
+    [ ! -e /var/lib/extensions.mutable ] || { echo "this host has a writable layer already" >&2; exit 1; }
+    d=/run/cmtest/ext/cmtest-conf/etc
+    mkdir -p $d/extension-release.d $d/cmtest/gone $d/cmtest/again $d/systemd/network /var/lib/confexts /var/lib/extensions.mutable/etc /etc/systemd/confext.conf.d
+    touch /var/lib/extensions.mutable/cmtest
+    echo ID=_any > $d/extension-release.d/extension-release.cmtest-conf
+    for f in kept changed deleted gone/one gone/two again/one; do echo "shipped $f" > $d/cmtest/$f; done
+    printf '[Match]\nName=cmtest-cx0\n\n[Network]\nAddress=172.31.229.1/24\n' > $d/systemd/network/30-cmtest-cx.network
+    chcon -R --reference=/etc/systemd ${d%/etc}
+    chcon --reference=/etc $d /var/lib/extensions.mutable/etc
+    truncate -s 4M /var/lib/confexts/cmtest-conf.raw
+    mkfs.ext4 -q -d ${d%/etc} /var/lib/confexts/cmtest-conf.raw
+    printf '[ConfExt]\nMutable=auto\n' > /etc/systemd/confext.conf.d/cmtest.conf
+    systemd-confext refresh
+    echo "local changed" > /etc/cmtest/changed
+    rm -r /etc/cmtest/deleted /etc/cmtest/gone /etc/cmtest/again
+    mkdir /etc/cmtest/again
+    networkctl reload
+    ip link add cmtest-cx0 type dummy
+    ip link set cmtest-cx0 up
+    EOF
+        soon "cmtest-cx0 uses the file of the extension" 'networkctl status cmtest-cx0 | grep -q /etc/systemd/network/30-cmtest-cx.network'
+        page text.mjs "conffiles confback"
+        host "the file of the extension is back, and the others are as they were" \
+            'grep -qx "shipped changed" /etc/cmtest/changed && ! ls /var/lib/extensions.mutable/etc/cmtest/changed 2>/dev/null && ! ls /etc/cmtest/deleted 2>/dev/null && ! ls /etc/cmtest/gone 2>/dev/null'
+        page text.mjs confdir
+        host "a deleted directory is back as a whole" 'grep -qx "shipped gone/one" /etc/cmtest/gone/one && grep -qx "shipped gone/two" /etc/cmtest/gone/two'
+        absent "nothing is left of the work" "/var/lib/extensions.mutable/.cockpit-machined* /run/cockpit-machined-diff*"
+        page tnetw.mjs shippedfile
+        soon "a drop-in goes beside the file of the extension, which stays in use" \
+            'ip -br addr show cmtest-cx0 | grep 172.31.229.1/24 | grep -q 172.31.228.1/24 && ls /etc/systemd/network/30-cmtest-cx.network.d/50-local.conf >/dev/null && ! ls /var/lib/extensions.mutable/etc/systemd/network/30-cmtest-cx.network 2>/dev/null'
+        vm 'echo "# local" >> /etc/systemd/network/30-cmtest-cx.network' < /dev/null
+        page tnetw.mjs changedfile
     }
 
     units() {

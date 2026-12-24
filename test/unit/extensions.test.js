@@ -24,8 +24,8 @@ const status = (...names) => JSON.stringify([
     { hierarchy: "/opt", extensions: [], since: null },
     { hierarchy: "/usr", extensions: names, since: names.length ? 1000000000 : null },
 ]);
-const listing = (entries, { sysext = status(), confext = status(), machine = "x86_64" } = {}) =>
-    [machine, OS, sysext, confext, ...entries.flat()].map(field => field + "\x1e").join("");
+const listing = (entries, { sysext = status(), confext = status(), marks = "", machine = "x86_64" } = {}) =>
+    [machine, OS, sysext, confext, marks, "", ...entries.flat()].map(field => field + "\x1e").join("");
 const entry = (cls, file, kind = "raw", { target = file, changed = "900.5" } = {}) => [cls, file, target, kind, "4096", changed];
 
 const extension = (changes = {}) => ({
@@ -112,6 +112,16 @@ describe("what is there", () => {
         assert.equal(mismatch(extensions[0], host), null);
         assert.equal(isPending(extensions[0], store()), false);
     });
+});
+
+test("the time of a merge into a writable layer is that of the mark of systemd", () => {
+    const read = marks => {
+        const found = parseListing(listing([entry("sysext", "/var/lib/extensions/tools.raw", "raw", { changed: "1500" })], { sysext: status("tools"), marks }));
+        return [found.since.sysext, isPending(found.extensions[0], found)];
+    };
+    assert.deepEqual(read(""), [1000, true]);
+    assert.deepEqual(read("1400.5\n1600.25\n"), [1600.25, false]);
+    assert.equal(parseListing(listing([], { marks: "1600\n" })).since.sysext, null);
 });
 
 describe("does it fit the host", () => {

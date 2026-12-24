@@ -1,6 +1,6 @@
-# System extensions
+# Extensions
 
-The "System extensions" page manages images that systemd merges into the
+The "Extensions" page manages images that systemd merges into the
 running system: `systemd-sysext` into `/usr` and `/opt`, `systemd-confext`
 into `/etc`. On image-based hosts they add software without a new image.
 
@@ -13,6 +13,7 @@ into `/etc`. On image-based hosts they add software without a new image.
 - Checks for updates and installs them, for extensions that a
   `systemd-sysupdate` component keeps.
 - Adds one from a URL, and removes one.
+- Lists the files of each, and which of those in `/etc` this host has changed.
 
 ## Turning one off
 
@@ -24,8 +25,9 @@ name, where systemd looks first, hides the image:
 | System extension | `/etc/extensions/NAME` | `/run/extensions/NAME` |
 | Configuration extension | not possible | `/run/confexts/NAME` |
 
-`/etc` is read-only while a configuration extension is merged, so a system
-extension can only be turned off until the next boot then.
+`/etc` is read-only while a configuration extension is merged, unless it has
+a [writable layer](#changed-files-in-etc). Without one, a system extension can
+only be turned off until the next boot then.
 
 The page can be part of an extension itself. If you turn off
 `cockpit-machined`, the page goes away. To get it back:
@@ -33,6 +35,31 @@ The page can be part of an extension itself. If you turn off
 ```sh
 sudo rmdir /etc/extensions/cockpit-machined && sudo systemd-sysext refresh
 ```
+
+## Changed files in /etc
+
+A host can keep its own changes to `/etc` while configuration extensions are
+merged: with `Mutable=auto` in `/etc/systemd/confext.conf`, in the section
+`[ConfExt]`, and a directory `/var/lib/extensions.mutable/etc`.
+
+A file that is changed or deleted that way stays as the host has it, whatever
+an update of the extension brings. The "Files" tab says so for each file, and
+the list counts them:
+
+| State | |
+| --- | --- |
+| In use | `/etc` has the file of the extension |
+| Changed, copied | The host has its own file, with other or the same content |
+| Deleted | Deleted on the host, alone or with its directory |
+| Replaced | Something else is there, or its directory was made anew |
+
+"Restore" deletes the change of the host, after showing what is lost, and
+merges the extensions again. A directory that was deleted comes back as a
+whole. What was replaced has to be sorted out by hand.
+
+To change a file without losing its updates, use a drop-in where the program
+has them. The [Networking](networking.md) page does that for the files of
+systemd-networkd.
 
 ## Updates
 
