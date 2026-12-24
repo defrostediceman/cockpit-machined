@@ -58,6 +58,43 @@ export interface Link {
     files: string[];
     /* null when it does not run a DHCP server */
     leases: Lease[] | null;
+    /* What NetworkManager has for it, when NetworkManager runs */
+    nm?: NmDevice;
+}
+
+/* An interface as NetworkManager sees it */
+export interface NmDevice {
+    /* Its object on D-Bus */
+    path: string;
+    managed: boolean;
+    /* NM_DEVICE_STATE_*: 10 unmanaged, 30 disconnected, 100 activated, ... */
+    state: number;
+    /* The connection that is active on it, or null */
+    connection: NmConnection | null;
+}
+
+export interface NmConnection {
+    /* The settings object on D-Bus */
+    path: string;
+    uuid: string;
+    id: string;
+    /* 802-3-ethernet, 802-11-wireless, bridge, ... */
+    type: string;
+    /* Where it is kept, "" when nowhere */
+    file: string;
+    /* Changed since it was last written, or never written */
+    unsaved: boolean;
+}
+
+/* Which of the two configures an interface: systemd-networkd with a
+ * .network file, NetworkManager with a connection, or none of them
+ */
+export type Manager = "networkd" | "NetworkManager" | "";
+
+export function managerOf(link: Link): Manager {
+    if (link.managed)
+        return "networkd";
+    return link.nm?.managed && link.nm.connection ? "NetworkManager" : "";
 }
 
 const hex = (bytes: unknown) => Array.isArray(bytes)
@@ -126,6 +163,183 @@ export async function listLinks(): Promise<Link[]> {
             }))
             : null,
     }));
+}
+
+interface IpLink {
+    ifindex: number;
+    ifname: string;
+    flags?: string[];
+    mtu?: number;
+    link_type?: string;
+    address?: string;
+    master?: string;
+    linkinfo?: { info_kind?: string };
+    addr_info?: { family?: string, local?: string, prefixlen?: number, scope?: string, dynamic?: boolean }[];
+}
+
+/* The interfaces as the kernel has them, from "ip -j -d address show":
+ * for a host where systemd-networkd does not run.  Nothing is managed by
+ * it then, and states are said the way it would.
+ */
+export function linksFromIp(output: string): Link[] {
+    const raw: IpLink[] = JSON.parse(output || "[]");
+    const indexOf = new Map(raw.map(l => [l.ifname, l.ifindex]));
+    return raw.map(l => {
+        const flags = l.flags ?? [];
+        const addresses = (l.addr_info ?? []).filter(a => a.local).map(a => ({
+            address: a.local as string,
+            prefix: a.prefixlen ?? 0,
+            scope: a.scope ?? "",
+            source: a.dynamic ? "dynamic" : "",
+            permanent: !a.dynamic,
+        }));
+        let operationalState = "carrier";
+        if (!flags.includes("UP"))
+            operationalState = "off";
+        else if (flags.includes("NO-CARRIER"))
+            operationalState = "no-carrier";
+        else if (addresses.some(a => a.scope == "global"))
+            operationalState = "routable";
+        return {
+            index: l.ifindex,
+            name: l.ifname,
+            type: l.link_type == "none" ? "" : l.link_type ?? "",
+            kind: l.linkinfo?.info_kind ?? "",
+            managed: false,
+            setupState: "",
+            operationalState,
+            mac: l.link_type == "ether" ? l.address ?? "" : "",
+            mtu: l.mtu ?? 0,
+            driver: "",
+            model: "",
+            addresses,
+            dns: [],
+            networkFile: "",
+            master: l.master ? indexOf.get(l.master) ?? 0 : 0,
+            files: [],
+            leases: null,
+        };
+    });
+}
+
+export async function networkdRuns(): Promise<boolean> {
+    return cockpit.spawn(["systemctl", "is-active", "--quiet", "systemd-networkd.service"], { err: "ignore" })
+            .then(() => true, () => false);
+}
+
+/* What the page lists: from systemd-networkd when it runs, or else from
+ * the kernel
+ */
+export async function listAllLinks(): Promise<{ links: Link[], networkd: boolean }> {
+    if (await networkdRuns())
+        return { links: await listLinks(), networkd: true };
+    return { links: linksFromIp(await cockpit.spawn(["ip", "-j", "-d", "address", "show"], { err: "message" })), networkd: false };
+}
+
+/* A route that the kernel has now, whoever put it there */
+export interface LiveRoute {
+    destination: string;
+    gateway: string;
+    metric: string;
+    table: string;
+    scope: string;
+    /* kernel, static, dhcp, ra, boot, ... */
+    protocol: string;
+    /* unicast, blackhole, unreachable, ... */
+    type: string;
+}
+
+interface IpRoute {
+    dst?: string, gateway?: string, metric?: number, table?: string, scope?: string, protocol?: string, type?: string,
+}
+
+/* The routes of "ip -j route show table all", without those of the table
+ * "local": the kernel keeps the addresses of the host there.
+ */
+export function liveRoutes(...outputs: string[]): LiveRoute[] {
+    return outputs.flatMap(output => JSON.parse(output || "[]") as IpRoute[])
+            .filter(r => r.table != "local" && r.dst)
+            .map(r => ({
+                destination: r.dst == "default" ? "default" : r.dst as string,
+                gateway: r.gateway ?? "",
+                metric: r.metric === undefined ? "" : String(r.metric),
+                table: r.table ?? "main",
+                scope: r.scope ?? "global",
+                protocol: r.protocol ?? "",
+                type: r.type ?? "unicast",
+            }));
+}
+
+export async function readRoutes(name: string): Promise<LiveRoute[]> {
+    const show = (family: string) => cockpit.spawn(["ip", "-j", family, "route", "show", "table", "all", "dev", name], { err: "message" });
+    return liveRoutes(await show("-4"), await show("-6"));
+}
+
+/* A rule of policy routing */
+export interface Rule {
+    family: "IPv4" | "IPv6";
+    priority: number;
+    from: string;
+    to: string;
+    /* in or out on an interface */
+    iif: string;
+    oif: string;
+    table: string;
+    /* what is not said above, as ip-rule writes it */
+    more: string;
+}
+
+interface IpRule {
+    priority?: number,
+    src?: string,
+    srclen?: number,
+    dst?: string,
+    dstlen?: number,
+    iif?: string,
+    oif?: string,
+    table?: string,
+    action?: string,
+    fwmark?: string,
+    fwmask?: string,
+    l3mdev?: boolean,
+    not?: boolean,
+    ipproto?: string,
+    protocol?: string,
+}
+
+/* The rules that are there besides the three that every host has */
+export function customRules(output4: string, output6: string): Rule[] {
+    const DEFAULTS = [[0, "local"], [32766, "main"], [32767, "default"]];
+    const read = (output: string, family: Rule["family"]) => (JSON.parse(output || "[]") as IpRule[]).map(r => {
+        const prefixed = (address: string | undefined, length: number | undefined) =>
+            !address || address == "all" ? "" : length === undefined ? address : `${address}/${length}`;
+        const more = [
+            r.not ? "not" : "",
+            r.fwmark ? "fwmark " + r.fwmark + (r.fwmask ? "/" + r.fwmask : "") : "",
+            r.ipproto ? "ipproto " + r.ipproto : "",
+            r.l3mdev ? "l3mdev" : "",
+            r.action && r.action != "to_tbl" ? r.action : "",
+            r.protocol ? "proto " + r.protocol : "",
+        ].filter(Boolean).join(" ");
+        return {
+            family,
+            priority: r.priority ?? 0,
+            from: prefixed(r.src, r.srclen),
+            to: prefixed(r.dst, r.dstlen),
+            iif: r.iif ?? "",
+            oif: r.oif ?? "",
+            table: r.table ?? "",
+            more,
+        };
+    });
+    const standard = (r: Rule) => DEFAULTS.some(([priority, table]) => r.priority == priority && r.table == table) &&
+        !r.from && !r.to && !r.iif && !r.oif && !r.more;
+    return [...read(output4, "IPv4"), ...read(output6, "IPv6")].filter(r => !standard(r));
+}
+
+export async function readRules(): Promise<Rule[]> {
+    const show = (family: string) => cockpit.spawn(["ip", "-j", family, "rule", "show"], { err: "message" });
+    return customRules(await show("-4"), await show("-6"));
 }
 
 /* Bytes received and sent so far, by the name of the interface */
@@ -538,7 +752,27 @@ export type AddressMethod = "dhcp" | "manual" | "none";
 /* Which addresses to ask for with DHCP: "yes" is both kinds */
 export type Dhcp = "ipv4" | "ipv6" | "yes";
 
-export interface Route { destination: string, gateway: string }
+/* A route as ip-route writes it: "network [via gateway] [metric N]
+ * [table T] [scope S] [onlink]".  What is not set is left out.
+ */
+export interface Route {
+    destination: string;
+    gateway: string;
+    metric?: string;
+    /* A number, or a name such as "main" */
+    table?: string;
+    /* global, site, link or host */
+    scope?: string;
+    /* The gateway is reached on the link, whatever its address */
+    onlink?: boolean;
+    /* What the route has besides, and there is no field for: "Key=Value"
+     * of a [Route] section, or route attributes of NetworkManager.  It is
+     * written again as it was.
+     */
+    extra?: string[];
+}
+
+export const ROUTE_SCOPES = ["global", "site", "link", "host"];
 
 export interface LinkSettings {
     method: AddressMethod;
@@ -694,9 +928,47 @@ export function parseRoutes(text: string): Route[] {
             route.destination = entry.value;
         else if (entry.key == "Gateway")
             route.gateway = entry.value;
+        else if (entry.key == "Metric")
+            route.metric = entry.value;
+        else if (entry.key == "Table")
+            route.table = entry.value;
+        else if (entry.key == "Scope")
+            route.scope = entry.value;
+        else if (entry.key == "GatewayOnLink" && ["yes", "no"].includes(truth(entry.value)))
+            route.onlink = truth(entry.value) == "yes";
+        else
+            route.extra = [...route.extra ?? [], `${entry.key}=${entry.value}`];
         routes.set(entry.index, route);
     }
-    return [...routes.values()].filter(r => r.destination);
+    return [...routes.values()].filter(r => r.destination).map(r => r.onlink === false ? withoutKey(r, "onlink") : r);
+}
+
+const withoutKey = <T extends object>(object: T, key: keyof T): T => {
+    const copy = { ...object };
+    delete copy[key];
+    return copy;
+};
+
+/* The lines of a [Route] section */
+export const routeLines = (route: Route) => [
+    "Destination=" + route.destination,
+    ...route.gateway ? ["Gateway=" + route.gateway] : [],
+    ...route.metric ? ["Metric=" + route.metric] : [],
+    ...route.table ? ["Table=" + route.table] : [],
+    ...route.scope ? ["Scope=" + route.scope] : [],
+    ...route.onlink ? ["GatewayOnLink=yes"] : [],
+    ...route.extra ?? [],
+];
+
+/* What routes that were typed again had besides: the same route as before
+ * keeps it.
+ */
+export function keepRouteExtras(routes: Route[], before: Route[]): Route[] {
+    const same = (a: Route, b: Route) => a.destination == b.destination && a.gateway == b.gateway && (a.table ?? "") == (b.table ?? "");
+    return routes.map(r => {
+        const old = before.find(b => same(r, b));
+        return old?.extra?.length ? { ...r, extra: old.extra } : r;
+    });
 }
 
 const truth = (value: string) => {
@@ -805,7 +1077,7 @@ export function formatNetwork(name: string, settings: LinkSettings, kind: string
         lines.push("", "[DHCPServer]", "DNS=" + dns.join(" "));
     if (settings.method != "none") {
         for (const route of settings.routes)
-            lines.push("", "[Route]", "Destination=" + route.destination, ...(route.gateway ? ["Gateway=" + route.gateway] : []));
+            lines.push("", "[Route]", ...routeLines(route));
     }
     return lines.join("\n") + "\n";
 }
@@ -972,28 +1244,66 @@ export function validPrefixedAddress(value: string): boolean {
         Number(prefix) <= (address.includes(":") ? 128 : 32);
 }
 
-/* Routes as they are typed: "network", or "network via gateway", with
- * commas between them.  null when something else was typed.
+/* Routes as they are typed: "network [via gateway] [metric N] [table T]
+ * [scope S] [onlink]", with commas between them.  null when something else
+ * was typed.
  */
 export function parseRouteList(value: string): Route[] | null {
     const routes: Route[] = [];
     for (const entry of value.split(",").map(r => r.trim())
             .filter(Boolean)) {
-        const [destination, via, gateway, ...rest] = entry.split(/\s+/);
-        if (via === undefined)
-            routes.push({ destination, gateway: "" });
-        else if (via == "via" && gateway !== undefined && rest.length == 0)
-            routes.push({ destination, gateway });
-        else
-            return null;
+        const [destination, ...words] = entry.split(/\s+/);
+        const route: Route = { destination, gateway: "" };
+        const seen = new Set<string>();
+        while (words.length > 0) {
+            const word = words.shift() as string;
+            if (seen.has(word))
+                return null;
+            seen.add(word);
+            if (word == "onlink") {
+                route.onlink = true;
+                continue;
+            }
+            const arg = words.shift();
+            if (arg === undefined)
+                return null;
+            if (word == "via")
+                route.gateway = arg;
+            else if (word == "metric")
+                route.metric = arg;
+            else if (word == "table")
+                route.table = arg;
+            else if (word == "scope")
+                route.scope = arg;
+            else
+                return null;
+        }
+        routes.push(route);
     }
     return routes;
 }
 
 export const formatRouteList = (routes: Route[]) =>
-    routes.map(r => r.destination + (r.gateway ? " via " + r.gateway : "")).join(", ");
+    routes.map(r => [
+        r.destination,
+        ...r.gateway ? ["via", r.gateway] : [],
+        ...r.metric ? ["metric", r.metric] : [],
+        ...r.table ? ["table", r.table] : [],
+        ...r.scope ? ["scope", r.scope] : [],
+        ...r.onlink ? ["onlink"] : [],
+    ].join(" ")).join(", ");
 
-const routesHint = () => _("Networks with prefix length and where to send them, such as 10.0.0.0/8 via 192.168.1.1");
+export function validRoute(route: Route): boolean {
+    const v6 = route.destination.includes(":");
+    return validPrefixedAddress(route.destination) &&
+        (!route.gateway || (validAddress(route.gateway) && route.gateway.includes(":") == v6)) &&
+        (route.metric === undefined || (/^\d{1,10}$/.test(route.metric) && Number(route.metric) < 2 ** 32)) &&
+        (route.table === undefined || /^(\d{1,10}|[A-Za-z][A-Za-z0-9_-]{0,31})$/.test(route.table)) &&
+        (route.scope === undefined || ROUTE_SCOPES.includes(route.scope)) &&
+        !(route.onlink && !route.gateway);
+}
+
+export const routesHint = () => _("Networks with prefix length and where to send them, such as 10.0.0.0/8 via 192.168.1.1 metric 100. Also table, scope (global, site, link, host) and onlink.");
 
 /* What is wrong with settings, by the field of the dialog that it is in.
  * Only what ends up in a file is looked at.
@@ -1009,7 +1319,7 @@ export function settingsErrors(settings: LinkSettings): Record<string, string> {
     if (settings.method != "none") {
         if (!settings.dns.every(validAddress))
             errors.dns = _("IP addresses, separated by commas");
-        if (!settings.routes.every(r => validPrefixedAddress(r.destination) && (!r.gateway || validAddress(r.gateway))))
+        if (!settings.routes.every(validRoute))
             errors.routes = routesHint();
     }
     if (!settings.ports.every(validLinkPattern))
@@ -1038,14 +1348,18 @@ export interface LinkForm {
 /* Turn what was typed into settings, or say what is wrong with it, by
  * field.  "create" is the kind of interface to make, "kind" what the
  * interface is or will be, and "taken" are the names that are in use.
+ * "before" are the routes as they were read: what they have besides the
+ * fields stays with them.
  */
 export function readLinkForm(
     form: LinkForm,
     create: NewLink["kind"] | null,
     kind: string,
-    taken: string[]
+    taken: string[],
+    before: Route[] = []
 ): { settings: LinkSettings | null, errors: Record<string, string> } {
-    const routes = parseRouteList(form.routes);
+    const typed = parseRouteList(form.routes);
+    const routes = typed && keepRouteExtras(typed, before);
     const settings: LinkSettings = {
         method: form.method,
         dhcp: form.dhcp,
@@ -1179,6 +1493,14 @@ export async function saveLink(
         }
     } else if (link) {
         changes.push(...await followVlans(link, persistence));
+        // the routes that were in a drop-in for the file so far are among the settings now
+        if (link.networkFile && !BOTH.some(p => link.networkFile == ourFile(p, name, ".network"))) {
+            for (const p of persistence == "permanent" ? BOTH : ["transient" as const]) {
+                const path = routesDropin(p, link.networkFile);
+                if (await readFile(path).catch(() => ""))
+                    changes.push({ path, content: null });
+            }
+        }
     }
     // Ports that are there for good do not go away with a file for until the next boot
     if (persistence == "transient") {
@@ -1222,6 +1544,114 @@ export async function saveLink(
         created: create ? [name] : [],
         takenOver: [...new Set([...(create ? [] : [name]), ...ports])].filter(foreign),
         verify: () => settle(now => linkOutcome(now, { name, created: !!create, network, port, ports })),
+    });
+}
+
+/*
+ * Routes in a drop-in
+ *
+ * When a .network file that is not of this page configures an interface and
+ * comes before a file of this page, as one that comes with the image of the
+ * host does, routes can still be added to it with a drop-in.  A drop-in
+ * cannot change or remove the routes of the file itself.  One in /etc hides
+ * one of the same name in /run, so the two have names of their own.
+ */
+const ROUTES_DROPIN: Record<Persistence, string> = { permanent: "50-cockpit-routes.conf", transient: "40-cockpit-routes.conf" };
+
+export const routesDropin = (persistence: Persistence, networkFile: string) =>
+    filePath(persistence, relativePath(networkFile) + ".d/" + ROUTES_DROPIN[persistence]);
+
+const isRoutesDropin = (path: string) => Object.values(ROUTES_DROPIN).includes(baseName(path));
+
+export const formatRoutesDropin = (routes: Route[]) =>
+    [MARK, ...routes.flatMap(r => ["", "[Route]", ...routeLines(r)])].join("\n") + "\n";
+
+export interface FoundRoutes {
+    /* The routes of this page, and where they are kept */
+    routes: Route[];
+    persistence: Persistence;
+    /* Those of the file and of its other drop-ins, which stay as they are */
+    fixed: Route[];
+    /* Whether there are routes of this page kept for good */
+    permanent: boolean;
+    /* The file is for other interfaces as well: a drop-in would give all of
+     * them the routes
+     */
+    shared: boolean;
+}
+
+/* Is a .network file for this interface alone, by its name or its MAC
+ * address, whatever else it asks for, and does no other interface use it now?
+ */
+export function fileForOne(text: string, link: Link, links: Link[]): boolean {
+    const matches = (key: string) => iniEntries(text).filter(e => e.section == "Match" && e.key == key);
+    const names = matches("Name");
+    const macs = [...matches("MACAddress"), ...matches("PermanentMACAddress")];
+    const byName = names.length == 1 && names[0].value == link.name && !/[*?[\]!\s]/.test(link.name);
+    const byMac = names.length == 0 && macs.length == 1 && !!link.mac && macs[0].value.toLowerCase() == link.mac.toLowerCase();
+    return (byName || byMac) && !links.some(l => l.name != link.name && l.networkFile == link.networkFile);
+}
+
+const sameRoute = (a: Route, b: Route) => formatRouteList([a]) == formatRouteList([b]);
+
+/* What goes into a drop-in when the routes of an interface are all that was
+ * changed; null when something else was as well, or a route of the file
+ * itself, or nothing: then the interface needs a file of its own.
+ */
+export function routesToAdd(before: LinkSettings, after: LinkSettings, found: FoundRoutes): Route[] | null {
+    const rest = ({ method, dhcp, addresses, gateway, dns, mtu, dhcpServer, nat, ports }: LinkSettings) =>
+        JSON.stringify([method, dhcp, addresses, gateway, dns, mtu, dhcpServer, nat, ports]);
+    if (found.shared || rest(before) != rest(after) || !found.fixed.every(r => after.routes.some(a => sameRoute(a, r))))
+        return null;
+    const added = after.routes.filter(r => !found.fixed.some(f => sameRoute(f, r)));
+    return formatRouteList(added) == formatRouteList(found.routes) ? null : added;
+}
+
+export async function readDropinRoutes(link: Link, links: Link[]): Promise<FoundRoutes> {
+    const read = (path: string) => readFile(path).catch(() => "");
+    const transient = await read(routesDropin("transient", link.networkFile));
+    const permanent = await read(routesDropin("permanent", link.networkFile));
+    let fixed: Route[] = [];
+    for (const path of link.files.filter(f => f == link.networkFile || dirName(f).endsWith("/" + baseName(link.networkFile) + ".d")))
+        if (!isRoutesDropin(path))
+            fixed = [...fixed, ...parseRoutes(await read(path))];
+    return {
+        // the routes of both apply: until the next boot, those of both are shown and kept
+        routes: [...parseRoutes(permanent), ...parseRoutes(transient)],
+        persistence: transient ? "transient" : "permanent",
+        fixed,
+        permanent: !!permanent,
+        shared: !fileForOne(await read(link.networkFile), link, links),
+    };
+}
+
+/* Keep the routes of this page for an interface in a drop-in for the file
+ * that configures it
+ */
+export async function saveDropinRoutes(link: Link, routes: Route[], persistence: Persistence): Promise<void> {
+    if (!link.networkFile)
+        throw new Error(cockpit.format(_("No file of systemd-networkd configures $0"), link.name));
+    if (!routes.every(validRoute))
+        throw new Error(routesHint());
+    const found = await readDropinRoutes(link, await listLinks());
+    if (found.shared) {
+        throw new Error(cockpit.format(
+            _("$0 configures $1, and other interfaces as well: they would all get the routes."), link.networkFile, link.name));
+    }
+    if (persistence == "transient" && found.permanent)
+        throw new Error(_("Routes that were added permanently can only be changed permanently"));
+    const path = routesDropin(persistence, link.networkFile);
+    const changes: FileChange[] = [{ path, content: routes.length > 0 ? formatRoutesDropin(routes) : null }];
+    // what is permanent now should not have something older on top of it
+    if (persistence == "permanent")
+        changes.push({ path: routesDropin("transient", link.networkFile), content: null });
+    await applyChanges(changes, {
+        verify: () => settle(links => {
+            const now = links.find(l => l.name == link.name);
+            if (routes.length > 0 && now && !now.files.includes(path))
+                return { problem: cockpit.format(_("systemd-networkd does not use $0 for $1"), path, link.name), wait: true };
+            return filesOutcome(links, [path]);
+        }),
     });
 }
 

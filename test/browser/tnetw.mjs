@@ -1,5 +1,6 @@
 // The networking page: changes to systemd-networkd, with throwaway cmtest-* interfaces only.
-// Steps (CMTEST_STEPS): add edit dup vlan bond look perm delmore file delfile delete, and abandon by itself.
+// Steps (CMTEST_STEPS): add edit dup vlan bond look perm delmore file delfile delete, and by themselves abandon, dropin,
+// dropclear, addroute, replace and sharedfile.
 // What the host has after them is checked from the host, by just vm-check.
 import { start, steps, hostHas } from './lib.mjs';
 const t = await start('machined/network');
@@ -147,4 +148,75 @@ await steps(t, 'netw', {
         await browser.close();
         return 'browser closed with the change on the host';
     },
+    // an interface of a file of the image that comes first: routes go into a drop-in for that file
+    dropin: async () => {
+        await row('cmtest-im0').waitFor({ timeout: 20000 });
+        await expand('cmtest-im0');
+        await f.click('#network-cmtest-im0-edit');
+        await f.locator(D + '-dropin').waitFor({ timeout: 20000 });
+        await f.locator(D + '-fixed-routes', { hasText: '10.126.0.0/16 via 172.31.230.254' }).waitFor({ timeout: 20000 });
+        if (await f.locator(D + '-addresses').count() > 0)
+            throw new Error('the dialog offers addresses where only routes can be added');
+        await f.fill(D + '-routes', '10.125.0.0/16 via 172.31.230.254 metric 7');
+        await shot('dropin');
+        await f.click(D + '-apply');
+        await gone(f.locator(D));
+        await row('cmtest-im0').getByRole('tab', { name: 'Routes' }).click();
+        await f.locator('.network-link-routes tbody').getByText('10.125.0.0/16').waitFor({ timeout: 20000 });
+        return 'route added in a drop-in';
+    },
+    dropclear: async () => {
+        await expand('cmtest-im0');
+        await f.click('#network-cmtest-im0-edit');
+        await f.locator(D + '-dropin').waitFor({ timeout: 20000 });
+        const before = await f.inputValue(D + '-routes');
+        await f.fill(D + '-routes', '');
+        await f.click(D + '-apply');
+        await gone(f.locator(D));
+        return 'was ' + before;
+    },
+    // a file of the image that comes after those of the page: a route alone goes into a drop-in
+    addroute: async () => {
+        await editImage();
+        const now = await f.inputValue(D + '-routes');
+        if (now != '10.126.0.0/16 via 172.31.230.254')
+            throw new Error('the routes of the file are not in the field: ' + now);
+        await f.locator(D + '-other-file').waitFor({ timeout: 20000 });
+        await f.fill(D + '-routes', now + ', 10.127.0.0/16 via 172.31.230.254 metric 9');
+        await f.locator(D + '-adds-routes').waitFor({ timeout: 20000 });
+        await shot('addroute');
+        await f.click(D + '-apply');
+        await gone(f.locator(D));
+        return 'route added, the file stays';
+    },
+    // any other change gives the interface a file of its own, and says so
+    replace: async () => {
+        await editImage();
+        const now = await f.inputValue(D + '-routes');
+        if (!now.includes('10.127.0.0/16'))
+            throw new Error('the route of the drop-in is not in the field: ' + now);
+        await f.fill(D + '-mtu', '1400');
+        await f.locator(D + '-other-file').waitFor({ timeout: 20000 });
+        await f.click(D + '-apply');
+        await gone(f.locator(D));
+        return 'was ' + now;
+    },
+    // a file for several interfaces that comes first: a route would be for all of them
+    sharedfile: async () => {
+        await editImage();
+        await f.locator(D + '-blocked').waitFor({ timeout: 20000 });
+        if (await f.locator(D + '-apply').isEnabled())
+            throw new Error('a route can be saved for all interfaces of the file');
+        await shot('sharedfile');
+        await f.locator(D).getByRole('button', { name: 'Cancel' }).click();
+        await gone(f.locator(D));
+        return 'refused';
+    },
 }, 'add edit dup vlan bond look perm delmore file delfile delete');
+
+async function editImage() {
+    await row('cmtest-im0').waitFor({ timeout: 20000 });
+    await expand('cmtest-im0');
+    await f.click('#network-cmtest-im0-edit');
+    await f.locator(D + '-routes').waitFor({ timeout: 20000 });
+}

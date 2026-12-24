@@ -2,7 +2,9 @@
  * SPDX-License-Identifier: LGPL-2.1-or-later
  */
 
-/* The network of the host, as systemd-networkd and nftables see it */
+/* The network of the host, as systemd-networkd, NetworkManager and the
+ * kernel see it
+ */
 
 import React, { useEffect, useState } from 'react';
 import cockpit from 'cockpit';
@@ -28,9 +30,11 @@ import { distanceToNow } from 'timeformat';
 
 import { errorMessage } from '../helpers';
 import {
-    type Link,
-    hasSettingsHere, isWritable, listFiles, listLinks, madeHere, portFiles, readFile, readTraffic, relativePath, unusedFiles,
+    type Link, type LiveRoute, type Rule,
+    hasSettingsHere, isWritable, listFiles, madeHere, managerOf, portFiles, readFile, readRoutes, readRules, readTraffic, relativePath,
+    unusedFiles,
 } from '../machinedApi/network';
+import { fromImage, readNetwork } from '../machinedApi/networkmanager';
 import { type NewKind, FileDialog, LinkDialog, RemoveFileDialog, RemoveLinkDialog } from './dialogs';
 import { Loaded } from '../shared/keep';
 
@@ -45,9 +49,13 @@ type Rates = Record<string, { rx: number, tx: number }>;
 /* Counts the changes made here, so that what shows files and rules reads them again */
 let changes = 0;
 
-/* Poll networkd, its files and the traffic counters */
+/* Poll networkd, NetworkManager, the files of networkd, the rules of policy
+ * routing and the traffic counters
+ */
 function useNetwork() {
     const [links, setLinks] = useState<Link[] | null>(null);
+    const [managers, setManagers] = useState({ networkd: true, networkManager: false });
+    const [rules, setRules] = useState<Rule[]>([]);
     const [files, setFiles] = useState<string[]>([]);
     const [rates, setRates] = useState<Rates>({});
     const [problem, setProblem] = useState<string | null>(null);
@@ -62,7 +70,8 @@ function useNetwork() {
             if (cockpit.hidden)
                 return;
             try {
-                const [newLinks, traffic, newFiles] = await Promise.all([listLinks(), readTraffic(), listFiles()]);
+                const [network, traffic, newFiles, newRules] = await Promise.all([
+                    readNetwork(), readTraffic(), listFiles(), readRules().catch(() => [])]);
                 if (stopped)
                     return;
                 const at = performance.now();
@@ -81,8 +90,10 @@ function useNetwork() {
                     setRates(newRates);
                 }
                 previous = { at, traffic };
-                setLinks(newLinks);
-                setFiles(newFiles);
+                setLinks(network.links);
+                setManagers({ networkd: network.networkd, networkManager: network.networkManager });
+                setRules(newRules);
+                setFiles(network.networkd ? newFiles : []);
                 setProblem(null);
             } catch (ex) {
                 if (!stopped)
@@ -98,7 +109,7 @@ function useNetwork() {
         };
     }, [generation]);
 
-    return { links, files, rates, problem, refresh: () => { changes++; setGeneration(g => g + 1) } };
+    return { links, managers, rules, files, rates, problem, refresh: () => { changes++; setGeneration(g => g + 1) } };
 }
 
 const stateColor = (state: string) => {
@@ -119,7 +130,7 @@ interface Shared { links: Link[], files: string[], refresh: () => void }
 
 const LinkActions = ({ link, links, files, refresh }: { link: Link } & Shared) => {
     const Dialogs = useDialogs();
-    const ours = hasSettingsHere(link, files);
+    const ours = managerOf(link) != "NetworkManager" && hasSettingsHere(link, files);
     return (
         <Flex className="network-link-actions">
             <Button variant="secondary" size="sm" id={`network-${link.name}-edit`} isDisabled={!superuser.allowed}
@@ -142,6 +153,15 @@ const LinkDetails = ({ link, ...shared }: { link: Link } & Shared) => (
     </>
 );
 
+function managerName(link: Link): string {
+    const manager = managerOf(link);
+    if (manager == "networkd")
+        return "systemd-networkd";
+    if (manager == "NetworkManager")
+        return cockpit.format(_("NetworkManager, connection \"$0\""), link.nm?.connection?.id ?? "");
+    return link.nm?.managed ? _("NetworkManager, not connected") : _("Nothing");
+}
+
 const LinkDetailsList = ({ link }: { link: Link }) => (
     <DescriptionList isAutoFit className="network-link-details">
         <DescriptionListGroup>
@@ -163,9 +183,14 @@ const LinkDetailsList = ({ link }: { link: Link }) => (
                 <DescriptionListDescription>{link.model || link.driver}</DescriptionListDescription>
             </DescriptionListGroup>}
         <DescriptionListGroup>
-            <DescriptionListTerm>{_("Setup")}</DescriptionListTerm>
-            <DescriptionListDescription>{link.setupState}</DescriptionListDescription>
+            <DescriptionListTerm>{_("Managed by")}</DescriptionListTerm>
+            <DescriptionListDescription>{managerName(link)}</DescriptionListDescription>
         </DescriptionListGroup>
+        {link.setupState &&
+            <DescriptionListGroup>
+                <DescriptionListTerm>{_("Setup")}</DescriptionListTerm>
+                <DescriptionListDescription>{link.setupState}</DescriptionListDescription>
+            </DescriptionListGroup>}
         <DescriptionListGroup>
             <DescriptionListTerm>{_("Addresses")}</DescriptionListTerm>
             <DescriptionListDescription>
@@ -212,8 +237,34 @@ const FileActions = ({ path, link, files, refresh }: { path: string, link?: Link
     );
 };
 
+/* Where NetworkManager keeps the connection.  Its file is not shown: it
+ * holds the secrets of the connection, such as the key of a Wi-Fi network.
+ */
+const NmConfiguration = ({ link }: { link: Link }) => {
+    const connection = link.nm?.connection;
+    if (!connection)
+        return <p>{_("NetworkManager has no active connection on this interface.")}</p>;
+    return (
+        <DescriptionList isHorizontal className="network-link-nm">
+            <DescriptionListGroup>
+                <DescriptionListTerm>{_("Connection")}</DescriptionListTerm>
+                <DescriptionListDescription>{connection.id} <small className="network-subtle">{connection.uuid}</small></DescriptionListDescription>
+            </DescriptionListGroup>
+            <DescriptionListGroup>
+                <DescriptionListTerm>{_("Kept in")}</DescriptionListTerm>
+                <DescriptionListDescription>
+                    {connection.file || _("Memory only")}
+                    {fromImage(connection) && <> <Label isCompact>{_("from the image")}</Label></>}
+                    {connection.unsaved && <> <Label isCompact color="orange">{_("changed until the next boot")}</Label></>}
+                </DescriptionListDescription>
+            </DescriptionListGroup>
+        </DescriptionList>
+    );
+};
+
 const LinkConfiguration = ({ link, files, refresh }: { link: Link, files: string[], refresh: () => void }) => (
     <Stack hasGutter className="network-link-files">
+        {managerOf(link) == "NetworkManager" && <NmConfiguration link={link} />}
         {[...link.files, ...portFiles(link, files)].map(path => (
             <div key={path} data-file={path}>
                 <FileActions path={path} link={link} files={files} refresh={refresh} />
@@ -255,10 +306,39 @@ const LinkLeases = ({ link }: { link: Link }) => (
                   }))} />
 );
 
+/* The routes that the interface has now, from whatever put them there.
+ * They can only be changed in the settings of the interface, or with the
+ * file that has them.
+ */
+const LinkRoutes = ({ link }: { link: Link }) => {
+    const [routes, setRoutes] = useState<LiveRoute[] | null>(null);
+    const [problem, setProblem] = useState<string | null>(null);
+    useEffect(() => {
+        readRoutes(link.name).then(setRoutes, ex => setProblem(errorMessage(ex)));
+    }, [link.name, link.operationalState]);
+    if (problem)
+        return <Alert isInline variant="danger" title={_("The routes could not be read")}>{problem}</Alert>;
+    if (!routes)
+        return <EmptyStatePanel loading />;
+    return (
+        <ListingTable variant="compact"
+                      aria-label={_("Routes")}
+                      className="network-link-routes"
+                      emptyCaption={_("No routes")}
+                      columns={[_("Destination"), _("Gateway"), _("Metric"), _("Table"), _("Scope"), _("From")]}
+                      rows={routes.map((r, i) => ({
+                          columns: [r.type == "unicast" ? r.destination : `${r.type} ${r.destination}`, r.gateway, r.metric, r.table, r.scope,
+                              r.protocol],
+                          props: { key: i },
+                      }))} />
+    );
+};
+
 function linkRow(link: Link, rates: Rates, shared: Shared): ListingTableRowProps {
     const tabs: NonNullable<React.ComponentProps<typeof ListingPanel>["tabRenderers"]> = [
         { name: _("Details"), renderer: LinkDetails, data: { link, ...shared } },
         { name: _("Configuration"), renderer: LinkConfiguration, data: { link, files: shared.files, refresh: shared.refresh } },
+        { name: _("Routes"), renderer: LinkRoutes, data: { link } },
     ];
     if (link.leases)
         tabs.push({ name: _("DHCP leases"), renderer: LinkLeases, data: { link } });
@@ -299,16 +379,37 @@ const LinksCard = ({
     </Card>
 );
 
+/* Rules of policy routing, besides the three of every host.  This page
+ * does not change them.
+ */
+const RulesCard = ({ rules }: { rules: Rule[] }) => (
+    <Card id="network-rules" className="ct-card">
+        <CardHeader>
+            <CardTitle component="h2">{_("Routing policy rules")}</CardTitle>
+        </CardHeader>
+        <CardBody>
+            <ListingTable variant="compact"
+                          aria-label={_("Routing policy rules")}
+                          columns={[_("Priority"), _("From"), _("To"), _("Interface"), _("Table"), _("More")]}
+                          rows={rules.map((r, i) => ({
+                              columns: [String(r.priority), r.from || _("all"), r.to || _("all"),
+                                  [r.iif && "in " + r.iif, r.oif && "out " + r.oif].filter(Boolean).join(", "), r.table, r.more],
+                              props: { key: i },
+                          }))} />
+        </CardBody>
+    </Card>
+);
+
 export const NetworkApp = () => {
     useEvent(superuser, "changed");
-    const { links, files, rates, problem, refresh } = useNetwork();
+    const { links, managers, rules, files, rates, problem, refresh } = useNetwork();
 
     if (links === null) {
         return (
             <Page className="pf-m-no-sidebar">
                 <PageSection hasBodyWrapper={false}>
                     {problem
-                        ? <EmptyStatePanel title={_("systemd-networkd is not available")} paragraph={problem} />
+                        ? <EmptyStatePanel title={_("The network could not be read")} paragraph={problem} />
                         : <EmptyStatePanel title={_("Loading...")} loading />}
                 </PageSection>
             </Page>
@@ -319,19 +420,27 @@ export const NetworkApp = () => {
     return (
         <WithDialogs>
             <NetworkPage links={shown} files={files} unused={unusedFiles(files, links)} rates={rates} problem={problem}
-                         refresh={refresh} />
+                         managers={managers} rules={rules} refresh={refresh} />
         </WithDialogs>
     );
 };
 
 const NetworkPage = ({
-    links: shown, files, unused, rates, problem, refresh
+    links: shown, files, unused, rates, problem, managers, rules, refresh
 }: {
-    links: Link[], files: string[], unused: string[], rates: Rates, problem: string | null, refresh: () => void
+    links: Link[],
+    files: string[],
+    unused: string[],
+    rates: Rates,
+    problem: string | null,
+    managers: { networkd: boolean, networkManager: boolean },
+    rules: Rule[],
+    refresh: () => void
 }) => {
     const Dialogs = useDialogs();
     const shared = { links: shown, files, refresh };
-    const actions = (
+    // bridges, bonds, VLANs and files are made for systemd-networkd only
+    const actions = managers.networkd && (
         <Flex>
             <Button variant="secondary" id="network-add-file" isDisabled={!superuser.allowed}
                     onClick={() => Dialogs.show(<FileDialog onDone={refresh} />)}>
@@ -359,12 +468,18 @@ const NetworkPage = ({
                     {superuser.allowed === false &&
                         <Alert isInline variant="info" id="network-limited"
                                title={_("Administrative access is needed to change the network.")} />}
-                    <LinksCard id="network-managed" title={_("Interfaces")} rates={rates} shared={shared} actions={actions}
-                               links={shown.filter(l => l.managed)}
-                               empty={_("systemd-networkd manages no interface")} />
+                    {!managers.networkd && !managers.networkManager &&
+                        <Alert isInline variant="info" id="network-no-manager"
+                               title={_("Neither systemd-networkd nor NetworkManager runs on this host. The interfaces are shown as the kernel has them.")} />}
+                    <LinksCard id="network-managed" title={_("Interfaces")} rates={rates} shared={shared} {...actions ? { actions } : {}}
+                               links={shown.filter(l => managerOf(l) != "")}
+                               empty={managers.networkManager
+                                   ? _("Neither systemd-networkd nor NetworkManager manages an interface")
+                                   : _("systemd-networkd manages no interface")} />
                     <LinksCard id="network-unmanaged" title={_("Unmanaged interfaces")} rates={rates} shared={shared}
-                               links={shown.filter(l => !l.managed)}
+                               links={shown.filter(l => managerOf(l) == "")}
                                empty={_("No other interfaces")} />
+                    {rules.length > 0 && <RulesCard rules={rules} />}
                     {unused.length > 0 && <FilesCard files={unused} refresh={refresh} />}
                 </Stack>
             </PageSection>

@@ -2,7 +2,9 @@
  * SPDX-License-Identifier: LGPL-2.1-or-later
  */
 
-/* Dialogs that change the configuration of systemd-networkd */
+/* Dialogs that change the configuration of systemd-networkd, and the
+ * settings of interfaces that NetworkManager configures
+ */
 
 import React, { useEffect, useRef, useState } from 'react';
 import cockpit from 'cockpit';
@@ -25,11 +27,12 @@ import { PersistenceGroup } from '../shared/keep';
 
 import { errorMessage } from '../helpers';
 import {
-    type AddressMethod, type Dhcp, type FoundSettings, type Link, type NewLink, type Persistence,
+    type AddressMethod, type Dhcp, type FoundRoutes, type FoundSettings, type Link, type LinkSettings, type NewLink, type Persistence, type Route,
     BOND_MODES,
-    fileInTheWay, filePath, findFile, formatRouteList, isNetplan, isWritable, linkUsers, madeHere, matchUnclear, networkManagerRuns,
+    fileInTheWay, keepRouteExtras, managerOf, parseRouteList, readDropinRoutes, routesHint, routesToAdd, saveDropinRoutes, validRoute, filePath, findFile, formatRouteList, isNetplan, isWritable, linkUsers, madeHere, matchUnclear, networkManagerRuns,
     persistenceOf, readFile, readLinkForm, readLinkSettings, relativePath, removeLink, saveFile, saveLink,
 } from '../machinedApi/network';
+import { type NmFound, fromImage, mtuSetting, readNmSettings, saveNmLink } from '../machinedApi/networkmanager';
 
 const _ = cockpit.gettext;
 
@@ -112,13 +115,42 @@ export const LinkDialog = ({
     const [found, setFound] = useState<FoundSettings | null>(null);
     const [loading, setLoading] = useState(!create);
     const [nmRuns, setNmRuns] = useState(false);
-    const hasPorts = what == "bridge" || what == "bond";
+    // what NetworkManager has, for an interface that it configures
+    const viaNm = !!link && managerOf(link) == "NetworkManager";
+    const nmConnection = viaNm ? link.nm?.connection ?? null : null;
+    const [nmFound, setNmFound] = useState<NmFound | null>(null);
+    const [readRoutes, setReadRoutes] = useState<Route[]>([]);
+    const [readError, setReadError] = useState<string | null>(null);
+    // a .network file that is not ours comes first: routes go into a drop-in for it
+    const inTheWay = link && !viaNm ? fileInTheWay(link, "transient") || fileInTheWay(link, "permanent") : "";
+    const [dropin, setDropin] = useState<FoundRoutes | null>(null);
+    const viaDropin = !!inTheWay && !isNetplan(inTheWay) && !!dropin && !dropin.shared;
+    const hasPorts = !viaNm && !viaDropin && (what == "bridge" || what == "bond");
 
     useEffect(() => {
         networkManagerRuns().then(setNmRuns);
         if (!link)
             return;
-        readLinkSettings(link).then(read => {
+        const read = nmConnection
+            ? readNmSettings(nmConnection).then(nm => {
+                setNmFound(nm);
+                return { settings: nm.settings, persistence: nm.persistence, file: "", ours: false, lost: [] } as FoundSettings;
+            })
+            : readLinkSettings(link).then(async found => {
+                setFound(found);
+                if (!found.file || found.ours)
+                    return found;
+                // routes of this page may be in a drop-in for the file of someone else
+                const added = await readDropinRoutes(link, links);
+                setDropin(added);
+                const only = !!inTheWay && !isNetplan(inTheWay) && !added.shared;
+                return {
+                    ...found,
+                    persistence: added.routes.length > 0 ? added.persistence : found.persistence,
+                    settings: { ...found.settings, routes: only ? added.routes : [...added.fixed, ...added.routes] },
+                };
+            });
+        read.then(read => {
             const { settings } = read;
             setMethod(settings.method);
             setDhcp(settings.dhcp);
@@ -130,27 +162,63 @@ export const LinkDialog = ({
             setNat(settings.nat);
             setPorts(settings.ports.join(" "));
             setRoutes(formatRouteList(settings.routes));
+            setReadRoutes(settings.routes);
             setPersistence(read.persistence);
-            setFound(read);
             setLoading(false);
-        });
+        }, ex => setReadError(errorMessage(ex)));
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
 
     // a file that comes first would leave what is saved here without effect
-    const blocked = link ? fileInTheWay(link, persistence) : "";
+    let blocked = "";
+    if (viaNm)
+        blocked = nmFound?.unsupported ?? "";
+    else if (link && !loading && !viaDropin)
+        blocked = fileInTheWay(link, persistence);
+
+    const form = { name, vlanId, method, dhcp, addresses, gateway, dns, mtu, dhcpServer, nat, ports, routes };
+    /* The routes for a drop-in, when they are all that is changed for an
+     * interface with a file of someone else; or else null
+     */
+    function onlyRoutes(settings: LinkSettings | null): Route[] | null {
+        return settings && found && dropin && !viaDropin ? routesToAdd(found.settings, settings, dropin) : null;
+    }
+    const readForm = () => readLinkForm(form, kind ?? null, what, links.map(l => l.name), readRoutes);
+    const addsRoutes = !loading && onlyRoutes(readForm().settings) !== null;
 
     function onApply() {
         if (loading || blocked)
             return;
-        const read = readLinkForm(
-            { name, vlanId, method, dhcp, addresses, gateway, dns, mtu, dhcpServer, nat, ports, routes },
-            kind ?? null, what, links.map(l => l.name));
+        if (viaDropin && link) {
+            const typed = parseRouteList(routes);
+            if (!typed || !typed.every(validRoute)) {
+                setErrors({ routes: routesHint() });
+                return;
+            }
+            setErrors({});
+            apply(async () => {
+                await saveDropinRoutes(link, keepRouteExtras(typed, readRoutes), persistence);
+                onDone();
+            });
+            return;
+        }
+        const read = readForm();
         setErrors(read.errors);
         const settings = read.settings;
         if (!settings)
             return;
         apply(async () => {
+            if (viaNm) {
+                await saveNmLink(link, settings, persistence);
+                onDone();
+                return;
+            }
+            const added = onlyRoutes(settings);
+            if (link && added) {
+                await saveDropinRoutes(link, added, persistence);
+                onDone();
+                return;
+            }
             let make: NewLink | null = null;
             if (kind == "vlan") {
                 const parentLink = links.find(l => l.name == parent);
@@ -168,7 +236,13 @@ export const LinkDialog = ({
     }
 
     const validated = (field: string) => errors[field] ? "error" as const : "default" as const;
-    const foreign = !!link && !link.managed && !link.kind;
+    const foreign = !!link && !viaNm && !link.managed && !link.kind;
+    const madeElsewhere = !!link && !viaNm && !link.managed && !!link.kind;
+    const showMtu = !viaDropin && (!viaNm || !!(nmConnection && mtuSetting(nmConnection.type)));
+    const nmKeepHelp = persistence == "permanent"
+        ? _("Saved in the connection of NetworkManager. If the change cuts the connection to this host, NetworkManager undoes it after 30 seconds.")
+        : _("Kept by NetworkManager until the next boot, the connection itself stays as it is. If the change cuts the connection to this host, NetworkManager undoes it after 30 seconds.");
+    const keepHelp = viaNm ? { helperText: nmKeepHelp } : {};
 
     return (
         <Modal id={id} isOpen position="top" variant="medium" {...closable}>
@@ -178,14 +252,47 @@ export const LinkDialog = ({
                 {foreign && nmRuns &&
                     <Alert isInline variant="warning" className="network-dialog-alert"
                            title={_("NetworkManager runs on this host and may configure this interface as well. The two will then work against each other.")} />}
-                {blocked &&
+                {readError &&
+                    <Alert isInline variant="danger" className="network-dialog-alert" id={id + "-read-error"}
+                           title={_("The settings could not be read")}>{readError}</Alert>}
+                {nmConnection &&
+                    <Alert isInline variant="info" className="network-dialog-alert" id={id + "-nm"}
+                           title={cockpit.format(_("NetworkManager configures this interface, with the connection \"$0\"."), nmConnection.id)}>
+                        {nmConnection.file ? cockpit.format(_("It is kept in $0."), nmConnection.file) : _("It is not kept in a file.")}
+                    </Alert>}
+                {nmConnection && fromImage(nmConnection) && persistence == "permanent" &&
+                    <Alert isInline variant="warning" className="network-dialog-alert" id={id + "-nm-image"}
+                           title={_("This connection comes with the image of the host. Saving it permanently makes a copy that belongs to this host, and what newer images bring for it is then not used.")}>
+                        {_("A change until the next boot leaves the image's connection as it is.")}
+                    </Alert>}
+                {nmFound && nmFound.lost.length > 0 && !blocked &&
+                    <Alert isInline variant="warning" className="network-dialog-alert" id={id + "-nm-lost"}
+                           title={cockpit.format(_("The connection has settings that there is no field for here. Saving removes them: $0"),
+                                                 nmFound.lost.join(", "))} />}
+                {blocked && viaNm &&
+                    <Alert isInline variant="danger" className="network-dialog-alert" id={id + "-blocked"} title={blocked} />}
+                {blocked && !viaNm &&
                     <Alert isInline variant="danger" className="network-dialog-alert" id={id + "-blocked"}
                            title={isNetplan(blocked)
                                ? cockpit.format(_("netplan configures this interface with $0, which comes before the settings made here. Change it in /etc/netplan instead."), blocked)
                                : cockpit.format(_("$0 configures this interface and comes before the settings made here. Edit that file instead."), blocked)} />}
-                {found && found.file && !found.ours && !blocked &&
+                {viaDropin &&
+                    <Alert isInline variant="info" className="network-dialog-alert" id={id + "-dropin"}
+                           title={cockpit.format(_("$0 configures this interface and comes before the settings made here. Routes added here go into a drop-in for it."), inTheWay)}>
+                        {_("Its other settings, and the routes of the file itself, change only by editing or overriding the file.")}
+                        {dropin && dropin.fixed.length > 0 &&
+                            <p id={id + "-fixed-routes"}>{cockpit.format(_("Routes of the file: $0"), formatRouteList(dropin.fixed))}</p>}
+                    </Alert>}
+                {madeElsewhere &&
+                    <Alert isInline variant="warning" className="network-dialog-alert" id={id + "-elsewhere"}
+                           title={_("Something other than systemd-networkd made this interface and sets it up, such as a container engine or a VPN. With settings from here, the two may work against each other.")} />}
+                {found && addsRoutes &&
+                    <Alert isInline variant="info" className="network-dialog-alert" id={id + "-adds-routes"}
+                           title={cockpit.format(_("$0 configures this interface and stays in use. The routes go into a drop-in for it."), found.file)} />}
+                {found && found.file && !found.ours && !blocked && !viaDropin && !addsRoutes && !loading &&
                     <Alert isInline variant="info" className="network-dialog-alert" id={id + "-other-file"}
                            title={cockpit.format(_("$0 configures this interface now. Saving writes a file of its own for it, which is used in its place."), found.file)}>
+                        {dropin && !dropin.shared && _("When only routes are added, they go into a drop-in and the file stays in use.") + " "}
                         {_("Settings that there is no field for here are not carried over.")}
                         {found.lost.length > 0 && " " + cockpit.format(_("In that file these are: $0"), found.lost.join(", "))}
                     </Alert>}
@@ -221,15 +328,17 @@ export const LinkDialog = ({
                                 {BOND_MODES.map(m => <FormSelectOption key={m} value={m} label={m} />)}
                             </FormSelect>
                         </FormGroup>}
-                    <FormGroup label={_("Addresses")} fieldId={id + "-method"}>
-                        <FormSelect id={id + "-method"} value={method}
+                    {!viaDropin &&
+                    <>
+                        <FormGroup label={_("Addresses")} fieldId={id + "-method"}>
+                            <FormSelect id={id + "-method"} value={method}
                                     onChange={(_event, value) => setMethod(value as AddressMethod)}>
-                            <FormSelectOption value="manual" label={_("Manual")} />
-                            <FormSelectOption value="dhcp" label={_("Automatic (DHCP)")} />
-                            <FormSelectOption value="none" label={_("None")} />
-                        </FormSelect>
-                    </FormGroup>
-                    {method == "manual" &&
+                                <FormSelectOption value="manual" label={_("Manual")} />
+                                <FormSelectOption value="dhcp" label={_("Automatic (DHCP)")} />
+                                <FormSelectOption value="none" label={_("None")} />
+                            </FormSelect>
+                        </FormGroup>
+                        {method == "manual" &&
                         <>
                             <FormGroup label={_("IP addresses")} fieldId={id + "-addresses"}>
                                 <TextInput id={id + "-addresses"} value={addresses} validated={validated("addresses")}
@@ -243,7 +352,7 @@ export const LinkDialog = ({
                                 <FormHelper helperTextInvalid={errors.gateway} />
                             </FormGroup>
                         </>}
-                    {method != "none" &&
+                        {method != "none" &&
                         <FormGroup label={_("DNS servers")} fieldId={id + "-dns"}>
                             <TextInput id={id + "-dns"} value={dns} validated={validated("dns")}
                                        onChange={(_event, value) => setDns(value)} />
@@ -251,20 +360,21 @@ export const LinkDialog = ({
                                         helperText={method == "manual" && dhcpServer &&
                                             _("They are handed out with DHCP as well. Without any, the clients get the DNS servers that this host uses.")} />
                         </FormGroup>}
-                    {method == "manual" &&
+                        {method == "manual" && !viaNm &&
                         <FormGroup label={_("Clients on this network")} fieldId={id + "-dhcp-server"} hasNoPaddingTop>
                             <Checkbox id={id + "-dhcp-server"} label={_("Hand out addresses with DHCP")}
                                       isChecked={dhcpServer} onChange={(_event, checked) => setDhcpServer(checked)} />
                             <Checkbox id={id + "-nat"} label={_("Let them reach other networks through this host, with NAT")}
                                       isChecked={nat} onChange={(_event, checked) => setNat(checked)} />
                         </FormGroup>}
-                    {method != "none" &&
+                    </>}
+                    {(viaDropin || method != "none") &&
                         <FormGroup label={_("Routes")} fieldId={id + "-routes"}>
                             <TextInput id={id + "-routes"} value={routes} validated={validated("routes")}
                                        placeholder="10.0.0.0/8 via 192.168.1.1"
                                        onChange={(_event, value) => setRoutes(value)} />
                             <FormHelper helperTextInvalid={errors.routes}
-                                        helperText={_("More networks to reach through this interface, separated by commas.")} />
+                                        helperText={_("More networks to reach through this interface, separated by commas, such as 10.0.0.0/8 via 192.168.1.1 metric 100. Also: table, scope, onlink.")} />
                         </FormGroup>}
                     {hasPorts &&
                         <FormGroup label={_("Ports")} fieldId={id + "-ports"}>
@@ -275,12 +385,13 @@ export const LinkDialog = ({
                                             ? _("Names of the interfaces that make up the bond. For the firewall their traffic is that of the bond: a rule has to name the bond, not its ports.")
                                             : _("Names of the interfaces to attach to the bridge. A * at the end matches the rest of a name: vt-* are virtual machines, ve-* containers. For the firewall their traffic is that of the bridge: a rule has to name the bridge, not its ports.")} />
                         </FormGroup>}
-                    <FormGroup label={_("MTU")} fieldId={id + "-mtu"}>
-                        <TextInput id={id + "-mtu"} value={mtu} validated={validated("mtu")} placeholder={_("Automatic")}
-                                   onChange={(_event, value) => setMtu(value)} />
-                        <FormHelper helperTextInvalid={errors.mtu} />
-                    </FormGroup>
-                    <PersistenceGroup id={id + "-keep"} value={persistence} onChange={setPersistence} {...NETWORK_DIRS} />
+                    {showMtu &&
+                        <FormGroup label={_("MTU")} fieldId={id + "-mtu"}>
+                            <TextInput id={id + "-mtu"} value={mtu} validated={validated("mtu")} placeholder={_("Automatic")}
+                                       onChange={(_event, value) => setMtu(value)} />
+                            <FormHelper helperTextInvalid={errors.mtu} />
+                        </FormGroup>}
+                    <PersistenceGroup id={id + "-keep"} value={persistence} onChange={setPersistence} {...NETWORK_DIRS} {...keepHelp} />
                 </Form>}
             </ModalBody>
             <ModalFooter>

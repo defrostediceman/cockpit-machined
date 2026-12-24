@@ -132,10 +132,17 @@ pw-vm script:
     set -euo pipefail
     cd {{ quote(harness) }}
     modules=$(realpath node_modules)
-    exec podman run --pull=never --rm --name cmtest-pw --network=host --userns=keep-id --security-opt label=disable \
+    run=$(mktemp -d)
+    relay='const n=require("net"),[from,to]=process.argv.slice(1).map(a=>/^[0-9]+$/.test(a)?{port:+a,host:"127.0.0.1"}:{path:a});n.createServer(c=>{const u=n.connect(to);c.pipe(u);u.pipe(c);c.on("error",()=>u.destroy());u.on("error",()=>c.destroy());c.on("close",()=>u.destroy());u.on("close",()=>c.destroy())}).listen(from)'
+    node -e "$relay" "$run/ck.sock" 29090 &
+    relay_pid=$!
+    trap 'kill $relay_pid 2>/dev/null; rm -rf "$run"' EXIT
+    for i in $(seq 50); do [ ! -S "$run/ck.sock" ] || break; sleep 0.1; done
+    podman run --pull=never --rm --name cmtest-pw --network=none --userns=keep-id --security-opt label=disable \
         -e CMTEST_URL=https://127.0.0.1:29090 -e CMTEST_USER -e CMTEST_PASSWORD -e CMTEST_BRIDGE -e CMTEST_STEPS \
         -e CMTEST_IMAGE_URL -e CMTEST_IMAGE -e CMTEST_ISO -e CMTEST_SSH_KEY -e CMTEST_MACHINES \
-        -v "$PWD":/w -v "$modules":"$modules":ro -w /w {{ playwright_image }} node /w/"$1"
+        -v "$run/ck.sock:/ck.sock" -v "$PWD":/w -v "$modules":"$modules":ro -w /w {{ playwright_image }} \
+        sh -c 'node -e "$1" 29090 /ck.sock & shift; sleep 0.5; exec node "$@"' sh "$relay" /w/"$1"
 
 [group('browser')]
 pw-local script:
@@ -260,7 +267,22 @@ vm-check *args:
     systemctl disable cockpit-nftables.service 2>/dev/null
     rm -f /etc/nftables/cockpit-nftables.nft /run/cockpit-nftables/zones.nft /run/cockpit-nftables/zones.check /etc/systemd/system/cockpit-nftables.service
     systemctl daemon-reload
-    rm -rf /etc/systemd/network/*cmtest* /run/systemd/network/*cmtest* /etc/systemd/network/*-cockpit-enp0s* /run/systemd/network/*-cockpit-enp0s*
+    rm -rf /etc/systemd/network/*cmtest* /run/systemd/network/*cmtest* /etc/systemd/network/*-cockpit-enp0s* /run/systemd/network/*-cockpit-enp0s* \
+        /usr/lib/systemd/network/*cmtest* 2>/dev/null
+    if systemctl -q is-active NetworkManager; then
+        rm -f /usr/lib/NetworkManager/system-connections/cmtest-* /etc/NetworkManager/system-connections/cmtest-* \
+            /etc/NetworkManager/system-connections/5e1f3c2a-7d4b-4c1e-9a6f-0c0de0000001.nmmeta
+        nmcli connection reload
+        nmcli -t -f NAME connection show | grep '^cmtest-' | while read -r c; do nmcli connection delete "$c" >/dev/null 2>&1; done
+        for dev in enp0s2 enp0s3; do
+            c=$(nmcli -g GENERAL.CONNECTION device show "$dev" 2>/dev/null)
+            [ -z "$c" ] || nmcli connection modify --temporary "$c" ipv4.method auto ipv4.addresses "" ipv4.gateway "" ipv4.routes "" ipv6.method auto ipv6.routes "" 2>/dev/null
+            nmcli device reapply "$dev" >/dev/null 2>&1
+        done
+    fi
+    ip rule del priority 100 2>/dev/null
+    systemctl unmask --runtime systemd-networkd.service systemd-networkd.socket systemd-networkd-varlink.socket systemd-networkd-varlink-metrics.socket systemd-networkd-resolve-hook.socket 2>/dev/null
+    systemctl start systemd-networkd.service 2>/dev/null
     for link in $(ip -o link | sed -n 's/^[0-9]*: \(cmtest-[^:@]*\).*/\1/p'); do ip link del "$link" 2>/dev/null; done
     for ns in $(ip netns | sed -n 's/^\(cmtest-[^ ]*\).*/\1/p'); do ip netns del "$ns"; done
     networkctl reload
@@ -576,6 +598,28 @@ vm-check *args:
         soon "no interface of the tests is left" '! ip -o link | grep -q cmtest-'
         [ "$(files)" = "$before" ] || die "files of the tests are left: $(files)"
         echo "ok        the files of systemd-networkd are as they were"
+
+        vm 'bootc usr-overlay >/dev/null 2>&1 || true
+            printf "[NetDev]\nName=cmtest-im0\nKind=dummy\n" > /usr/lib/systemd/network/10-cmtest-img.netdev
+            printf "[Match]\nName=cmtest-im0\n\n[Network]\nAddress=172.31.230.1/24\n\n[Route]\nDestination=10.126.0.0/16\nGateway=172.31.230.254\n" > /usr/lib/systemd/network/10-cmtest-img.network
+            networkctl reload' < /dev/null
+        soon "cmtest-im0 of the image is there" 'ip route show 10.126.0.0/16 | grep -q 172.31.230.254'
+        page tnetw.mjs dropin
+        soon "the route is added in a drop-in for the file of the image, beside its own" 'ip route show 10.125.0.0/16 | grep -q "via 172.31.230.254 .*metric 7" && ip route show 10.126.0.0/16 | grep -q 172.31.230.254 && grep -q "Metric=7" /etc/systemd/network/10-cmtest-img.network.d/50-cockpit-routes.conf'
+        page tnetw.mjs dropclear
+        soon "the drop-in is gone with its route, the route of the image stays" '! ip route show 10.125.0.0/16 | grep -q . && ! ls -d /etc/systemd/network/10-cmtest-img.network.d 2>/dev/null && ip route show 10.126.0.0/16 | grep -q 172.31.230.254'
+        vm 'mv /usr/lib/systemd/network/10-cmtest-img.network /usr/lib/systemd/network/60-cmtest-img.network && printf "\nIPv6AcceptRA=no\n" | sed "s/^IPv6/[Network]\nIPv6/" >> /usr/lib/systemd/network/60-cmtest-img.network && networkctl reload' < /dev/null
+        soon "cmtest-im0 uses a file that comes after those of the page" 'networkctl status cmtest-im0 | grep -q 60-cmtest-img.network'
+        page tnetw.mjs addroute
+        soon "a route alone goes into a drop-in, and the file of the image stays in use" 'ip route show 10.127.0.0/16 | grep -q "via 172.31.230.254 .*metric 9" && networkctl status cmtest-im0 | grep -q 60-cmtest-img.network && ls /etc/systemd/network/60-cmtest-img.network.d/50-cockpit-routes.conf >/dev/null && ! ls /etc/systemd/network/50-cockpit-cmtest-im0.network 2>/dev/null'
+        page tnetw.mjs replace
+        soon "with another change it has a file of its own, with all routes, and no drop-in is left" 'ip link show cmtest-im0 | grep -q "mtu 1400" && ip route show 10.127.0.0/16 | grep -q "metric 9" && ip route show 10.126.0.0/16 | grep -q 172.31.230.254 && ls /etc/systemd/network/50-cockpit-cmtest-im0.network >/dev/null && ! ls -d /etc/systemd/network/60-cmtest-img.network.d 2>/dev/null'
+        vm 'rm -f /etc/systemd/network/50-cockpit-cmtest-im0.network; printf "[Match]\nName=cmtest-im*\n\n[Network]\nAddress=172.31.230.1/24\n" > /usr/lib/systemd/network/10-cmtest-img.network; networkctl reload' < /dev/null
+        soon "cmtest-im0 uses a file for several interfaces" 'networkctl status cmtest-im0 | grep -q 10-cmtest-img.network'
+        page tnetw.mjs sharedfile
+        host "no routes were added for all interfaces of that file" '! ls -d /etc/systemd/network/10-cmtest-img.network.d 2>/dev/null'
+        vm 'rm -f /usr/lib/systemd/network/*cmtest-img.*; networkctl reload; ip link del cmtest-im0' < /dev/null
+        [ "$(files)" = "$before" ] || die "files of the tests are left: $(files)"
 
         page tnetw.mjs abandon
         host "the abandoned change is on the host" 'ip link show cmtest-br2 >/dev/null'
@@ -924,6 +968,22 @@ vm-check *args:
         host "the rules are gone and firewalld filters as before" '! nft list table inet cockpit_nftables 2>/dev/null && nft list table inet firewalld >/dev/null && systemctl -q is-active firewalld'
         page tforeign.mjs net
         host "NetworkManager still has enp0s2, and systemd-networkd no file for it" 'nmcli -t -f DEVICE,STATE device | grep -qx enp0s2:connected && ! ls /etc/systemd/network/*enp0s2* /run/systemd/network/*enp0s2* 2>/dev/null'
+        page tforeign.mjs route
+        sleep 35
+        host "the route is there, with its metric, and only until the next boot" 'ip route show 10.123.0.0/16 | grep -q "via 10.0.2.2 .*metric 50" && nmcli -g GENERAL.STATE connection show "Wired connection 1" | grep -q activated'
+        vm 'bootc usr-overlay >/dev/null 2>&1 || true; mkdir -p /usr/lib/NetworkManager/system-connections && printf "[connection]\nid=cmtest-nm0\nuuid=5e1f3c2a-7d4b-4c1e-9a6f-0c0de0000001\ntype=dummy\ninterface-name=cmtest-nm0\n\n[ipv4]\nmethod=manual\naddress1=10.99.0.5/24\n\n[ipv6]\nmethod=disabled\n" > /usr/lib/NetworkManager/system-connections/cmtest-nm0.nmconnection && chmod 600 /usr/lib/NetworkManager/system-connections/cmtest-nm0.nmconnection && nmcli connection reload && nmcli connection up cmtest-nm0 >/dev/null' < /dev/null
+        page tforeign.mjs image
+        host "the route of the image connection is in table 112, and nothing was written to /etc" 'ip route show table 112 | grep -q "10.124.0.0/16 via 10.99.0.1" && ! ls /etc/NetworkManager/system-connections/*cmtest-nm0* 2>/dev/null'
+        vm 'ip rule add from 192.0.2.12 to 203.0.113.0/24 table 112 priority 100' < /dev/null
+        page tforeign.mjs rules
+        vm 'ip rule del priority 100; systemctl mask --runtime --now systemd-networkd.service systemd-networkd.socket systemd-networkd-varlink.socket systemd-networkd-varlink-metrics.socket systemd-networkd-resolve-hook.socket' < /dev/null
+        host "systemd-networkd does not run" '! systemctl -q is-active systemd-networkd.service'
+        page tforeign.mjs alone
+        host "systemd-networkd still does not run" '! systemctl -q is-active systemd-networkd.service'
+        vm 'systemctl unmask --runtime systemd-networkd.service systemd-networkd.socket systemd-networkd-varlink.socket systemd-networkd-varlink-metrics.socket systemd-networkd-resolve-hook.socket && systemctl start systemd-networkd.service' < /dev/null
+        (page tforeign.mjs cut) || true
+        soon "NetworkManager undid the change that cut the page off" 'ip -4 address show enp0s2 | grep -q 10.0.2.15 && nmcli -t -f DEVICE,STATE device | grep -qx enp0s2:connected'
+        vm 'rm -f /usr/lib/NetworkManager/system-connections/cmtest-nm0.nmconnection && nmcli connection reload && nmcli connection up "Wired connection 1" >/dev/null' < /dev/null
         vm 'ip link del cmtest-va0' < /dev/null
     }
 
