@@ -102,7 +102,7 @@ describe("what can be in a zone", () => {
         assert.equal(wrong(zone(), zone({ name: "wan" })), "Interface eth0 is in the zones lan and wan");
         assert.equal(wrong(zone({ interfaces: ["*"] }), zone({ name: "wan", interfaces: ["*"] })), "Interface * is in the zones lan and wan");
         assert.equal(wrong(zone({ incoming: "log" })), 'Zone lan: incoming connections can be accepted, rejected or dropped, not "log"');
-        assert.equal(wrong(zone({ allowed: ["ssh", "80-70/tcp"] })), 'Zone lan: "80-70/tcp" is nothing that can be allowed');
+        assert.equal(wrong(zone({ allowed: ["ssh", "80-70/tcp"] })), 'Zone lan: "80-70/tcp" cannot be allowed');
         assert.equal(wrong(zone({ forwardTo: ["wan"] })), 'Zone lan forwards to "wan", which is not a zone');
         assert.equal(wrong(zone({ blocked: ["1.2.3.4"] })), 'Zone lan: "1.2.3.4" is not a network with a prefix length');
     });
@@ -699,7 +699,7 @@ describe("the check of how this page is reached", () => {
         await assert.rejects(checkLockout(up({ allowed: ["ssh"] })), error => {
             assert.ok(error instanceof LockoutError);
             assert.equal(error.message, "A connection from 10.0.2.2 to port 9090 arrives through enp0s2, and rule 6 of chain in_up would stop it. " +
-                "If the connection is the one of this page, the change would shut the page out. Allow it with a rule before that first.");
+                "If the connection is the one of this page, the change would block access to this page. Allow it with a rule before that first.");
             return true;
         });
         assert.deepEqual(routeLookups(), ["ip -j route get 10.0.2.2 from 10.0.2.15"]);
@@ -796,7 +796,7 @@ describe("the check of how this page is reached", () => {
         host({ connections: [] });
         await assert.rejects(checkLockout(up()), error => {
             assert.ok(error instanceof LockoutError);
-            assert.equal(error.message, "How this page is reached could not be found out, so it is not known whether the change would shut the page out.");
+            assert.equal(error.message, "It could not be determined how this page is reached, so it is not known whether the change would block access to this page.");
             return true;
         });
 
@@ -805,7 +805,7 @@ describe("the check of how this page is reached", () => {
         stub.onSpawn(argv => argv[0] == "sh" ? stub.fail({ exit_status: NO_SS, message: "" }) : undefined);
         await assert.rejects(checkLockout(up()), error => {
             assert.ok(error instanceof LockoutError);
-            assert.match(error.message, /^How this page is reached could not be found out, .* ss of iproute is needed/);
+            assert.match(error.message, /^It could not be determined how this page is reached, .* The ss command of iproute is needed/);
             return true;
         });
 
@@ -814,8 +814,8 @@ describe("the check of how this page is reached", () => {
         host({ routes: {} });
         await assert.rejects(checkLockout(up({ allowed: ["cockpit"] })), error => {
             assert.ok(error instanceof LockoutError);
-            assert.equal(error.message, "The interface that the connection from 10.0.2.2 to port 9090 arrives through could not be found out, " +
-                "so it is not known whether the change would shut the page out.");
+            assert.equal(error.message, "The interface that the connection from 10.0.2.2 to port 9090 arrives through could not be determined, " +
+                "so it is not known whether the change would block access to this page.");
             return true;
         });
         assert.deepEqual(routeLookups(), ["ip -j route get 10.0.2.2 from 10.0.2.15", "ip -j route get 10.0.2.2"]);
@@ -1234,7 +1234,7 @@ describe("a change of the zones", () => {
         // the dialog tried this, the new connection did not get through, and the undo has not run yet
         stub.files[PERMANENT_FILE] = formatRuleset(allowing);
         const { error } = await settle(applyFirewall(allowing, "permanent", { from: state({ zones: [] }) }));
-        assert.equal(error.message, "An earlier change is still waiting to be confirmed or undone. Try again in half a minute.");
+        assert.equal(error.message, "An earlier change is still waiting to be confirmed or undone. Try again in 30 seconds.");
         assert.equal(asked().at(-1), UNDOING);
     });
 

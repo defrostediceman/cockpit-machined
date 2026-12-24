@@ -104,7 +104,7 @@ const Details = ({ unit }: { unit: CustomUnit }) => (
         {unit.description && <Detail label={_("Description")}>{unit.description}</Detail>}
         {unit.fileState && <Detail label={_("At boot")}>{unit.fileState}</Detail>}
         {unit.vendor &&
-            <Detail label={unit.load == "masked" ? _("Masks") : _("Takes the place of")}>{unit.vendor}</Detail>}
+            <Detail label={unit.load == "masked" ? _("Masks") : _("Replaces")}>{unit.vendor}</Detail>}
         {unit.source && <Detail label={_("Made from")}>{unit.source}</Detail>}
         {unit.instances.length > 0 &&
             <Detail label={_("Instances")}>{unit.instances.map(i => `${i.id} (${i.active})`).join(", ")}</Detail>}
@@ -159,7 +159,7 @@ const UnitsPage = ({ units, problem }: { units: CustomUnit[], problem: string | 
                 <Stack hasGutter>
                     {problem &&
                         <Alert isInline variant="danger" id="units-problem"
-                               title={_("The units could not be read. What is shown here is from before.")}>
+                               title={_("The units could not be read. The information shown may be out of date.")}>
                             {problem}
                         </Alert>}
                     <Card id="units-list" className="ct-card">
@@ -176,7 +176,7 @@ const UnitsPage = ({ units, problem }: { units: CustomUnit[], problem: string | 
                                     <ToolbarItem>
                                         <FormSelect id="units-place" aria-label={_("Place")} value={place}
                                                     onChange={(_event, value) => setPlace(value as PlaceFilter)}>
-                                            <FormSelectOption value="custom" label={_("Set up by hand")} />
+                                            <FormSelectOption value="custom" label={_("Set up manually")} />
                                             <FormSelectOption value="etc" label={_("In /etc")} />
                                             <FormSelectOption value="run" label={_("In /run")} />
                                             <FormSelectOption value="user" label={_("Of the user")} />
@@ -202,7 +202,7 @@ const UnitsPage = ({ units, problem }: { units: CustomUnit[], problem: string | 
                             </Toolbar>
                             <ListingTable variant="compact"
                                           aria-label={_("Customised units")}
-                                          emptyCaption={units.length > 0 ? _("No units that match the current filter") : _("All units are as the system came with them")}
+                                          emptyCaption={units.length > 0 ? _("No units that match the current filter") : _("No units have been customised")}
                                           columns={[_("Name"), _("Owner"), _("Change"), _("State"), _("Files")]}
                                           rows={rows} />
                         </CardBody>

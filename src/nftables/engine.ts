@@ -382,7 +382,7 @@ set -- $SSH_CONNECTION
 async function sessionEndpoints(): Promise<Endpoint[]> {
     const output = await cockpit.spawn(["sh", "-c", ENDPOINTS], { err: "message" }).catch(ex => {
         if ((ex as cockpit.ProcessError).exit_status === NO_SS)
-            throw new Error(_("ss of iproute is needed to see how this page is reached"));
+            throw new Error(_("The ss command of iproute is needed to see how this page is reached."));
         throw ex;
     });
     const endpoints: Endpoint[] = [];
@@ -437,7 +437,7 @@ export async function checkLockout(ruleset: Ruleset, inEffect?: Ruleset): Promis
     if (!turnsAway(ruleset))
         return;
 
-    const unknown = _("How this page is reached could not be found out, so it is not known whether the change would shut the page out.");
+    const unknown = _("It could not be determined how this page is reached, so it is not known whether the change would block access to this page.");
     let endpoints;
     try {
         endpoints = await sessionEndpoints();
@@ -456,7 +456,7 @@ export async function checkLockout(ruleset: Ruleset, inEffect?: Ruleset): Promis
         const link = await lookup;
         if (!link) {
             throw new LockoutError(cockpit.format(
-                _("The interface that the connection from $0 to port $1 arrives through could not be found out, so it is not known whether the change would shut the page out."),
+                _("The interface that the connection from $0 to port $1 arrives through could not be determined, so it is not known whether the change would block access to this page."),
                 peer, port));
         }
         const fate = blocks(ruleset, { link, address, port, peer });
@@ -466,7 +466,7 @@ export async function checkLockout(ruleset: Ruleset, inEffect?: Ruleset): Promis
             ? cockpit.format(_("the policy of chain $0"), fate.chain)
             : cockpit.format(_("rule $0 of chain $1"), fate.rule + 1, fate.chain);
         throw new LockoutError(cockpit.format(
-            _("A connection from $0 to port $1 arrives through $2, and $3 would stop it. If the connection is the one of this page, the change would shut the page out. Allow it with a rule before that first."),
+            _("A connection from $0 to port $1 arrives through $2, and $3 would stop it. If the connection is the one of this page, the change would block access to this page. Allow it with a rule before that first."),
             peer, port, link, where));
     }
 }
@@ -573,7 +573,7 @@ export async function applyFirewall(ruleset: Ruleset, persistence: Persistence, 
             // another firewall may also be a change that is about to be undone, such as the last try of the same dialog
             const undoing = await cockpit.spawn(["systemctl", "-q", "is-active", ...UNDO_UNITS], root).then(() => true, () => false);
             throw new Error(undoing
-                ? _("An earlier change is still waiting to be confirmed or undone. Try again in half a minute.")
+                ? _("An earlier change is still waiting to be confirmed or undone. Try again in 30 seconds.")
                 : _("The firewall of this host has been changed in the meantime. Close this dialog to see them."));
         }
     }

@@ -531,9 +531,9 @@ describe("withRollback", () => {
         const id = changeId(stub.spawns[0]);
         assert.equal(error.kept, `/run/cmtest/change-rollback.failed/${id}`);
         assert.equal(error.message, "nft does not like it " +
-            "Putting the old state back failed as well: nft: no such table " +
+            "Restoring the previous state also failed: nft: no such table " +
             `What was saved is kept on the host in /run/cmtest/change-rollback.failed/${id}. ` +
-            "No undo is armed anymore, and it is not tried again by itself.");
+            "The automatic undo is no longer active and will not be retried.");
         assert.deepEqual(asked(), ["prepare", "undo"]);
     });
 
@@ -584,7 +584,7 @@ describe("withRollback", () => {
     test("a change that the host does not know anymore is not taken as confirmed", async () => {
         stub.onSpawn(argv => argv.at(-1) == "confirm" ? stub.fail({ exit_status: 78 }) : undefined);
         const { error } = await settle(withRollback(change, async () => {}));
-        assert.match(error.message, /does not know of this change anymore/);
+        assert.match(error.message, /no longer has a record of this change/);
         assert.deepEqual(asked(), ["prepare", "confirm"]);
     });
 
@@ -629,7 +629,7 @@ describe("withRollback", () => {
     test("one change at a time on a page", async () => {
         const first = withRollback(change, async () => {});
         const second = await settle(withRollback(change, async () => { throw new Error("not reached") }));
-        assert.match(second.error.message, /Another change is being made/);
+        assert.match(second.error.message, /Another change is in progress/);
         assert.equal(second.elapsed, 0);
         // of another kind, there may be one
         const other = withRollback({ ...change, name: "other" }, async () => {});
@@ -686,7 +686,7 @@ describe("withRollback", () => {
             stub.onSpawn(argv => argv.at(-1) == "check" && stub.spawns.length > 2 ? stub.fail({ exit_status: 77 }) : undefined);
             const { error } = await settle(withRollback({ ...change, probe }, async () => {}));
             assert.ok(error instanceof RestoreError);
-            assert.match(error.message, /^The change cut the connection to the host\. Putting the old state back failed as well\./);
+            assert.match(error.message, /^The change cut the connection to the host\. Restoring the previous state also failed\./);
         });
 
         test("the host undoes a change by its timer and fails: that is told", async () => {
@@ -697,7 +697,7 @@ describe("withRollback", () => {
 
         test("a probe that takes too long leaves the undo armed", async () => {
             const { error, elapsed } = await settle(withRollback({ ...change, probe: () => new Promise(() => {}) }, async () => {}));
-            assert.equal(error.message, "The change is being undone. The host took too long to answer.");
+            assert.equal(error.message, "The change is being undone. The host did not respond in time.");
             assert.ok(elapsed > 60000 && elapsed < 75000, `${elapsed}`);
             assert.ok(asked().slice(1)
                     .every(step => step == "check"));

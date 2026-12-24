@@ -64,13 +64,13 @@ function verificationHint(source: string, verify: ImageVerification): { text: st
     if (source.startsWith("http://")) {
         return {
             text: verify == "checksum"
-                ? _("Over http, anybody between this host and the server can replace the archive and its checksum. Only a signature shows where an archive comes from.")
-                : _("Over http, anybody between this host and the server can replace the archive, and nothing is checked."),
+                ? _("HTTP is not encrypted, so the archive and its checksum can be replaced in transit. Only a signature shows where an archive comes from.")
+                : _("HTTP is not encrypted, so the archive can be replaced in transit, and nothing is checked."),
             warning: true,
         };
     }
     if (verify == "checksum")
-        return { text: _("Checked against the SHA256SUMS file next to the archive. That file comes from the same server: it shows that the download is whole, not where it comes from."), warning: true };
+        return { text: _("Checked against the SHA256SUMS file next to the archive. That file comes from the same server: it shows that the download is complete, not where it comes from."), warning: true };
     return { text: _("The download is not checked"), warning: true };
 }
 
@@ -90,7 +90,7 @@ export const ImagePullModal = () => {
     function onDownload() {
         const from = source.trim();
         if (/\s/.test(from) || from.startsWith("-")) {
-            setSourceError(_("This is not something to download an image from"));
+            setSourceError(_("An image cannot be downloaded from this address"));
             return;
         }
         // say now what the download would fail with later
@@ -289,8 +289,8 @@ export const ImageDeleteModal = ({ image }: { image: Machine }) => {
                 {usedBy.length > 0
                     ? <>
                         {image.image?.type == "mstack"
-                            ? _("These containers were made from this image. They keep the parts of it that they use, and carry on working:")
-                            : _("These containers are copies of this image, and carry on working:")}
+                            ? _("These containers were created from this image. They keep the parts of it that they use, and continue to work:")
+                            : _("These containers are copies of this image and continue to work:")}
                         <List>
                             {usedBy.map(c => <ListItem key={c.name}>{c.name}</ListItem>)}
                         </List>

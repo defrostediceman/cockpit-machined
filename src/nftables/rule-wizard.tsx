@@ -59,7 +59,7 @@ const SideGroup = ({
             </FormSelect>
             {(side.kind == "interface" || side.kind == "address") &&
                 <TextInput id={id + "-value"} value={side.value} aria-label={label} validated={error ? "error" : "default"}
-                           placeholder={side.kind == "interface" ? "br0 wg*" : "192.168.1.0/24, fd00::/8"}
+                           placeholder={side.kind == "interface" ? "br0 eth*" : "10.0.20.0/24, fd00::/8"}
                            onChange={(_event, value) => onChange({ ...side, value })} />}
             {side.kind == "set" &&
                 <FormSelect id={id + "-set"} value={side.value} aria-label={label} onChange={(_event, value) => onChange({ ...side, value })}>
@@ -96,7 +96,7 @@ export const RuleWizard = ({ state, links, onDone }: { state: FirewallState, lin
             ? { ...(from ? { from } : {}), ...(to ? { to } : {}) }
             : { ...(services ? { services } : {}), ...(comment ? { comment } : {}) };
         if (step == 1 && !everything && words(wish.services).length == 0)
-            found.services = _("Name services or ports, or choose everything");
+            found.services = _("Enter services or ports, or choose everything");
         setErrors(found);
         if (Object.keys(found).length == 0)
             setStep(step + 1);
@@ -127,7 +127,7 @@ export const RuleWizard = ({ state, links, onDone }: { state: FirewallState, lin
                             <SideGroup id={ID + "-to"} label={_("To")} side={wish.to} error={errors.to} ruleset={ruleset} links={links}
                                        onChange={to => change({ to })} />
                             <FormGroup label={_("Both directions")} fieldId={ID + "-both"} hasNoPaddingTop>
-                                <Checkbox id={ID + "-both"} isChecked={wish.both} label={_("Also the other way around")}
+                                <Checkbox id={ID + "-both"} isChecked={wish.both} label={_("Also in the opposite direction")}
                                           description={_("Replies come back without this. It is only for when either side may start a connection.")}
                                           onChange={(_event, both) => change({ both })} />
                             </FormGroup>
@@ -149,8 +149,8 @@ export const RuleWizard = ({ state, links, onDone }: { state: FirewallState, lin
                             <FormGroup label={_("Action")} fieldId={ID + "-action"}>
                                 <FormSelect id={ID + "-action"} value={wish.action} onChange={(_event, action) => change({ action: action as Verdict })}>
                                     <FormSelectOption value="accept" label={_("Accept")} />
-                                    <FormSelectOption value="reject" label={_("Reject: the other side is told")} />
-                                    <FormSelectOption value="drop" label={_("Drop: the other side hears nothing")} />
+                                    <FormSelectOption value="reject" label={_("Reject: the sender is notified")} />
+                                    <FormSelectOption value="drop" label={_("Drop: no response is sent")} />
                                 </FormSelect>
                             </FormGroup>
                             <FormGroup label={_("Comment")} fieldId={ID + "-comment"}>
@@ -172,7 +172,7 @@ export const RuleWizard = ({ state, links, onDone }: { state: FirewallState, lin
                             <KeepGroup id={ID + "-keep"} value={persistence} onChange={setPersistence} />
                         </>}
                     </Form>
-                    {step == 0 && <Content component="small">{_("To this host, from it, or through it to others: the chain follows from the two ends.")}</Content>}
+                    {step == 0 && <Content component="small">{_("Traffic to, from or through this host. The source and destination determine the chain.")}</Content>}
                 </Stack>
             </ModalBody>
             <ModalFooter>

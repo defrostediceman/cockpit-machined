@@ -235,7 +235,7 @@ describe("going back to the file of the extension", () => {
         await assert.rejects(restoreShipped(layers, file()), /no good/);
         assert.equal(local(), "local");
         systemd("true");
-        await assert.rejects(restoreShipped(layers, file()), /deleted and made again.*Nothing was changed/);
+        await assert.rejects(restoreShipped(layers, file()), /deleted and recreated.*Nothing was changed/);
         assert.equal(local(), "local");
         assert.equal(log().length, 2);
         assert.deepEqual(left(), ["etc"]);
@@ -247,6 +247,6 @@ describe("going back to the file of the extension", () => {
         await assert.rejects(restoreShipped(layers, file({ state: "deleted", by: "etc/app" })), /changed in the meantime/);
         assert.equal(local(), "local");
         for (const [l, f] of [[{ ...layers, kept: false }, file()], [{ ...layers, local: null }, file()], [layers, file({ state: "replaced" })], [layers, file({ state: "used" })]])
-            await assert.rejects(restoreShipped(l, f), /cannot be brought back/);
+            await assert.rejects(restoreShipped(l, f), /cannot be restored/);
     });
 });

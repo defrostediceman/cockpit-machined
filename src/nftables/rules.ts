@@ -156,14 +156,14 @@ export function invalidRule(ruleset: Ruleset, chain: string, rule: Rule): string
         if (!list)
             continue;
         if (list.length == 0)
-            return _("A list with nothing in it matches nothing");
+            return _("An empty list matches nothing");
         const { sets, plain } = split(list);
         for (const name of sets) {
             const set = ruleset.sets.find(s => s.name == name);
             if (!set)
                 return cockpit.format(_("There is no set with the name $0"), name);
             if (set.type != FIELDS[field])
-                return cockpit.format(_("The set $0 cannot be used here, because of what is in it"), name);
+                return cockpit.format(_("The set $0 cannot be used here because of its contents"), name);
         }
         const bad = plain.find(value => !valid[FIELDS[field]](value));
         if (bad !== undefined)
@@ -171,7 +171,7 @@ export function invalidRule(ruleset: Ruleset, chain: string, rule: Rule): string
     }
 
     if (rule.iif && (chain == "output" || chain == "postrouting"))
-        return _("What leaves this host has no incoming interface here");
+        return _("Traffic from this host has no incoming interface here");
     if (rule.oif && (chain == "input" || chain == "prerouting"))
         return _("The outgoing interface is not known yet here");
     if (rule.comment !== undefined && !validComment(rule.comment))
@@ -188,7 +188,7 @@ export function invalidRule(ruleset: Ruleset, chain: string, rule: Rule): string
         if (bits(action.address) === null)
             return cockpit.format(_("\"$0\" is not an address"), action.address);
         if (!rule.services)
-            return _("A port forward needs the ports that it is for");
+            return _("A port forward needs at least one port");
         const { sets, plain } = split(rule.services);
         if (sets.length > 0 || resolveServices(plain).protocols.length > 0)
             return _("A port forward needs ports, and not sets or whole protocols");
@@ -243,7 +243,7 @@ export function invalidRuleset(ruleset: Ruleset): string | null {
             return cockpit.format(_("There are two sets with the name $0"), name);
         writtenAs(type, name).forEach(n => sets.add(n));
         if (!has(valid, type))
-            return cockpit.format(_("Set $0: \"$1\" is not a kind of set"), name, type);
+            return cockpit.format(_("Set $0: \"$1\" is not a valid set type"), name, type);
         const bad = elements.find(e => !valid[type](e) || (type == "ports" && resolveServices([e]).protocols.length > 0));
         if (bad !== undefined)
             return cockpit.format(_("Set $0: \"$1\" cannot be in it"), name, bad);

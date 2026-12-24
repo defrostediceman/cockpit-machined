@@ -159,7 +159,7 @@ function carried(line: string): boolean {
  */
 export function settingsProblem(settings: ContainerSettings): string | null {
     if (settings.image !== null && !/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$/.test(settings.image))
-        return _("This is not the name of an image");
+        return _("This is not a valid image name");
     if (settings.command.some(word => CONTROL.test(word)))
         return _("The command has a control character in it");
     if (!settings.env.every(entry => validEnvName(entry.split("=")[0]) && entry.includes("=")))
@@ -173,15 +173,15 @@ export function settingsProblem(settings: ContainerSettings): string | null {
     if (!settings.ports.every(p => (p.protocol == "tcp" || p.protocol == "udp") && validPort(p.hostPort) && validPort(p.containerPort)))
         return _("1 to 65535");
     if (settings.network != "host" && settings.network != "veth")
-        return _("This is not a kind of network");
+        return _("This is not a valid network type");
     if (settings.bridge !== null && !validBridge(settings.bridge))
-        return _("This is not the name of a bridge");
+        return _("This is not a valid bridge name");
     if (settings.memoryMax !== null && !(Number.isSafeInteger(settings.memoryMax) && settings.memoryMax >= 0))
         return _("The memory limit has to be a whole number of bytes");
     if (settings.cpuWeight !== null && !(Number.isSafeInteger(settings.cpuWeight) && settings.cpuWeight >= 1 && settings.cpuWeight <= 10000))
         return _("The CPU weight has to be from 1 to 10000");
     if (!["no", "on-failure", "always"].includes(settings.restart))
-        return _("This is not a restart policy");
+        return _("This is not a valid restart policy");
     return null;
 }
 
@@ -889,7 +889,7 @@ export async function readDownloads(): Promise<HostDownload[]> {
  */
 export async function startDownload(source: string, name: string, verify: ImageVerification, again: boolean): Promise<void> {
     if (!validName(name) || !source || source.startsWith("-") || /\s/.test(source) || CONTROL.test(source))
-        throw new Error(_("This is not something to download an image from"));
+        throw new Error(_("An image cannot be downloaded from this address"));
     const url = isUrl(source);
     const pull = [PULL, "--class=machine", "--keep-download=no",
         ...(again ? ["--force"] : []),
@@ -903,7 +903,7 @@ export async function startDownload(source: string, name: string, verify: ImageV
             "sh", "-c", RUN_DOWNLOAD, "sh", `${DOWNLOADS}/${name}`, again ? "yes" : "no", source, verify, name, ...pull], root);
     } catch (ex) {
         if ((ex as cockpit.ProcessError).exit_status === REFUSED)
-            throw new Error(cockpit.format(_("$0 is being downloaded already"), name));
+            throw new Error(cockpit.format(_("$0 is already being downloaded"), name));
         throw ex;
     }
 }
@@ -981,7 +981,7 @@ async function removeTree(name: string): Promise<void> {
     await cockpit.spawn(["sh", "-ec", REMOVE_TREE, "sh", name], root);
     // not removed at all: a tree somewhere else, or a link to one
     if (await exists("show-image", name))
-        throw failure ?? new Error(cockpit.format(_("$0 is still there"), name));
+        throw failure ?? new Error(cockpit.format(_("$0 still exists"), name));
 }
 
 /* Exits with REFUSED unless image $1 was downloaded here and no settings
@@ -1073,7 +1073,7 @@ export function portProblems(
                 return cockpit.format(_("Port $0 is published by container $1 already"), label, name);
         }
         if (ports.slice(0, index).some(same))
-            return cockpit.format(_("Port $0 is here twice"), label);
+            return cockpit.format(_("Port $0 is listed twice"), label);
         return null;
     });
 }
@@ -1121,11 +1121,11 @@ async function holdName(name: string): Promise<() => Promise<void>> {
     try {
         await new Promise<void>((resolve, reject) => {
             proc.stream(data => { if (data.includes("held")) resolve(); });
-            proc.then(() => reject(new Error(cockpit.format(_("$0 is being made already"), name))), reject);
+            proc.then(() => reject(new Error(cockpit.format(_("$0 is already being created"), name))), reject);
         });
     } catch (ex) {
         if ((ex as cockpit.ProcessError).exit_status === REFUSED)
-            throw new Error(cockpit.format(_("$0 is being made already"), name));
+            throw new Error(cockpit.format(_("$0 is already being created"), name));
         throw ex;
     }
     return async () => {
@@ -1145,7 +1145,7 @@ async function runScript(script: string, args: string[], messages: Record<number
     }
 }
 
-const nameTaken = (name: string) => cockpit.format(_("$0 exists already"), name);
+const nameTaken = (name: string) => cockpit.format(_("$0 already exists"), name);
 
 /* Writes the settings into a file that was not there, which makes the name
  * of the container taken.  $1 is the name, the settings come on standard
@@ -1387,7 +1387,7 @@ export async function containerRename(machine: Machine, newName: string): Promis
             await setAutostart(machine, "nspawn", false);
         await runScript(RENAME, [machine.name, newName, dropinDir(machine.name), dropinDir(newName)], {
             [TAKEN]: nameTaken(newName),
-            [SETTINGS_TAKEN]: cockpit.format(_("There are settings for $0 already"), newName),
+            [SETTINGS_TAKEN]: cockpit.format(_("Settings for $0 already exist"), newName),
         });
     } catch (ex) {
         // it keeps its name, and starts at boot as before
@@ -1409,7 +1409,7 @@ const NETWORK_KEYS = ["Private", "VirtualEthernet", "Bridge", "Port"];
 
 export function withNetwork(text: string, network: ContainerNetwork, bridge: string | null): string {
     if (bridge !== null && (network != "veth" || !validBridge(bridge)))
-        throw new Error(_("This is not the name of a bridge"));
+        throw new Error(_("This is not a valid bridge name"));
     const lines = text.replace(/\n+$/, "").split("\n");
     const start = lines.findIndex(l => l.trim() == "[Network]");
     let end = start < 0 ? lines.length : lines.findIndex((l, i) => i > start && /^\s*\[/.test(l));
@@ -1447,7 +1447,7 @@ export async function containerSetNetwork(machine: Machine, network: ContainerNe
     const file = `${SETTINGS}/${machine.name}.nspawn`;
     const text = await cockpit.file(file, { superuser: "require" }).read();
     if (text === null)
-        throw new Error(cockpit.format(_("$0 has no settings of this page"), machine.name));
+        throw new Error(cockpit.format(_("$0 has no settings from this page"), machine.name));
     await runScript(SET_SETTINGS, [machine.name], {
         [NOT_OURS]: cockpit.format(_("The settings of $0 were not written by this page"), machine.name),
     }, withNetwork(text, network, bridge));
@@ -1681,7 +1681,7 @@ def enter(pid, unit):
     for attempt in range(5):
         group = cgroup()
         if b".." in group.split(b"/"):
-            raise Refusal("the control group of the container is out of reach")
+            raise Refusal("the control group of the container is not accessible")
         with open(b"/sys/fs/cgroup" + group + b"/cgroup.procs", "wb") as f:
             f.write(b"%d" % os.getpid())
         if cgroup() == group:
@@ -1768,7 +1768,7 @@ export const shellMessages = (): Record<string, string> => ({
     "cannot read the system call filters: $0": _("cannot read the system call filters: $0"),
     "the system call filters of the container changed": _("the system call filters of the container changed"),
     "cannot apply the system call filters: $0": _("cannot apply the system call filters: $0"),
-    "the control group of the container is out of reach": _("the control group of the container is out of reach"),
+    "the control group of the container is not accessible": _("the control group of the container is not accessible"),
     "the control group of the container keeps changing": _("the control group of the container keeps changing"),
     "the container has no shell": _("the container has no shell"),
 });

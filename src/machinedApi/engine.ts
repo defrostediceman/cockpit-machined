@@ -78,7 +78,7 @@ const vmNetworkFile = (name: string) => `/etc/systemd/network/50-cockpit-vm-${na
 
 export function vmNetworkFileContent(name: string, bridge: string): string {
     if (!validBridgeName(bridge))
-        throw new Error(cockpit.format(_("$0 is not the name of a bridge"), JSON.stringify(bridge)));
+        throw new Error(cockpit.format(_("$0 is not a valid bridge name"), JSON.stringify(bridge)));
     return [
         `# The network of the virtual machine ${name}, written by cockpit-machined`,
         "[Match]",
@@ -1487,7 +1487,7 @@ export async function hashPassword(password: string): Promise<string> {
  */
 export function cloudUserData(user: string, hash: string, sshKeys: string[] = []): string {
     if (!validLoginName(user))
-        throw new Error(cockpit.format(_("$0 is not a user name that can be used"), JSON.stringify(user)));
+        throw new Error(cockpit.format(_("$0 is not a valid user name"), JSON.stringify(user)));
     const lines = [
         "#cloud-config",
         ...(user == "root" ? ["disable_root: false"] : []),
@@ -1824,7 +1824,7 @@ export function downloadWarning(url: string, verify: ImageVerification): string 
     if (verify == "no")
         return _("The download is not checked");
     if (verify == "checksum" && /^http:/i.test(url))
-        return _("This address is not encrypted, and the checksum comes from the same place: whoever is between this host and the server can replace both. Use an https address, or verify the signature.");
+        return _("This address is not encrypted, so the image and its checksum can both be replaced in transit. Use an https address, or verify the signature.");
     return null;
 }
 

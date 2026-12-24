@@ -117,7 +117,7 @@ const contents = new Map<string, Promise<ImageFile[]>>();
 export function readImageFiles(extension: Extension): Promise<ImageFile[]> {
     const { path } = extension;
     if (!path)
-        return Promise.reject(new Error(_("The image of this extension is not there any more")));
+        return Promise.reject(new Error(_("The image of this extension no longer exists")));
     const key = [extension.class, extension.target, extension.changed].join("\0");
     let files = contents.get(key);
     if (!files) {
@@ -281,7 +281,7 @@ export const hiddenBy = (file: ShippedFile) => file.by ?? file.path;
  */
 export async function restoreShipped(layers: EtcLayers, file: ShippedFile): Promise<void> {
     if (!layers.local || !layers.kept || !isRestorable(file))
-        throw new Error(_("The file of the extension cannot be brought back here"));
+        throw new Error(_("The file of the extension cannot be restored here"));
     await change(`
 local=$1 name=$2 shipped=$3 type=$4
 there() { [ -e "$1" ] || [ -L "$1" ]; }
@@ -297,7 +297,7 @@ systemd-confext refresh $always || { status=$?; back; exit $status; }
 there "/etc/$shipped" || { back; exit ${STILL_HIDDEN}; }
 rm -rf -- "$kept"
 `, [layers.local, hiddenBy(file).replace(/^etc\//, ""), file.path.replace(/^etc\//, ""), file.state == "deleted" ? "c" : "f"], {
-        [STILL_HIDDEN]: _("The directory of this file was deleted and made again on this host, and hides what the extension has in it. Nothing was changed."),
+        [STILL_HIDDEN]: _("The directory of this file was deleted and recreated on this host, and hides the files of the extension. Nothing was changed."),
     });
 }
 

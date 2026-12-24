@@ -100,7 +100,7 @@ describe("what a firewall can be", () => {
         rule("input", { from: ["@web"] }, /set web cannot be used here/);
         rule("input", { from: ["10.0.0.300"] }, /"10.0.0.300"/);
         rule("input", { services: ["ssh@10.0.0.1"] }, /"ssh@10.0.0.1"/);
-        rule("input", { services: [] }, /nothing in it/);
+        rule("input", { services: [] }, /empty list/);
         rule("input", { iif: ['eth0" accept'] }, /cannot be used here/);
         rule("input", { oif: ["eth0"] }, /outgoing interface/);
         rule("output", { iif: ["eth0"] }, /incoming interface/);
@@ -112,7 +112,7 @@ describe("what a firewall can be", () => {
         rule("input", { action: { type: "jump", chain: "lost" } }, /no chain with the name lost/);
         rule("input", { action: { type: "jump", chain: "forward" } }, /no chain with the name forward/);
         rule("postrouting", { action: drop }, /do not filter/);
-        rule("prerouting", { action: { type: "dnat", address: "10.0.0.1" } }, /needs the ports/);
+        rule("prerouting", { action: { type: "dnat", address: "10.0.0.1" } }, /needs at least one port/);
         rule("prerouting", { services: ["esp"], action: { type: "dnat", address: "10.0.0.1" } }, /needs ports/);
         rule("prerouting", { services: ["ssh"], action: { type: "dnat", address: "10.0.0.0/8" } }, /not an address/);
         rule("prerouting", { services: ["ssh"], action: { type: "dnat", address: "10.0.0.1", port: 0 } }, /1 to 65535/);

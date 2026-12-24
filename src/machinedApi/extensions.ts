@@ -261,14 +261,14 @@ export function mismatch(extension: Extension, host: Host): string | null {
         return null;
     const prefix = extension.class == "sysext" ? "SYSEXT" : "CONFEXT";
     if (Object.keys(release).length == 0)
-        return _("It does not say which system it is for");
+        return _("It does not specify which system it is for");
     const scope = release[`${prefix}_SCOPE`];
     if (scope && !scope.split(/\s+/).includes("system"))
         return _("It is not meant for a running system");
     if (release.ARCHITECTURE && release.ARCHITECTURE != "_any" && release.ARCHITECTURE != host.architecture)
         return cockpit.format(_("It is for $0, and this host is $1"), release.ARCHITECTURE, host.architecture);
     if (!release.ID)
-        return _("It does not say which system it is for");
+        return _("It does not specify which system it is for");
     if (release.ID == "_any")
         return null;
     const { ID = "linux", ID_LIKE = "", VERSION_ID = "" } = host.os;
@@ -285,7 +285,7 @@ export function mismatch(extension: Extension, host: Host): string | null {
     if (VERSION_ID && release.VERSION_ID != VERSION_ID) {
         return release.VERSION_ID
             ? cockpit.format(_("It is for $0 $1, and this host is $2 $3"), release.ID, release.VERSION_ID, ID, VERSION_ID)
-            : _("It does not say which version of the system it is for");
+            : _("It does not specify which version of the system it is for");
     }
     return null;
 }
@@ -372,7 +372,7 @@ export async function change(script: string, args: string[] = [], reasons: Recor
         if (status == READ_ONLY)
             throw new Error(_("/etc is read-only while configuration extensions are merged. Turn the extension off until the next boot instead."));
         if (status == TAKEN)
-            throw new Error(_("There is an extension of this name already"));
+            throw new Error(_("An extension with this name already exists"));
         if (status == CHANGED)
             throw new Error(_("The extension has changed in the meantime"));
         throw new Error(lastLines(errorMessage(ex)));
@@ -440,7 +440,7 @@ export async function downloadExtension(
     url: string, name: string, extensionClass: ExtensionClass, verify: Verification
 ): Promise<void> {
     if (!validExtensionUrl(url) || !validExtensionName(name))
-        throw new Error(_("This is not something to download an extension from"));
+        throw new Error(_("An extension cannot be downloaded from this address"));
     const dir = extensionClass == "sysext" ? "/var/lib/extensions" : "/var/lib/confexts";
     await change(`
 name=$1 class=$2 verify=$3 url=$4 dir=$5

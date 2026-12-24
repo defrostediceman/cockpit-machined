@@ -368,7 +368,7 @@ describe("first user", () => {
 
     test("a name that cloud-init would read otherwise is refused", () => {
         for (const bad of ["Anna", "an na", "-x", "a:b", "x\n- name: evil", "", "a".repeat(33)])
-            assert.throws(() => cloudUserData(bad, HASH), /not a user name/);
+            assert.throws(() => cloudUserData(bad, HASH), /not a valid user name/);
     });
 
     test("the password goes to openssl on its input, and not one with a line break", async () => {
@@ -679,7 +679,7 @@ describe("a VM in a bridge", () => {
 
     test("only the name of a bridge is written", () => {
         for (const bad of ["", "br0\nDHCP=yes", "a/b", "-br", "a-name-too-long-x"])
-            assert.throws(() => vmNetworkFileContent("web", bad), /not the name of a bridge/);
+            assert.throws(() => vmNetworkFileContent("web", bad), /not a valid bridge name/);
     });
 
     test("is configured with the tap interface, and taken out with another network", async () => {

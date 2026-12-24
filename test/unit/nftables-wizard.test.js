@@ -124,7 +124,7 @@ describe("the place of a rule", () => {
     });
 
     test("a rule that changes nothing says so", () => {
-        assert.match(make(EMPTY, { services: "ssh" }).notes[0], /Chain input lets everything through/);
+        assert.match(make(EMPTY, { services: "ssh" }).notes[0], /Chain input accepts all traffic/);
         assert.deepEqual(make(typicalHost(), { services: "http" }).notes, []);
         assert.deepEqual(make(EMPTY, { services: "ssh", action: "drop" }).notes, []);
     });
@@ -162,7 +162,7 @@ describe("in words", () => {
         assert.equal(say({ iif: ["eth0"], from: ["@lan", "10.0.0.1"], services: ["ssh", "@web"], action: { type: "drop" } }), "Drop | ssh, set web | from set lan, 10.0.0.1 | in through eth0");
         assert.equal(say({ services: ["80/tcp"], action: { type: "dnat", address: "10.0.0.5", port: 8080 } }), "Forward to 10.0.0.5, port 8080 | 80/tcp");
         assert.equal(say({ family: "ip", oif: ["eth0"], action: { type: "masquerade" } }), "Masquerade | everything | out through eth0 | IPv4 only");
-        assert.equal(say({ action: { type: "jump", chain: "extra" } }), "Go through chain extra | everything");
+        assert.equal(say({ action: { type: "jump", chain: "extra" } }), "Jump to chain extra | everything");
     });
 });
 

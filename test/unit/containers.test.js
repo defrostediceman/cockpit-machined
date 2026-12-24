@@ -681,7 +681,7 @@ udp   UNCONN 0      0     [fe80::1]%eth0:546          [::]:*    users:(("Network
             "Port 8443/tcp is in use on the host",
             "Port 8080/tcp is published by container web already",
             null,
-            "Port 18080/tcp is here twice",
+            "Port 18080/tcp is listed twice",
             "Port 22/tcp is in use on the host, by sshd",
         ]);
     });
@@ -884,8 +884,8 @@ describe("another network for a container", () => {
 
     test("only the name of a bridge, and only for a private network", () => {
         for (const bad of ["", "br0\nPrivate=no", "a/b", "-x"])
-            assert.throws(() => withNetwork(made, "veth", bad), /not the name of a bridge/);
-        assert.throws(() => withNetwork(made, "host", "br0"), /not the name of a bridge/);
+            assert.throws(() => withNetwork(made, "veth", bad), /not a valid bridge name/);
+        assert.throws(() => withNetwork(made, "host", "br0"), /not a valid bridge name/);
     });
 });
 
@@ -1031,7 +1031,7 @@ describe("with files", () => {
             stub.files[FILE] = "[Exec]\nBoot=yes\n";
             await assert.rejects(containerSetNetwork(container, "veth", "br0"), /not written by this page/);
             assert.equal(fs.readFileSync(nspawn("web.nspawn"), "utf8"), "[Exec]\nBoot=yes\n");
-            await assert.rejects(containerSetNetwork({ ...container, name: "other" }, "host", null), /no settings of this page/);
+            await assert.rejects(containerSetNetwork({ ...container, name: "other" }, "host", null), /no settings from this page/);
             await assert.rejects(containerSetNetwork({ ...container, connectionName: "session" }, "host", null), /Only containers of the system/);
         });
     });
@@ -1124,12 +1124,12 @@ describe("with files", () => {
             fs.mkdirSync(machines("plain"));
 
             // settings that somebody wrote by hand, for a container that is still to come
-            await assert.rejects(containerCreate(tree("alpine"), "web", settings(WEB)), /web\.nspawn exists already/);
+            await assert.rejects(containerCreate(tree("alpine"), "web", settings(WEB)), /web\.nspawn already exists/);
             assert.equal(fs.readFileSync(nspawn("web.nspawn"), "utf8"), "mine\n");
             assert.equal(fs.existsSync(machines("web.mstack")), false);
 
             for (const name of ["other", "plain", "alpine"]) {
-                await assert.rejects(containerCreate(tree("alpine"), name, settings(WEB)), /exists already/);
+                await assert.rejects(containerCreate(tree("alpine"), name, settings(WEB)), /already exists/);
                 assert.equal(fs.existsSync(nspawn(name + ".nspawn")), false);
             }
             assert.deepEqual(fs.readdirSync(machines("other.mstack")).sort(), ["layer@0", "rw"]);
@@ -1165,7 +1165,7 @@ describe("with files", () => {
             // the tree is that of the same image
             const layer = successes[0] == "alpine" ? "aaa" : "bbb";
             assert.equal(fs.readlinkSync(machines("web.mstack/layer@0")), "../.oci-sha256:" + layer);
-            assert.match(results.find(r => r.status == "rejected").reason.message, /web is being made already/);
+            assert.match(results.find(r => r.status == "rejected").reason.message, /web is already being created/);
         });
 
         test("while one create fails, another is refused, and a later one succeeds", async () => {
@@ -1188,7 +1188,7 @@ describe("with files", () => {
 
             const first = containerCreate(tree("debian", "directory"), "web", settings(WEB));
             await started;
-            await assert.rejects(containerCreate(tree("other"), "web", settings(WEB)), /web is being made already/);
+            await assert.rejects(containerCreate(tree("other"), "web", settings(WEB)), /web is already being created/);
             assert.match(fs.readFileSync(nspawn("web.nspawn"), "utf8"), /cockpit-machined-image=debian/);
             fail();
             await assert.rejects(first, /No space left/);
@@ -1208,7 +1208,7 @@ describe("with files", () => {
             write(nspawn("web.nspawn"), settingsText);
             const release = await holding(dir("var/lib/cockpit-machined/creating/web.lock"));
 
-            await assert.rejects(containerCreate(tree("alpine"), "web", settings(WEB)), /web is being made already/);
+            await assert.rejects(containerCreate(tree("alpine"), "web", settings(WEB)), /web is already being created/);
             assert.equal(fs.readFileSync(nspawn("web.nspawn"), "utf8"), settingsText);
 
             // once nobody is at it anymore, they are what is left of a creation that was cut short
@@ -1513,7 +1513,7 @@ describe("with files", () => {
 
         test("a name that is being downloaded is not started twice", async () => {
             fs.mkdirSync(downloads("alpine"), { recursive: true });
-            await assert.rejects(startDownload("docker.io/library/alpine", "alpine", "no", false), /alpine is being downloaded already/);
+            await assert.rejects(startDownload("docker.io/library/alpine", "alpine", "no", false), /alpine is already being downloaded/);
             assert.equal(fs.existsSync(dir("pulled")), false);
         });
 

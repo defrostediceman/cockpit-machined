@@ -256,9 +256,9 @@ export class RestoreError extends Error {
         const why = restoreError ? errorMessage(restoreError) : "";
         super([
             errorMessage(failure),
-            why ? cockpit.format(_("Putting the old state back failed as well: $0"), why) : _("Putting the old state back failed as well."),
+            why ? cockpit.format(_("Restoring the previous state also failed: $0"), why) : _("Restoring the previous state also failed."),
             cockpit.format(_("What was saved is kept on the host in $0."), kept),
-            _("No undo is armed anymore, and it is not tried again by itself."),
+            _("The automatic undo is no longer active and will not be retried."),
         ].join(" "));
         this.name = "RestoreError";
         this.failure = failure;
@@ -279,7 +279,7 @@ const inFlight = new Set<string>();
  */
 export async function withRollback(rollback: Rollback, change: () => Promise<void>): Promise<void> {
     if (inFlight.has(unit(rollback)))
-        throw new Error(_("Another change is being made. Wait until it is done."));
+        throw new Error(_("Another change is in progress. Wait until it has finished."));
     inFlight.add(unit(rollback));
     try {
         await changeWithRollback(rollback, change);
@@ -295,7 +295,7 @@ async function changeWithRollback(rollback: Rollback, change: () => Promise<void
                             { ...root, environ: [`ROLLBACK_ID=${id}`] });
     } catch (ex) {
         if (exitStatus(ex) === BUSY)
-            throw new Error(_("An earlier change is still waiting to be confirmed or undone. Try again in half a minute."));
+            throw new Error(_("An earlier change is still waiting to be confirmed or undone. Try again in 30 seconds."));
         const status = exitStatus(ex);
         const saveError = typeof status == "number" && status >= 80 ? rollback.saveErrors?.[status] : undefined;
         throw saveError ? new Error(saveError) : ex;
@@ -336,7 +336,7 @@ async function changeWithRollback(rollback: Rollback, change: () => Promise<void
             if (exitStatus(ex) === RESTORE_FAILED)
                 throw restoreFailed(ex);
             if (exitStatus(ex) === UNKNOWN)
-                throw new Error(_("The host does not know of this change anymore. Check that the settings are as they should be."));
+                throw new Error(_("The host no longer has a record of this change. Check that the settings are correct."));
             logDebug("host not reached", ex);
             if (Date.now() > deadline)
                 throw cut();
@@ -388,7 +388,7 @@ async function probe(rollback: Rollback): Promise<void> {
         await Promise.race([
             rollback.probe?.(),
             new Promise((_resolve, reject) => {
-                timer = window.setTimeout(() => reject(new Error(_("The host took too long to answer."))), PROBE_TIMEOUT * 1000);
+                timer = window.setTimeout(() => reject(new Error(_("The host did not respond in time."))), PROBE_TIMEOUT * 1000);
             }),
         ]);
     } catch (ex) {

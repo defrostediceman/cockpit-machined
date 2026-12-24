@@ -252,7 +252,7 @@ const ExtensionsPage = ({ known, problem, refresh }: { known: Known, problem: st
                                                dropdownItems={[
                                                    <DropdownItem key="remove" component="button" className="pf-m-danger"
                                                                  isDisabled={!!component}
-                                                                 description={component && _("Its updates would bring it back. Turn it off instead.")}
+                                                                 description={component && _("An update would install it again. Turn it off instead.")}
                                                                  onClick={() => Dialogs.show(<RemoveDialog extension={extension} onDone={refresh} />)}>
                                                        {_("Remove")}
                                                    </DropdownItem>
@@ -289,7 +289,7 @@ const ExtensionsPage = ({ known, problem, refresh }: { known: Known, problem: st
                 <Stack hasGutter>
                     {problem &&
                         <Alert isInline variant="danger" id="extensions-problem"
-                               title={_("The extensions could not be read. What is shown here is from before.")}>
+                               title={_("The extensions could not be read. The information shown may be out of date.")}>
                             {problem}
                         </Alert>}
                     {superuser.allowed === false &&
@@ -303,7 +303,7 @@ const ExtensionsPage = ({ known, problem, refresh }: { known: Known, problem: st
                     {reload &&
                         <Alert isInline variant="success" id="extensions-reload" title={_("These pages were updated")}
                                actionLinks={<AlertActionLink onClick={() => window.location.reload()}>{_("Reload")}</AlertActionLink>}>
-                            {_("What is shown here is still the version from before.")}
+                            {_("The previous version is still shown.")}
                         </Alert>}
                     {pending.length > 0 && !busy &&
                         <Alert isInline variant="warning" id="extensions-pending" title={_("Not all changes are merged yet")}

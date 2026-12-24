@@ -542,7 +542,7 @@ async function writeFile(path: string, content: string): Promise<void> {
 export async function applyChanges(changes: FileChange[], options: ChangeOptions = {}): Promise<void> {
     const { created = [], removed = [], takenOver = [], verify } = options;
     if (!created.every(validLinkName))
-        throw new Error(_("Not a name for an interface"));
+        throw new Error(_("Not a valid interface name"));
     if (!changes.every(c => isWritable(c.path)))
         throw new Error(_("Not a file of systemd-networkd that can be changed here"));
 
@@ -694,13 +694,13 @@ function fileOutcome(link: Link, file: string, master: string | null): Outcome {
         return {
             problem: link.networkFile
                 ? inTheWay(link.networkFile, link.name, master)
-                : cockpit.format(_("systemd-networkd does not use $0 for $1. Its journal says why."), file, link.name),
+                : cockpit.format(_("systemd-networkd does not use $0 for $1. See its journal for details."), file, link.name),
             wait: true,
         };
     }
     if (link.setupState == "failed") {
         return {
-            problem: cockpit.format(_("$0 failed with these settings. The journal of systemd-networkd says why."), link.name),
+            problem: cockpit.format(_("$0 failed with these settings. See the journal of systemd-networkd for details."), link.name),
             wait: false,
         };
     }
@@ -712,7 +712,7 @@ export function linkOutcome(links: Link[], expected: Expected): Outcome {
     if (!link) {
         // an interface that was there and is gone has nothing to do with the change
         return expected.created
-            ? { problem: cockpit.format(_("systemd-networkd did not make $0. Its journal says why."), expected.name), wait: true }
+            ? { problem: cockpit.format(_("systemd-networkd did not create $0. See its journal for details."), expected.name), wait: true }
             : { problem: null, wait: false };
     }
     const outcomes = [fileOutcome(link, expected.network, null)];
@@ -731,7 +731,7 @@ export function filesOutcome(links: Link[], paths: string[]): Outcome {
     const failed = users.find(l => l.setupState == "failed");
     if (failed) {
         return {
-            problem: cockpit.format(_("$0 failed with these settings. The journal of systemd-networkd says why."), failed.name),
+            problem: cockpit.format(_("$0 failed with these settings. See the journal of systemd-networkd for details."), failed.name),
             wait: false,
         };
     }
@@ -1312,7 +1312,7 @@ export function validRoute(route: Route): boolean {
         !(route.onlink && !route.gateway);
 }
 
-export const routesHint = () => _("Networks with prefix length and where to send them, such as 10.0.0.0/8 via 192.168.1.1 metric 100. Also table, scope (global, site, link, host) and onlink.");
+export const routesHint = () => _("Networks with prefix length and where to send them, such as 10.0.0.0/8 via 192.0.2.1 metric 100. Also table, scope (global, site, link, host) and onlink.");
 
 /* What is wrong with settings, by the field of the dialog that it is in.
  * Only what ends up in a file is looked at.
@@ -1321,7 +1321,7 @@ export function settingsErrors(settings: LinkSettings): Record<string, string> {
     const errors: Record<string, string> = {};
     if (settings.method == "manual") {
         if (settings.addresses.length == 0 || !settings.addresses.every(validPrefixedAddress))
-            errors.addresses = _("One or more addresses with prefix length, such as 192.168.100.1/24");
+            errors.addresses = _("One or more addresses with prefix length, such as 10.0.20.1/24");
         if (settings.gateway && !validAddress(settings.gateway))
             errors.gateway = _("Not an IP address");
     }
@@ -1387,7 +1387,7 @@ export function readLinkForm(
     if (create && !validLinkName(form.name))
         errors.name = _("At most 15 letters, digits, dashes, dots and underscores. Not only digits, and not \"all\" or \"default\".");
     else if (create && taken.includes(form.name))
-        errors.name = _("There is an interface with this name already");
+        errors.name = _("An interface with this name already exists");
     if (create == "vlan" && !(/^\d+$/.test(form.vlanId) && Number(form.vlanId) >= 1 && Number(form.vlanId) <= 4094))
         errors.vlanId = _("1 to 4094");
     return { settings: Object.keys(errors).length == 0 ? settings : null, errors };
@@ -1473,14 +1473,14 @@ export async function saveLink(
     if (!["ipv4", "ipv6", "yes"].includes(settings.dhcp) ||
         (create?.kind == "bond" && !BOND_MODES.includes(create.mode)) ||
         (create?.kind == "vlan" && !(Number.isInteger(create.id) && create.id >= 1 && create.id <= 4094)))
-        throw new Error(_("Not a setting for an interface"));
+        throw new Error(_("Not a valid interface setting"));
     if (create ? !validLinkName(name) : !/^[^\s/]{1,15}$/.test(name))
-        throw new Error(_("Not a name for an interface"));
+        throw new Error(_("Not a valid interface name"));
 
     const links = await listLinks();
     const link = links.find(l => l.name == name);
     if (create && link)
-        throw new Error(cockpit.format(_("There is an interface $0 already"), name));
+        throw new Error(cockpit.format(_("The interface $0 already exists"), name));
 
     const network = ourFile(persistence, name, ".network");
     const port = ourFile(persistence, name, "-port.network");

@@ -64,7 +64,7 @@ const ChainCard = ({ chain, state, links, editable, refresh }: Editing & { chain
         <ChangeDialog id="firewall-chain-remove-dialog" state={state} danger onDone={refresh} label={_("Delete")}
                       title={cockpit.format(_("Delete chain $0?"), name)}
                       next={change(ruleset, next => { next.chains = next.chains.filter(c => c.name != name) })}>
-            <p>{cockpit.format(cockpit.ngettext("$0 rule goes with it.", "$0 rules go with it.", rules.length), rules.length)}</p>
+            <p>{cockpit.format(cockpit.ngettext("$0 rule is removed with it.", "$0 rules are removed with it.", rules.length), rules.length)}</p>
         </ChangeDialog>);
 
     return (
@@ -260,23 +260,23 @@ export const FirewallCards = ({
 
     const load = (rewrite: boolean) => state && Dialogs.show(
         <ChangeDialog id="firewall-load-dialog" state={state} next={state.ruleset} onDone={refresh}
-                      title={rewrite ? _("Write the rules again?") : _("Load the firewall?")} label={rewrite ? _("Write") : _("Load")}>
+                      title={rewrite ? _("Rewrite the rules?") : _("Load the firewall?")} label={rewrite ? _("Write") : _("Load")}>
             <p>
                 {rewrite
-                    ? _("The rules are made anew as they are listed here, and loaded in the place of those that are there.")
+                    ? _("The rules are written again as listed here, and loaded in place of the existing ones.")
                     : _("The rules are not loaded, so this firewall filters nothing. Loading puts them into effect as they are listed here.")}
             </p>
         </ChangeDialog>);
     const convert = () => state && Dialogs.show(
-        <ChangeDialog id="firewall-convert-dialog" state={state} next={state.ruleset} onDone={refresh} title={_("Turn the zones into chains?")} label={_("Convert")}>
-            <p>{_("Each zone becomes a chain for what comes to this host and one for what passes through it. What is let through stays the same. These are the rules:")}</p>
+        <ChangeDialog id="firewall-convert-dialog" state={state} next={state.ruleset} onDone={refresh} title={_("Convert the zones to chains?")} label={_("Convert")}>
+            <p>{_("Each zone becomes one chain for traffic to this host and one for traffic through it. The same traffic is allowed as before. These are the rules:")}</p>
             <NftText id="firewall-convert-nft" text={formatTable(state.ruleset, TABLE)} />
         </ChangeDialog>);
     const preset = () => state && Dialogs.show(
         <ChangeDialog id="firewall-preset-dialog" state={state} next={typicalHost()} keep onDone={refresh} title={_("Start with a typical host?")} label={_("Apply")}>
-            <p>{_("This host answers pings, ssh and Cockpit, gets the replies to its own connections, and drops everything else that comes to it.")}</p>
+            <p>{_("This host accepts pings, SSH, Cockpit and the replies to its own connections, and drops all other incoming traffic.")}</p>
             {host.forwards &&
-                <Alert variant="warning" isInline title={_("This host routes for others, such as guests on bridges. They lose the DHCP and DNS of this host until a rule accepts \"dhcp, dns\" from their interfaces.")} />}
+                <Alert variant="warning" isInline title={_("This host routes traffic for others, such as guests on bridges. They lose the DHCP and DNS of this host until a rule accepts \"dhcp, dns\" from their interfaces.")} />}
             <NftText text={formatTable(typicalHost(), TABLE)} />
         </ChangeDialog>);
 
@@ -330,18 +330,18 @@ export const FirewallCards = ({
                                 {state.failure && <p className="firewall-unit-said">{state.failure}</p>}
                             </Alert>}
                         {zones &&
-                            <Alert id="firewall-zones" variant="info" isInline title={_("This firewall still has the zones of an earlier version")}
+                            <Alert id="firewall-zones" variant="info" isInline title={_("This firewall still uses the zones of an earlier version")}
                                 {...(changeable && { actionLinks: <AlertActionLink id="firewall-convert" onClick={convert}>{_("Review and convert")}</AlertActionLink> })}>
-                                <p>{_("They go on working as they are. Below are the chains that they become; to change anything, convert them first.")}</p>
+                                <p>{_("They continue to work unchanged. The chains that they become are shown below. Convert them before making changes.")}</p>
                             </Alert>}
                         {state?.outdated && loaded && !zones &&
                             <Alert id="firewall-outdated" variant="info" isInline
-                                   title={cockpit.format(_("The rules in $0 are not what this version of the page writes for the firewall below. The next change writes them anew."),
+                                   title={cockpit.format(_("The rules in $0 differ from what this version of the page writes for the firewall below. The next change rewrites them."),
                                                          state.persistence == "transient" ? TRANSIENT_FILE : PERMANENT_FILE)}
-                                   {...(editable && { actionLinks: <AlertActionLink id="firewall-rewrite" onClick={() => load(true)}>{_("Write them again now")}</AlertActionLink> })} />}
+                                   {...(editable && { actionLinks: <AlertActionLink id="firewall-rewrite" onClick={() => load(true)}>{_("Rewrite them now")}</AlertActionLink> })} />}
                         {firewalld &&
                             <Alert id="firewall-firewalld" variant="info" isInline
-                                   title={_("firewalld filters on this host as well. What a rule accepts here can still be closed there.")} />}
+                                   title={_("firewalld is also active on this host and can still block traffic that a rule here accepts.")} />}
                         {empty &&
                             <p id="firewall-empty">
                                 {access === null || !state
@@ -352,7 +352,7 @@ export const FirewallCards = ({
                                             ? _("Administrative access is needed to see the firewall")
                                             : state.unreadable
                                                 ? _("No rules that can be shown")
-                                                : _("No rules yet, so this firewall filters nothing. Add a rule, or start with those of a typical host.")}
+                                                : _("This firewall has no rules and filters nothing. Add a rule, or start with the rules for a typical host.")}
                             </p>}
                         {editing && editing.state.ruleset.chains.map(chain => <ChainCard key={chain.name} chain={chain} {...editing} />)}
                     </Stack>
