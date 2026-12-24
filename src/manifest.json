@@ -38,7 +38,7 @@
         ]
      },
      "extensions": {
-        "label": "System extensions",
+        "label": "Extensions",
         "path": "extensions.html",
         "order": 65,
         "keywords": [

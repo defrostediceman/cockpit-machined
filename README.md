@@ -20,8 +20,9 @@ not instead of it.
 - **Networking**: bridges, bonds, VLANs, addresses, routes and DNS
   for systemd-networkd, addresses, routes and DNS for NetworkManager, with
   an automatic undo if a change cuts you off.
-- **System extensions**: sysext and confext images, turned on and off,
-  updated with systemd-sysupdate, added and removed.
+- **Extensions**: sysext and confext images, turned on and off, updated with
+  systemd-sysupdate, added and removed. Shows their files, and which of those
+  in `/etc` the host has changed.
 - **Customised units**: what was added, overridden, extended or masked on
   the host, with its files and state.
 - **Firewall**: chains, rules and sets, with a wizard that
@@ -69,7 +70,7 @@ checking signatures and installing from source.
 | [Virtual machines](docs/vmspawn.md) | The `systemd-vmspawn` page |
 | [Containers](docs/nspawn.md) | The `systemd-nspawn` page |
 | [Networking](docs/networking.md) | The networking page: systemd-networkd & NetworkManager |
-| [System extensions](docs/sysext.md) | The sysext and confext page |
+| [Extensions](docs/sysext.md) | The sysext and confext page |
 | [Customised units](docs/units.md) | The page for changed units |
 | [Firewall](docs/firewall.md) | The nftables page |
 | [Development](docs/development.md) | Building, linting, translations |

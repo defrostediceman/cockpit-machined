@@ -59,6 +59,8 @@ await steps(t, 'take', {
             await row(BR).locator('.pf-v6-c-table__toggle button').click();
         await button.click();
         await f.click('#network-remove-dialog-apply');
+        // the change is confirmed once the dialog closes, and undone if the page goes away before
+        await gone(f.locator('#network-remove-dialog'));
         await gone(row(BR));
         return 'deleted';
     },

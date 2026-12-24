@@ -450,16 +450,18 @@ export const RemoveLinkDialog = ({ link, links, onDone }: { link: Link, links: L
     );
 };
 
-/* Edit a configuration file as it is, or with no path, write a new one.
+/* Edit a configuration file as it is, or with no path, write a new one:
+ * under a name that is asked for, or as a drop-in for another file.
  * This is for everything that the other dialogs have no fields for.
  */
-export const FileDialog = ({ path, onDone }: { path?: string, onDone: () => void }) => {
+export const FileDialog = ({ path, dropinFor, onDone }: { path?: string, dropinFor?: string, onDone: () => void }) => {
     const Dialogs = useDialogs();
     const { inProgress, error, apply, close, closable } = useApply();
     const id = "network-file-dialog";
-    const [name, setName] = useState("");
+    const [name, setName] = useState(dropinFor ? relativePath(dropinFor) + ".d/50-local.conf" : "");
     const [persistence, setPersistence] = useState<Persistence>(path ? persistenceOf(path) : "permanent");
-    const [text, setText] = useState<string | null>(path ? null : "[Match]\nName=\n\n[Network]\n");
+    const [text, setText] = useState<string | null>(
+        path ? null : !dropinFor ? "[Match]\nName=\n\n[Network]\n" : dropinFor.endsWith(".network") ? "[Network]\n" : "");
     const [nameError, setNameError] = useState<string | null>(null);
     // the file that has the name already, for a new file or an override
     const [existing, setExisting] = useState<string | null>(null);
@@ -478,7 +480,7 @@ export const FileDialog = ({ path, onDone }: { path?: string, onDone: () => void
     function onSave() {
         if (text === null)
             return;
-        if (!path && !/^[A-Za-z0-9][A-Za-z0-9_.@-]*\.(network|netdev|link)$/.test(name)) {
+        if (!path && !dropinFor && !/^[A-Za-z0-9][A-Za-z0-9_.@-]*\.(network|netdev|link)$/.test(name)) {
             setNameError(_("A file name that ends in .network, .netdev or .link"));
             return;
         }
@@ -498,7 +500,9 @@ export const FileDialog = ({ path, onDone }: { path?: string, onDone: () => void
 
     return (
         <Modal id={id} isOpen position="top" variant="medium" {...closable}>
-            <ModalHeader title={path ? cockpit.format(override ? _("Override $0") : _("Edit $0"), baseName) : _("Add configuration file")} />
+            <ModalHeader title={path
+                ? cockpit.format(override ? _("Override $0") : _("Edit $0"), baseName)
+                : dropinFor ? cockpit.format(_("Add drop-in for $0"), dropinFor.split("/").pop()) : _("Add configuration file")} />
             <ModalBody>
                 {error && <ModalError dialogError={_("The change could not be made")} dialogErrorDetail={error} />}
                 {existing &&
@@ -525,8 +529,11 @@ export const FileDialog = ({ path, onDone }: { path?: string, onDone: () => void
                 {inPlace && baseName.endsWith(".netdev") &&
                     <Alert isInline variant="info" className="network-dialog-alert" id={id + "-netdev-note"}
                            title={_("Some settings of an interface that exists, such as the ID of a VLAN, only change when the interface is deleted and made again.")} />}
+                {dropinFor &&
+                    <Alert isInline variant="info" className="network-dialog-alert" id={id + "-dropin-note"}
+                           title={cockpit.format(_("$0 stays in use and gets its updates. Only write what is to be added or different. It is saved as $1."), dropinFor, filePath(persistence, name))} />}
                 <Form isHorizontal onSubmit={ev => ev.preventDefault()}>
-                    {!path &&
+                    {!path && !dropinFor &&
                         <FormGroup label={_("File name")} fieldId={id + "-name"}>
                             <TextInput id={id + "-name"} value={name} placeholder="60-example.network"
                                        validated={nameError || existing ? "error" : "default"}

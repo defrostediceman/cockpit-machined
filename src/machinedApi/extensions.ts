@@ -118,7 +118,8 @@ scan() {
     done
 }
 printf '%s\\036' "$(uname -m)" "$(cat /etc/os-release)" \
-    "$(systemd-sysext status --json=short)" "$(systemd-confext status --json=short)"
+    "$(systemd-sysext status --json=short)" "$(systemd-confext status --json=short)" \
+    "$(stat -c %.3Y /usr/.systemd-sysext /opt/.systemd-sysext 2>/dev/null)" "$(stat -c %.3Y /etc/.systemd-confext 2>/dev/null)"
 scan sysext ${SEARCH_PATH.sysext.join(" ")}
 scan confext ${SEARCH_PATH.confext.join(" ")}
 `;
@@ -146,7 +147,11 @@ const dirOf = (path: string) => path.replace(/\/[^/]*$/, "");
 
 interface Status { names: string[], since: number | null }
 
-function parseStatus(json: string): Status {
+/* "marks" are when the directories were made that systemd leaves at each
+ * merge.  With a writable layer the time that systemd tells is when
+ * something was last added to that layer, and not when it was merged.
+ */
+function parseStatus(json: string, marks: string): Status {
     const names = new Set<string>();
     let since: number | null = null;
     for (const { extensions, since: merged } of JSON.parse(json) as { extensions: unknown, since: number | null }[]) {
@@ -155,12 +160,14 @@ function parseStatus(json: string): Status {
         if (merged)
             since = Math.max(since ?? 0, merged / 1e6);
     }
-    return { names: [...names], since };
+    const merges = marks.split("\n").filter(Boolean)
+            .map(Number);
+    return { names: [...names], since: since !== null && merges.length > 0 ? Math.max(...merges) : since };
 }
 
 export function parseListing(text: string): ExtensionStore {
-    const [machine, os, sysext, confext, ...fields] = text.split(SEPARATOR);
-    const status = { sysext: parseStatus(sysext), confext: parseStatus(confext) };
+    const [machine, os, sysext, confext, sysextMarks, confextMarks, ...fields] = text.split(SEPARATOR);
+    const status = { sysext: parseStatus(sysext, sysextMarks), confext: parseStatus(confext, confextMarks) };
     const found = new Map<string, Extension>();
     const masks = new Map<string, string[]>();
 
@@ -235,8 +242,12 @@ async function readRelease(extension: Extension): Promise<Record<string, string>
     }
 }
 
+/* What is there, without a look into the images */
+export const listExtensions = async (): Promise<ExtensionStore> =>
+    parseListing(await cockpit.spawn(["sh", "-c", LIST], look));
+
 export async function readExtensions(): Promise<ExtensionStore> {
-    const store = parseListing(await cockpit.spawn(["sh", "-c", LIST], look));
+    const store = await listExtensions();
     await Promise.all(store.extensions.map(async extension => { extension.release = await readRelease(extension) }));
     return store;
 }
@@ -348,11 +359,14 @@ const lastLines = (output: string): string =>
             .slice(-2)
             .join("\n");
 
-async function change(script: string, args: string[] = []): Promise<void> {
+/* "reasons" are for what a script exits with on its own account */
+export async function change(script: string, args: string[] = [], reasons: Record<number, string> = {}): Promise<void> {
     try {
         await cockpit.spawn(["sh", "-c", CHANGE + script, "sh", ...args], root);
     } catch (ex) {
         const status = (ex as cockpit.ProcessError).exit_status;
+        if (status !== null && reasons[status])
+            throw new Error(reasons[status]);
         if (status == BUSY)
             throw new Error(_("Another change to the extensions of this host is still running"));
         if (status == READ_ONLY)

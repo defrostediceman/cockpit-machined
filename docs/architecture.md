@@ -4,7 +4,7 @@
 
 | Package | Pages | Source |
 | --- | --- | --- |
-| `cockpit-machined` | Virtual machines, Containers, Networking, System extensions, Customised units | `src/` except `src/nftables` |
+| `cockpit-machined` | Virtual machines, Containers, Networking, Extensions, Customised units | `src/` except `src/nftables` |
 | `cockpit-nftables` | Firewall | `src/nftables`, `src/shared` |
 
 `build.js` bundles each package with esbuild, into `dist/` and

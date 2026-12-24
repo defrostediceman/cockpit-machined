@@ -1,6 +1,6 @@
 // The networking page: changes to systemd-networkd, with throwaway cmtest-* interfaces only.
 // Steps (CMTEST_STEPS): add edit dup vlan bond look perm delmore file delfile delete, and by themselves abandon, dropin,
-// dropclear, addroute, replace and sharedfile.
+// dropclear, addroute, replace, sharedfile, shippedfile and changedfile.
 // What the host has after them is checked from the host, by just vm-check.
 import { start, steps, hostHas } from './lib.mjs';
 const t = await start('machined/network');
@@ -212,6 +212,27 @@ await steps(t, 'netw', {
         await gone(f.locator(D));
         return 'refused';
     },
+    // a file of a configuration extension: no Edit and no Delete, but a drop-in
+    shippedfile: async () => {
+        const actions = await configurationOf('cmtest-cx0', 'network-file-shipped');
+        if (await actions.locator('.network-file-edit, .network-file-delete').count())
+            throw new Error('the file of an extension can be edited or deleted');
+        await shot('shippedfile');
+        await actions.locator('.network-file-extend').click();
+        await f.fill('#network-file-dialog-text', '[Network]\nAddress=172.31.228.1/24\n');
+        await shot('extendfile');
+        await f.click('#network-file-dialog-apply');
+        await gone(f.locator('#network-file-dialog'));
+        return 'drop-in added';
+    },
+    // the host has a file of its own in the place of that of the extension
+    changedfile: async () => {
+        const actions = await configurationOf('cmtest-cx0', 'network-file-changed');
+        if (await actions.locator('.network-file-delete').count() || !await actions.locator('.network-file-edit').count())
+            throw new Error('a changed file of an extension can be deleted, or not be edited');
+        await shot('changedfile');
+        return 'marked';
+    },
 }, 'add edit dup vlan bond look perm delmore file delfile delete');
 
 async function editImage() {
@@ -219,4 +240,13 @@ async function editImage() {
     await expand('cmtest-im0');
     await f.click('#network-cmtest-im0-edit');
     await f.locator(D + '-routes').waitFor({ timeout: 20000 });
+}
+
+async function configurationOf(name, mark) {
+    await row(name).waitFor({ timeout: 20000 });
+    await expand(name);
+    await row(name).getByRole('tab', { name: 'Configuration' }).click();
+    const actions = row(name).locator('[data-file="/etc/systemd/network/30-cmtest-cx.network"]');
+    await actions.locator('.' + mark).waitFor({ timeout: 20000 });
+    return actions;
 }

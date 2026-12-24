@@ -50,7 +50,7 @@ matches an interface. The page writes `50-cockpit-NAME.network` for an
 interface, which is used in place of a file that comes after it.
 
 A file that is not of the page often comes from the image of the host, or
-from a system extension, and should keep getting updates. So when routes are
+from an extension, and should keep getting updates. So when routes are
 all that is changed, they go into a drop-in for that file and the file stays
 in use: `/etc/systemd/network/FILE.network.d/50-cockpit-routes.conf`. Any
 other change, also to a route of the file itself, writes a file of the page
@@ -63,6 +63,10 @@ undoes it when not.
 
 A file that is for several interfaces, such as one with `Name=en*`, gets no
 drop-in: all of them would get the routes.
+
+A file in `/etc` can also come from a [configuration
+extension](sysext.md#changed-files-in-etc). The page marks it, and offers a
+drop-in in place of "Edit" and "Delete", which would cut it off from updates.
 
 ## NetworkManager
 
