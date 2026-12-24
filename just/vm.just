@@ -827,7 +827,25 @@ vm-check *args:
             'test -f /etc/systemd/network/50-cockpit-vm-cmtest-alp.network && ip -j link show master cmtest-vmbr | grep -q "\"vt-cmtest-alp\""'
         soon "cmtest-alp got its address from the DHCP server of cmtest-vmbr" \
             'networkctl status cmtest-vmbr --no-pager | grep -q "10\.66\.0\.[0-9]* (to "'
-        page talp2.mjs "serial shut-down delete"
+        first=$(vm 'systemctl show -P InvocationID systemd-vmspawn@cmtest-alp' < /dev/null)
+        page talp2.mjs "serial reboot"
+        host "the reboot stopped and started cmtest-alp, and its guest had shut down by itself" \
+            "test \"\$(systemctl show -P InvocationID systemd-vmspawn@cmtest-alp)\" != $first && ! journalctl -a -u systemd-vmspawn@cmtest-alp -o cat --no-pager | grep -q 'Trying to halt qemu'"
+        page talp2.mjs shut-down
+        vm bash -s <<'EOF' || die "the unit for the disk of cmtest-alp could not be made"
+    printf '[Service]\nType=exec\nDelegate=yes\nKillMode=mixed\nTimeoutStopSec=60\nRestart=always\nExecStart=/usr/bin/systemd-vmspawn --machine=cmtest-galp --image=/var/lib/machines/cmtest-alp.raw --ram=512M --keep-unit --tpm=no --secure-boot=no --pass-ssh-key=no --console=read-only\n' \
+        > /etc/systemd/system/cmtest-g-alp.service && systemctl daemon-reload
+    EOF
+        page tguests.mjs alp-start
+        first=$(vm 'systemctl show -P InvocationID cmtest-g-alp' < /dev/null)
+        page tguests.mjs alp-reboot
+        host "cmtest-galp was started again after its guest had shut down" \
+            "test \"\$(systemctl show -P InvocationID cmtest-g-alp)\" != $first && ! journalctl -a -u cmtest-g-alp -o cat --no-pager | grep -q 'Trying to halt qemu'"
+        page tguests.mjs alp-off
+        host "cmtest-galp stays off although its unit always restarts it, without a power cut" \
+            'test "$(systemctl show -P ActiveState cmtest-g-alp)" = inactive && l=$(losetup -rfP --show /var/lib/machines/cmtest-alp.raw) && udevadm settle && e=$(dumpe2fs -h $(blkid -t TYPE=ext4 -o device ${l}p*) 2>/dev/null); losetup -d $l; grep -q "^Filesystem state: *clean" <<< "$e" && ! grep -q needs_recovery <<< "$e"'
+        vm 'rm -f /etc/systemd/system/cmtest-g-alp.service && systemctl daemon-reload' < /dev/null
+        page talp2.mjs delete
         host "cmtest-alp is gone with its disks and settings" '! ls -d /var/lib/machines/cmtest-alp* /etc/systemd/system/systemd-vmspawn@cmtest-alp.service.d /etc/systemd/network/50-cockpit-vm-cmtest-alp.network 2>/dev/null'
         vm 'rm -f /run/systemd/network/10-cmtest-vmbr.* /run/systemd/network/50-vm-vt-unmanaged.network && networkctl reload && ip link del cmtest-vmbr' < /dev/null
 
@@ -1001,9 +1019,10 @@ vm-check *args:
     unit cmtest-g-ct.service "The database of cmtest" \
         "/usr/bin/systemd-nspawn --quiet --keep-unit --machine=cmtest-gct --directory=/ --volatile=yes --as-pid2 -- /usr/bin/sleep infinity"
     unit cmtest-g-vm.service "The web server of cmtest" \
-        "/usr/bin/nice --adjustment=1 -- /usr/bin/systemd-vmspawn --machine=cmtest-gvm --image=/var/tmp/cmtest-guests/vm.raw --cpus=1 --ram=256M --keep-unit --tpm=no --secure-boot=no --pass-ssh-key=no --console=read-only"
+        "/usr/bin/timeout --foreground --kill-after=60 1d /usr/bin/systemd-vmspawn --machine=cmtest-gvm --image=/var/tmp/cmtest-guests/vm.raw --cpus=1 --ram=256M --keep-unit --tpm=no --secure-boot=no --pass-ssh-key=no --console=read-only"
     unit cmtest-g-scope.service "The mail server of cmtest" \
         "/usr/bin/systemd-vmspawn -M cmtest-gsc --image=/var/tmp/cmtest-guests/scope.raw --ram=256M --tpm=no --secure-boot=no --pass-ssh-key=no --console=read-only"
+    sed -i '/^ExecStart=/a ExecStop=/bin/kill -TERM $MAINPID' cmtest-g-vm.service
     systemctl daemon-reload
     EOF
         inactive() { host "$1 is stopped and has not failed" "test \"\$(systemctl show -P ActiveState $1)\" = inactive && ! machinectl list --no-legend | grep -q $2"; }
@@ -1013,7 +1032,11 @@ vm-check *args:
         inactive cmtest-g-ct cmtest-gct
         page tguests.mjs "vm-listed vm-start"
         host "the unit of the virtual machine was started" 'systemctl -q is-active cmtest-g-vm && test "$(machinectl show cmtest-gvm -P Unit --value)" = cmtest-g-vm.service'
-        page tguests.mjs "vm-open vm-pause vm-off vm-force"
+        first=$(vm 'systemctl show -P InvocationID cmtest-g-vm' < /dev/null)
+        page tguests.mjs "vm-open vm-pause vm-reboot"
+        host "the reboot stopped and started the unit" "test \"\$(systemctl show -P InvocationID cmtest-g-vm)\" != $first"
+        page tguests.mjs "vm-open vm-off vm-force vm-again vm-end"
+        host "force left nothing of the virtual machine behind" 'test ! -e /run/systemd/vmspawn/cmtest-gvm && test "$(systemctl show -P NRestarts cmtest-g-vm)" = 0'
         inactive cmtest-g-vm cmtest-gvm
         page tguests.mjs vm-scope
         inactive cmtest-g-scope cmtest-gsc

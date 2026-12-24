@@ -74,8 +74,7 @@ export async function readGuestUnit(file: string): Promise<GuestUnit | null> {
         file: str(unit, "FragmentPath"),
         activeState: str(unit, "ActiveState"),
         enabled: str(unit, "UnitFileState") == "enabled",
-        // the default of systemd, which signals every process of the unit
-        abrupt: str(service, "KillMode") == "control-group" && !((service.ExecStop?.v ?? []) as unknown[]).length,
+        abrupt: !((service.ExecStop?.v ?? []) as unknown[]).length,
     };
 }
 
@@ -120,13 +119,23 @@ export async function listGuestUnits(): Promise<GuestUnit[]> {
 const root: cockpit.SpawnOptions & { binary?: false } = { err: "message", superuser: "require" };
 const systemctl = (...args: string[]) => cockpit.spawn(["systemctl", ...args], root);
 
-/* Kill what runs in the guest and not systemd-nspawn or systemd-vmspawn,
+/* Take a guest down at once: with "terminate", or else kill it.  That is
+ * for what runs in the guest and not systemd-nspawn or systemd-vmspawn,
  * which clean up on the way out.  The stop job is there first, so that
  * "Restart=" does not bring the guest back.  machined refuses to signal a
  * machine that is stopping.
  */
-export async function forceStopUnit(unit: string, name: string): Promise<void> {
+export async function forceStopUnit(unit: string, name: string, terminate?: () => Promise<unknown>): Promise<void> {
     await systemctl("stop", "--no-block", unit);
+    if (terminate) {
+        try {
+            await terminate();
+            await stopUnit(unit);
+            return;
+        } catch (ex) {
+            logDebug("could not terminate", name, ex);
+        }
+    }
     const script = 'pid=$(machinectl show "$1" --property=Leader --value) && [ -n "$pid" ] && kill -KILL "$pid"';
     await cockpit.spawn(["sh", "-c", script, "sh", name], root).catch(ex => logDebug("nothing to kill", ex));
     await stopUnit(unit);
@@ -143,6 +152,20 @@ export async function stopUnit(unit: string): Promise<void> {
         await systemctl("reset-failed", unit).catch(() => null);
     }
 }
+
+/* Wait for the run of a unit to end, and stop the unit before "Restart="
+ * has the guest boot again.  This looks often, so that a new run is stopped
+ * before there is anything in it to lose.
+ */
+const KEEP_OFF = `
+pid=$(systemctl show -P MainPID -- "$1")
+[ "\${pid:-0}" != 0 ] || exit 0
+while [ "$(systemctl show -P MainPID -- "$1")" = "$pid" ]; do sleep 0.1; done
+systemctl stop -- "$1"
+`;
+
+export const keepUnitOff = (unit: string): cockpit.Spawn<string> =>
+    cockpit.spawn(["sh", "-c", KEEP_OFF, "sh", unit], root);
 
 export const restartUnit = async (unit: string): Promise<void> => {
     await systemctl("restart", unit);

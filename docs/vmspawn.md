@@ -13,7 +13,8 @@ The "Virtual machines" page runs disk images with
 - Sets up access on first boot: SSH keys for root and, for cloud-init images,
   a first user with a password. That user can become root with `sudo` or
   `doas` if the image has one.
-- Starts, powers off, reboots and kills VMs.
+- Starts, shuts down, reboots and kills VMs. A reboot shuts the guest down and
+  starts the VM again.
 - Edits vCPUs and memory.
 - Adds and removes disks: new empty disks, existing images or block devices.
 - Switches networking between a tap interface on the host, a bridge of the
@@ -41,10 +42,11 @@ page finds the services of the system that have `systemd-vmspawn` and
 - Nothing about them is changed here: not the settings, the disks or the
   autostart. Change the unit, or use the tool that wrote it.
 
-Give such a unit `KillMode=mixed`. With systemd's default, stopping the unit
-kills QEMU at once. For those, the page presses the VM's power button instead
-when it can. With `Restart=always` the VM then starts again; force it to shut
-down to keep it off.
+Give such a unit an `ExecStop=` that shuts the guest down and waits for it.
+The page then stops the unit. Without one, stopping the unit can cut the
+power: `systemd-vmspawn` only shuts down guests with systemd that it can
+reach. So the page presses the VM's power button instead, and stops the unit
+once the guest is off.
 
 ## Files
 
