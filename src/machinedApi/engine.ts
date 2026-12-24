@@ -18,7 +18,8 @@ import ipaddr from 'ipaddr.js';
 import type { ConnectionInfo, ConnectionName, Consoles, GuestUnit, ImageInfo, Machine, MachineState, Runner, RunningInfo } from '../types';
 import { errorMessage, errorName, isVm, logDebug } from '../helpers';
 import { call, get, getAll, known, machined, num, str, systemd } from './client';
-import { forceStopUnit, guestUnitOf, listGuestUnits, restartUnit, stopUnit } from './guestunits';
+import { forceStopUnit, guestRank, guestUnitOf, guestUsesImage, isMachineScope, listGuestUnits, restartUnit, stopUnit } from './guestunits';
+import { GONE, NO_REACTION, STILL_ACTIVE, cancelVmPower, runVmPower } from './vmpower';
 
 const _ = cockpit.gettext;
 
@@ -572,14 +573,16 @@ export async function listMachines(connectionName: ConnectionName): Promise<Mach
         machines.set(name, { ...machine, ...result, ...(result.guest && { image: null }), failed: false });
     }));
 
-    for (const guest of guests) {
+    for (const guest of [...guests].sort((a, b) => guestRank(b) - guestRank(a))) {
         const { name } = guest;
         if (!name || !validMachineName(name) || [...machines.values()].some(m => m.guest?.unit == guest.unit))
             continue;
         // The name can be that of a machine that something else runs, or of
-        // an image, which is only for this unit when the unit is in use.
+        // an image, which is only for this unit when the unit is in use
+        // or runs that very image.
         const known = machines.get(name);
-        if (known && (known.running || known.guest || !(guest.enabled || guest.activeState != "inactive")))
+        if (known && (known.running || known.guest ||
+            !(guest.enabled || guest.activeState != "inactive" || guestUsesImage(guest, known.image?.fsPath ?? null))))
             continue;
         machines.set(name, {
             connectionName,
@@ -625,20 +628,28 @@ export function startFailure(message: string, journal: string, unit: string): st
 export async function machineStart(machine: Machine, runner: Runner): Promise<void> {
     const system = machine.connectionName == "system";
     const unit = machine.guest?.unit ?? runnerUnit(runner, machine.name);
+    const systemctl = ["systemctl", ...(system ? [] : ["--user"])];
+    // one that failed too often in a short time starts all the same
+    await cockpit.spawn([...systemctl, "reset-failed", unit],
+                        { ...spawnOptions(machine.connectionName), err: "ignore" }).catch(() => null);
     try {
-        await cockpit.spawn(["systemctl", ...(system ? [] : ["--user"]), "start", "--job-mode=fail", unit],
-                            spawnOptions(machine.connectionName));
+        await cockpit.spawn([...systemctl, "start", "--job-mode=fail", unit], spawnOptions(machine.connectionName));
     } catch (ex) {
-        const message = errorMessage(ex);
-        // only when the unit ran at all: otherwise the journal has an earlier run
-        if (!message.startsWith("Job for "))
-            throw ex;
-        // "-I" is the last run of the unit, since systemd 257; nothing is added without it
-        const journal = await cockpit.spawn(["journalctl", ...(system ? ["--unit=" + unit] : ["--user", "--user-unit=" + unit]),
-            "-I", "--lines=10", "--output=cat", "--no-pager"],
-                                            { ...spawnOptions(machine.connectionName), err: "ignore" }).catch(() => "");
-        throw new Error(startFailure(message, journal, unit));
+        throw await explainStart(machine.connectionName, unit, ex);
     }
+}
+
+/* An error of "systemctl start", with what the unit said */
+async function explainStart(connectionName: ConnectionName, unit: string, ex: unknown): Promise<unknown> {
+    const message = errorMessage(ex);
+    // only when the unit ran at all: otherwise the journal has an earlier run
+    if (!message.startsWith("Job for "))
+        return ex;
+    // "-I" is the last run of the unit, since systemd 257; nothing is added without it
+    const journal = await cockpit.spawn(["journalctl", ...(connectionName == "system" ? ["--unit=" + unit] : ["--user", "--user-unit=" + unit]),
+        "-I", "--lines=10", "--output=cat", "--no-pager"],
+                                        { ...spawnOptions(connectionName), err: "ignore" }).catch(() => "");
+    return new Error(startFailure(message, journal, unit));
 }
 
 /* May the control socket of a VM be used?  Only that of a machine that the
@@ -649,7 +660,9 @@ export async function machineStart(machine: Machine, runner: Runner): Promise<vo
  */
 export function ownsControlSocket(connectionName: ConnectionName, name: string, unit: unknown, uid: unknown, userId: number, guestUnit?: string): boolean {
     return connectionName == "system"
-        ? unit === (guestUnit ?? runnerUnit("vmspawn", name)) && uid === 0
+        ? uid === 0 && (unit === (guestUnit ?? runnerUnit("vmspawn", name)) ||
+            // without "--keep-unit"; guestUnitOf() has found the unit by the name of the machine
+            (guestUnit !== undefined && typeof unit == "string" && isMachineScope(unit)))
         : uid === userId;
 }
 
@@ -677,22 +690,20 @@ export function vmControlAddress(
     return "unix:" + address;
 }
 
-/* systemd-vmspawn has a control socket for each of its VMs, since systemd
- * 261.  This fails on older versions, which have no control address.
+/* The control socket of a VM.  systemd-vmspawn has one for each of its VMs,
+ * since systemd 261.  This fails on older versions, which have no control
+ * address, and gives null when a "leader" is given and that VM is gone.
  */
-async function vmControl(
-    { connectionName, name, guest }: Pick<Machine, "connectionName" | "name" | "guest">, method: string, leader?: number
-): Promise<{ status?: string } | null> {
-    const options = spawnOptions(connectionName);
+async function findVmControl(
+    { connectionName, name, guest }: Pick<Machine, "connectionName" | "name" | "guest">, leader?: number
+): Promise<string | null> {
     const userId = (await cockpit.user()).id;
     const runtimeDir = connectionName == "system" ? "/run" : `/run/user/${userId}`;
-    const varlink = (address: string, method: string, args: object): Promise<string> =>
-        cockpit.spawn(["varlinkctl", "--json=short", "call", address, method, JSON.stringify(args)], options);
 
     let listed;
     try {
-        listed = JSON.parse(await varlink(
-            "unix:" + runtimeDir + "/systemd/machine/io.systemd.Machine", "io.systemd.Machine.List", { name }));
+        listed = JSON.parse(await varlink(connectionName,
+                                          "unix:" + runtimeDir + "/systemd/machine/io.systemd.Machine", "io.systemd.Machine.List", { name }));
     } catch (ex) {
         if (leader !== undefined && errorMessage(ex).includes("io.systemd.Machine.NoSuchMachine"))
             return null;
@@ -701,8 +712,15 @@ async function vmControl(
     // only that very VM, and not one that was started again since
     if (leader !== undefined && leaderPid(listed.leader) != leader)
         return null;
-    return JSON.parse(await varlink(vmControlAddress(connectionName, name, listed, userId, guest?.unit),
-                                    "io.systemd.MachineInstance." + method, {}));
+    return vmControlAddress(connectionName, name, listed, userId, guest?.unit);
+}
+
+const varlink = (connectionName: ConnectionName, address: string, method: string, args: object): Promise<string> =>
+    cockpit.spawn(["varlinkctl", "--json=short", "call", address, method, JSON.stringify(args)], spawnOptions(connectionName));
+
+async function vmControl(machine: Pick<Machine, "connectionName" | "name" | "guest">, method: string): Promise<{ status?: string } | null> {
+    const address = await findVmControl(machine);
+    return address && JSON.parse(await varlink(machine.connectionName, address, "io.systemd.MachineInstance." + method, {}));
 }
 
 /* machined gives the leader as a number, or in newer versions as an
@@ -751,35 +769,42 @@ export async function machinePowerOff(machine: Machine): Promise<void> {
     if (machine.guest && unitShutsDown(machine))
         await stopUnit(machine.guest.unit);
     else if (machine.running?.class == "vm")
-        await vmControl(machine, "PowerOff");
+        await vmPower(machine, "off");
     else
         await kill(machine, SIGRTMIN + 4);
 }
 
-/* A guest only hears the ACPI power button that systemd-vmspawn presses for
- * it once it has booted far enough, and a press before is lost: the VM just
- * keeps running.  So after machinePowerOff() this presses it again after
- * each of these delays, in seconds, while that same VM runs, and then tells
- * whether it stopped.
+/* Press the power button of a VM, and wait until it is off, and is started
+ * again or kept off
  */
-export async function vmPowerOffRetry(
-    machine: Machine, delays: number[] = [10, 10, 10, 15, 15, 20, 30, 30, 30, 30, 30, 30, 40]
-): Promise<boolean> {
-    const leader = machine.running?.leader;
-    if (machine.running?.class != "vm" || !leader)
-        return true;
-    for (const [index, delay] of delays.entries()) {
-        await new Promise(resolve => setTimeout(resolve, delay * 1000));
-        const method = index < delays.length - 1 ? "PowerOff" : "Describe";
-        try {
-            if (await vmControl(machine, method, leader) === null)
-                return true;
-        } catch (ex) {
-            // such as when it went away right after it was looked up
-            logDebug("could not press the power button of", machine.name, ex);
+async function vmPower(machine: Machine, then: "off" | "reboot"): Promise<void> {
+    const { connectionName, name, guest, running } = machine;
+    const own = runnerUnit("vmspawn", name);
+    const unit = guest?.unit ?? (running?.unit == own ? own : "");
+    const leader = running?.leader;
+    const gone = () => {
+        // then it is off already
+        if (then == "reboot")
+            throw new Error(_("The virtual machine was stopped or started again in the meantime. Nothing was changed."));
+    };
+
+    const control = leader ? await findVmControl(machine, leader) : null;
+    if (!leader || !control)
+        return gone();
+    try {
+        await runVmPower(then, connectionName, name, leader, control, unit);
+    } catch (ex) {
+        switch ((ex as { exit_status?: number }).exit_status) {
+        case GONE:
+            return gone();
+        case NO_REACTION:
+            throw new Error(_("The guest did not respond to the request. It may still be starting. Try again later, or force it to shut down."));
+        case STILL_ACTIVE:
+            throw new Error(cockpit.format(_("The guest has shut down, but $0 is still active, so the virtual machine was not started again."), unit));
+        default:
+            throw await explainStart(connectionName, unit, ex);
         }
     }
-    return false;
 }
 
 /* Can the machine be rebooted?  For a VM that takes a unit to start it again */
@@ -796,11 +821,7 @@ export async function machineReboot(machine: Machine): Promise<void> {
     } else if (machine.running?.class != "vm") {
         await kill(machine, SIGINT);
     } else {
-        await vmControl(machine, "PowerOff");
-        if (!await vmPowerOffRetry(machine))
-            throw new Error(_("The system in it did not react to the request. It may still be starting; try again later, or force it to shut down."));
-        // does nothing when "Restart=" was faster
-        await machineStart(machine, "vmspawn");
+        await vmPower(machine, "reboot");
     }
 }
 
@@ -821,6 +842,10 @@ export async function vmResume(machine: Machine): Promise<void> {
  * up after it and exits.
  */
 export async function machineTerminate(machine: Machine): Promise<void> {
+    // a reboot that still waits for the guest would start it again
+    if (isVm(machine))
+        await cancelVmPower(machine.connectionName, machine.name);
+
     if (machine.guest) {
         // Behind another program, systemd-vmspawn does not get to clean up
         // when QEMU is killed, and the next start fails

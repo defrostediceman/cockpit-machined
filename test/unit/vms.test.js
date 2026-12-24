@@ -17,7 +17,7 @@ import {
     canConfigureVms, cloudUserData, downloadWarning, getSpawnahConsoles, getVmSettings, parseVmBridge, vmNetworkFileContent, hashPassword, vmAddFirstLogin, vmConfigureAhead, findVmTap, getVmDiskFiles, getVmNeighbors, imageClone, imageRemove,
     imageSetReadOnly, initConnection, listMachines, machineStart, machineTerminate, ownsControlSocket,
     parseSystemdVersion, parseVmConfig, quoteArg, setAutostart, siphash24, startFailure, vmAddDisk,
-    vmCommandLine, vmConfigure, vmControlAddress, vmCreateDisk, vmDropin, vmPause, vmPowerOffRetry, vmRemoveDisk, vmTapName,
+    vmCommandLine, vmConfigure, vmControlAddress, vmCreateDisk, vmDropin, vmPause, vmRemoveDisk, vmTapName,
 } from '../../src/machinedApi/engine.ts';
 
 const stub = globalThis.cockpitStub;
@@ -765,6 +765,10 @@ describe("the control socket of a VM", () => {
         assert.equal(ownsControlSocket("system", "web", "systemd-vmspawn@other.service", 0, 1000), false);
         assert.equal(ownsControlSocket("system", "web", UNIT, undefined, 0), false);
         assert.equal(ownsControlSocket("system", "web", "", 0, 0), false);
+        // the scope that machined makes counts for a VM in a unit that was found for it, and for root's only
+        assert.equal(ownsControlSocket("system", "web", "machine-web.scope", 0, 0, "web.service"), true);
+        assert.equal(ownsControlSocket("system", "web", "machine-web.scope", 1000, 1000, "web.service"), false);
+        assert.equal(ownsControlSocket("system", "web", "machine-web.scope", 0, 0), false);
 
         assert.equal(ownsControlSocket("session", "web", "user@1000.service", 1000, 1000), true);
         assert.equal(ownsControlSocket("session", "web", "user@1000.service", 1001, 1000), false);
@@ -934,16 +938,16 @@ describe("starting a machine", () => {
         await assert.rejects(machineStart(machine(), "vmspawn"), {
             message: `Job for ${UNIT} failed because the control process exited with error code.\nFailed to find QEMU binary: No such file or directory`,
         });
-        assert.deepEqual(stub.spawns[1].argv, ["journalctl", "--unit=" + UNIT, "-I", "--lines=10", "--output=cat", "--no-pager"]);
+        assert.deepEqual(stub.spawns[2].argv, ["journalctl", "--unit=" + UNIT, "-I", "--lines=10", "--output=cat", "--no-pager"]);
 
         await assert.rejects(machineStart(machine({ connectionName: "session" }), "vmspawn"));
-        assert.deepEqual(stub.spawns[3].argv.slice(0, 4), ["journalctl", "--user", "--user-unit=" + UNIT, "-I"]);
+        assert.deepEqual(stub.spawns[5].argv.slice(0, 4), ["journalctl", "--user", "--user-unit=" + UNIT, "-I"]);
     });
 
     test("the journal is left alone when the unit did not run", async () => {
         stub.onSpawn(argv => argv[0] == "systemctl" ? stub.fail({ exit_status: 4, message: "Failed to start: Access denied" }) : undefined);
         await assert.rejects(machineStart(machine(), "vmspawn"), /Access denied/);
-        assert.equal(stub.spawns.length, 1);
+        assert.deepEqual(stub.spawns.map(s => s.argv[1]), ["reset-failed", "start"]);
     });
 
     test("what systemd says about the unit is only used when there is nothing else", () => {
@@ -954,49 +958,20 @@ describe("starting a machine", () => {
     });
 });
 
-describe("shutting a VM down", () => {
-    const control = "/run/systemd/vmspawn/web/control";
-    const listed = (leader = 4242) => JSON.stringify({ name: "web", unit: UNIT, UID: 0, leader: { pid: leader }, controlAddress: control });
-    const presses = () => stub.spawns.filter(s => s.argv[4] == "io.systemd.MachineInstance.PowerOff").length;
-
-    test("the power button is pressed again while the guest does not react", async () => {
-        let lists = 0;
-        stub.onSpawn(argv => {
-            if (!argv[4].endsWith(".List"))
-                return "{}";
-            // gone after the third look
-            return ++lists > 3 ? stub.fail({ exit_status: 1, message: "io.systemd.Machine.NoSuchMachine" }) : listed();
-        });
-        assert.equal(await vmPowerOffRetry(machine({ running: running() }), [0, 0, 0, 0, 0]), true);
-        assert.equal(presses(), 3);
-    });
-
-    test("one that keeps running is reported", async () => {
-        stub.onSpawn(argv => argv[4].endsWith(".List") ? listed() : "{}");
-        assert.equal(await vmPowerOffRetry(machine({ running: running() }), [0, 0, 0]), false);
-        assert.equal(presses(), 2);
-    });
-
-    test("a VM that was started again in the meantime is left alone", async () => {
-        stub.onSpawn(argv => argv[4].endsWith(".List") ? listed(5555) : "{}");
-        assert.equal(await vmPowerOffRetry(machine({ running: running() }), [0, 0, 0]), true);
-        assert.equal(presses(), 0);
-    });
-});
-
 describe("forcing a machine off", () => {
     test("QEMU of a VM in its own unit is killed, and the unit waited for", async () => {
         onBusCall = () => [];
         await machineTerminate(machine({ running: running() }));
         assert.deepEqual(busCalls.map(c => [c.method, c.args]), [["KillMachine", ["web", "leader", 9]]]);
-        assert.deepEqual(stub.spawns.map(s => s.argv), [["systemctl", "stop", UNIT], ["systemctl", "reset-failed", UNIT]]);
+        assert.deepEqual(stub.spawns.map(s => s.argv), [
+            ["systemctl", "--system", "stop", "cockpit-machined-power-web.service"], ["systemctl", "stop", UNIT], ["systemctl", "reset-failed", UNIT]]);
     });
 
     test("a VM that cannot be killed is terminated as before", async () => {
         onBusCall = call => call.method == "KillMachine" ? new Error("not now") : [];
         await machineTerminate(machine({ running: running() }));
         assert.deepEqual(busCalls.map(c => c.method), ["KillMachine", "TerminateMachine"]);
-        assert.deepEqual(stub.spawns.map(s => s.argv[1]), ["stop", "reset-failed"]);
+        assert.deepEqual(stub.spawns.map(s => s.argv[1]), ["--system", "stop", "reset-failed"]);
     });
 
     test("other machines are terminated by machined", async () => {

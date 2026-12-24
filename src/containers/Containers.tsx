@@ -438,7 +438,7 @@ export const Containers = ({
 
     const text = textFilter.toLowerCase();
     const filtered = containers.filter(c =>
-        (filter != "running" || !!c.running) &&
+        (filter != "running" || isActive(c)) &&
         (c.name.toLowerCase().includes(text) ||
          (settingsOf(c)?.image ?? "").toLowerCase().includes(text) ||
          quoteWords(settingsOf(c)?.command ?? []).toLowerCase()

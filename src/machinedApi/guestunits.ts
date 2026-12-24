@@ -31,23 +31,54 @@ done | sed 's|.*/||' | grep -v '@' | sort -u
 true
 `;
 
+/* The value of an option in the command line of systemd-vmspawn or
+ * systemd-nspawn; what comes after "--" is for the guest
+ */
+function optionValue(args: string[], short: string, long: string): string | null {
+    for (let i = 0; i < args.length && args[i] != "--"; i++) {
+        if (args[i] == short || args[i] == long)
+            return args[i + 1] ?? null;
+        if (args[i].startsWith(long + "="))
+            return args[i].slice(long.length + 1);
+        if (args[i].startsWith(short) && !args[i].startsWith("--"))
+            return args[i].slice(short.length);
+    }
+    return null;
+}
+
+const programIndex = (argv: string[]) => argv.findIndex(arg => /^(.*\/)?systemd-(vm|n)spawn$/.test(arg));
+
 /* The program and the machine name in the command line of a unit, also
  * behind another program that starts it; null when there is none.  Without
  * a name systemd makes one up from the image, and then only machined knows.
  */
 export function parseGuestCommand(argv: string[]): { class: "vm" | "container", name: string | null } | null {
-    const start = argv.findIndex(arg => /^(.*\/)?systemd-(vm|n)spawn$/.test(arg));
+    const start = programIndex(argv);
     if (start < 0)
         return null;
-    let name: string | null = null;
-    for (let i = start + 1; i < argv.length && argv[i] != "--" && name === null; i++) {
-        if (argv[i] == "-M" || argv[i] == "--machine")
-            name = argv[i + 1] ?? null;
-        else
-            name = argv[i].match(/^(?:--machine=|-M)(.+)$/)?.[1] ?? null;
-    }
-    return { class: argv[start].endsWith("vmspawn") ? "vm" : "container", name };
+    return {
+        class: argv[start].endsWith("vmspawn") ? "vm" : "container",
+        name: optionValue(argv.slice(start + 1), "-M", "--machine") || null,
+    };
 }
+
+/* Does the unit run the image that machined has under the name of its guest?
+ * That is also the one that is used when the command line names none.
+ */
+export function guestUsesImage(guest: GuestUnit, path: string | null): boolean {
+    const args = guest.argv.slice(programIndex(guest.argv) + 1);
+    const used = optionValue(args, "-i", "--image") ?? optionValue(args, "-D", "--directory");
+    return used === null || used === path;
+}
+
+/* Which of several units for one name is shown: the one that runs, or else
+ * the one that starts with the host, or else one that was in use
+ */
+export const guestRank = ({ activeState, enabled }: GuestUnit): number =>
+    (activeState != "inactive" && activeState != "failed" ? 4 : 0) + (enabled ? 2 : 0) + (activeState == "failed" ? 1 : 0);
+
+/* The scope that machined makes for a machine without "--keep-unit" */
+export const isMachineScope = (unit: string): boolean => /^machine-.*\.scope$/.test(unit);
 
 const strings = (props: Props, name: string): string[] => {
     const value = props[name]?.v;
@@ -88,7 +119,7 @@ export async function guestUnitOf(guests: GuestUnit[], name: string, unit: strin
         return found;
     if (uid !== 0)
         return undefined;
-    if (/^machine-.*\.scope$/.test(unit))
+    if (isMachineScope(unit))
         return guests.find(guest => guest.name == name && guest.activeState != "inactive" && guest.activeState != "failed");
     // from a template, or made by a generator
     if (unit.endsWith(".service")) {
@@ -152,20 +183,6 @@ export async function stopUnit(unit: string): Promise<void> {
         await systemctl("reset-failed", unit).catch(() => null);
     }
 }
-
-/* Wait for the run of a unit to end, and stop the unit before "Restart="
- * has the guest boot again.  This looks often, so that a new run is stopped
- * before there is anything in it to lose.
- */
-const KEEP_OFF = `
-pid=$(systemctl show -P MainPID -- "$1")
-[ "\${pid:-0}" != 0 ] || exit 0
-while [ "$(systemctl show -P MainPID -- "$1")" = "$pid" ]; do sleep 0.1; done
-systemctl stop -- "$1"
-`;
-
-export const keepUnitOff = (unit: string): cockpit.Spawn<string> =>
-    cockpit.spawn(["sh", "-c", KEEP_OFF, "sh", unit], root);
 
 export const restartUnit = async (unit: string): Promise<void> => {
     await systemctl("restart", unit);

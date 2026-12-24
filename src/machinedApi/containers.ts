@@ -1317,11 +1317,7 @@ const systemctl = (...args: string[]) => cockpit.spawn(["systemctl", ...args], r
 /* The unit that starts and stops a container: ours, or that of somebody else */
 export const unitOf = (machine: Machine) => machine.guest?.unit ?? containerUnit(machine.name);
 
-export async function containerStart(machine: Machine): Promise<void> {
-    // a container that failed or timed out earlier starts all the same
-    await systemctl("reset-failed", unitOf(machine)).catch(() => null);
-    await machineStart(machine, "nspawn");
-}
+export const containerStart = (machine: Machine): Promise<void> => machineStart(machine, "nspawn");
 
 export const containerStop = (machine: Machine): Promise<void> => stopUnit(unitOf(machine));
 
