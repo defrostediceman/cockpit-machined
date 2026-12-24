@@ -57,6 +57,27 @@ await steps(t, 'guests', {
     },
     'vm-off': async () => { await f.click(vm('cmtest-gvm') + '-shutdown-button'); await f.click(vm('cmtest-gvm') + '-off-confirm'); await off(vm('cmtest-gvm')) },
     'vm-force': async () => { await f.click(vm('cmtest-gvm') + '-run'); await up(vm('cmtest-gvm')); await wait(2000); await kebab(vm('cmtest-gvm'), 'forceOff'); await off(vm('cmtest-gvm')) },
+    'vm-reboot': async () => { await kebab(vm('cmtest-gvm'), 'reboot'); await wait(3000); await up(vm('cmtest-gvm')); await wait(3000) },
+    // what was left behind by force would make this start fail
+    'vm-again': async () => {
+        await f.click(vm('cmtest-gvm') + '-run'); await up(vm('cmtest-gvm')); await wait(5000); await up(vm('cmtest-gvm'));
+        if (await f.getByText('failed to start').count()) throw new Error('it did not start at the first attempt');
+    },
+    'vm-end': async () => { await kebab(vm('cmtest-gvm'), 'forceOff'); await off(vm('cmtest-gvm')) },
+    // a guest with an operating system, in a unit that does not say how to shut it down
+    'alp-start': async () => { await f.click(vm('cmtest-galp') + '-name'); await f.click(vm('cmtest-galp') + '-run'); await up(vm('cmtest-galp')); await wait(45000) },
+    'alp-reboot': async () => {
+        await f.click(vm('cmtest-galp') + '-name'); await up(vm('cmtest-galp')); await kebab(vm('cmtest-galp'), 'reboot');
+        await f.locator(vm('cmtest-galp') + '-shutdown-button[disabled]').waitFor({ timeout: 10000 });
+        await f.locator(vm('cmtest-galp') + '-shutdown-button:not([disabled])').waitFor({ timeout: 360000 }); await wait(45000);
+        if (await f.getByText('failed to reboot').count()) throw new Error('it failed to reboot');
+    },
+    'alp-off': async () => {
+        await f.click(vm('cmtest-galp') + '-name'); await up(vm('cmtest-galp'));
+        await f.click(vm('cmtest-galp') + '-shutdown-button'); await f.click(vm('cmtest-galp') + '-off-confirm');
+        await f.locator(vm('cmtest-galp') + '-run:not([disabled])').waitFor({ timeout: 360000 }); await wait(15000);
+        if (!await f.locator(vm('cmtest-galp') + '-run').count()) throw new Error('it did not stay off');
+    },
     'vm-scope': async () => {
         await f.click(vm('cmtest-gsc') + '-run'); await up(vm('cmtest-gsc')); await wait(2000);
         await kebab(vm('cmtest-gsc'), 'forceOff'); await off(vm('cmtest-gsc'));

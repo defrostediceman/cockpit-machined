@@ -32,11 +32,12 @@ import { appState } from '../../state';
 import { errorMessage, isActive, isVm, logDebug, machineId } from '../../helpers';
 import {
     type VmDiskFile,
-    canConfigureVms, canShutDown, getVmDiskFiles,
+    canConfigureVms, canReboot, canShutDown, getVmDiskFiles,
     imageClone, imageRemove, imageSetReadOnly,
     machinePowerOff, machineReboot, machineStart, machineTerminate,
     unitShutsDown, validMachineName, vmPause, vmPowerOffRetry, vmResume, vmVersionProblem,
 } from '../../machinedApi/engine';
+import { keepUnitOff } from '../../machinedApi/guestunits';
 
 const _ = cockpit.gettext;
 
@@ -91,14 +92,22 @@ async function runOperation(machine: Machine, failure: string, operation: () => 
  * keeps running all the same.
  */
 async function shutDown(machine: Machine): Promise<void> {
-    if (!await runOperation(machine, _("$0 failed to shut down"), () => machinePowerOff(machine)) || !isVm(machine) || unitShutsDown(machine))
-        return;
+    const asks = isVm(machine) && !unitShutsDown(machine);
+    // "Restart=" in the unit of somebody else would start the VM again
+    const off = asks && machine.guest ? keepUnitOff(machine.guest.unit) : null;
+    off?.catch(ex => logDebug("could not keep", machine.name, "off", ex));
     try {
-        if (await vmPowerOffRetry(machine))
+        if (!await runOperation(machine, _("$0 failed to shut down"), () => machinePowerOff(machine)) || !asks)
             return;
+        if (await vmPowerOffRetry(machine)) {
+            await off;
+            return;
+        }
     } catch (ex) {
         logDebug("could not follow the shutdown of", machine.name, ex);
         return;
+    } finally {
+        off?.close();
     }
     appState.addNotification({
         text: cockpit.format(_("$0 did not shut down"), machine.name),
@@ -388,7 +397,7 @@ export const MachineActions = ({
                         isDisabled={busy}
                         isAriaDisabled={!!access}
                         onClick={() => confirm(_("Shut down $0?"), PowerOffIcon,
-                                               [doShutdown, { ...doReboot, variant: "secondary" }])}>
+                                               [doShutdown, ...(canReboot(machine) ? [{ ...doReboot, variant: "secondary" as const }] : [])])}>
                     {_("Shut down")}
                 </Button>
             );
@@ -400,7 +409,7 @@ export const MachineActions = ({
         if (vm)
             item("forceOff", _("Force shut down"), onForceOff);
 
-        if (canShutDown(machine) && (machine.state == "running" || (machine.guest && !machine.running))) {
+        if (canReboot(machine) && (machine.state == "running" || (machine.guest && !machine.running))) {
             divider("shutdown");
             item("reboot", _("Reboot"), () => confirm(_("Reboot $0?"), RedoIcon, [doReboot]));
         }

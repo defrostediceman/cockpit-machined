@@ -734,7 +734,7 @@ export function canShutDown(machine: Machine): boolean {
 }
 
 /* Does the unit of somebody else shut its guest down when it is stopped?  If
- * that would pull the plug of a VM, the VM is asked first, as others are.
+ * that can pull the plug of a VM, the VM is asked to power off, as others are.
  */
 export const unitShutsDown = (machine: Machine): boolean =>
     !!machine.guest && !(machine.guest.abrupt && machine.running?.control);
@@ -782,14 +782,26 @@ export async function vmPowerOffRetry(
     return false;
 }
 
-/* Ask the machine to reboot */
+/* Can the machine be rebooted?  For a VM that takes a unit to start it again */
+export const canReboot = (machine: Machine): boolean =>
+    canShutDown(machine) && (machine.running?.class != "vm" || !!machine.guest || machine.running.unit == runnerUnit("vmspawn", machine.name));
+
+/* Shut the machine down and start it again.  The control socket of a VM has
+ * a method Reboot, but that resets the VM: its guest loses what it has not
+ * written yet, as with a power cut.  Restarting the unit can be one as well.
+ */
 export async function machineReboot(machine: Machine): Promise<void> {
-    if (machine.guest && !machine.running?.control)
+    if (machine.guest && unitShutsDown(machine)) {
         await restartUnit(machine.guest.unit);
-    else if (machine.running?.class == "vm")
-        await vmControl(machine, "Reboot");
-    else
+    } else if (machine.running?.class != "vm") {
         await kill(machine, SIGINT);
+    } else {
+        await vmControl(machine, "PowerOff");
+        if (!await vmPowerOffRetry(machine))
+            throw new Error(_("The system in it did not react to the request. It may still be starting; try again later, or force it to shut down."));
+        // does nothing when "Restart=" was faster
+        await machineStart(machine, "vmspawn");
+    }
 }
 
 export async function vmPause(machine: Machine): Promise<void> {
@@ -810,7 +822,10 @@ export async function vmResume(machine: Machine): Promise<void> {
  */
 export async function machineTerminate(machine: Machine): Promise<void> {
     if (machine.guest) {
-        await forceStopUnit(machine.guest.unit, machine.name);
+        // Behind another program, systemd-vmspawn does not get to clean up
+        // when QEMU is killed, and the next start fails
+        await forceStopUnit(machine.guest.unit, machine.name,
+                            machine.running?.control ? () => vmControl(machine, "Terminate") : undefined);
         return;
     }
 

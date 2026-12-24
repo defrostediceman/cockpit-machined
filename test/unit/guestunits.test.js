@@ -10,7 +10,7 @@ import cockpit from 'cockpit';
 
 import { isActive, isVm } from '../../src/helpers.ts';
 import { containerForceStop, containerRestart, containerStart, containerStop, hasUnit, isContainer, isImage, unitOf } from '../../src/machinedApi/containers.ts';
-import { canShutDown, getVmSettings, listMachines, machinePowerOff, machineReboot, machineStart, machineTerminate, unitShutsDown } from '../../src/machinedApi/engine.ts';
+import { canReboot, canShutDown, getVmSettings, listMachines, machinePowerOff, machineReboot, machineStart, machineTerminate, unitShutsDown } from '../../src/machinedApi/engine.ts';
 import { parseGuestCommand } from '../../src/machinedApi/guestunits.ts';
 
 const stub = globalThis.cockpitStub;
@@ -71,9 +71,9 @@ describe("in the list of machines", () => {
                     return [variants(machines[objectPath.slice(9)])];
                 if (objectPath.startsWith("/image/"))
                     return [variants({ Path: "/var/lib/machines/x.raw", Limit: 1 })];
-                const { argv, ...unit } = units[objectPath.slice(6)];
+                const { argv, ExecStop = [], ...unit } = units[objectPath.slice(6)];
                 return [variants(args[0].endsWith(".Service")
-                    ? { ExecStart: [[argv[0], argv, false]] }
+                    ? { ExecStart: [[argv[0], argv, false]], ExecStop }
                     : { Id: objectPath.slice(6), LoadState: "loaded", FragmentPath: "/etc/systemd/system/" + objectPath.slice(6), Documentation: [], ...unit })];
             }
             case "GetMachineAddresses": return [[]];
@@ -179,6 +179,12 @@ describe("in the list of machines", () => {
         assert.equal(db.image.type, "raw");
     });
 
+    test("only a unit that stops its guest itself is trusted to shut a VM down", async () => {
+        assert.equal((await find("lab-web")).guest.abrupt, true);
+        units["spawnah-lab-vm-web.service"].ExecStop = [["/usr/bin/spawnah", ["spawnah", "internal", "vm-poweroff"], false]];
+        assert.equal((await find("lab-web")).guest.abrupt, false);
+    });
+
     test("units that are masked, or name no machine, are left out", async () => {
         units["spawnah-lab-vm-web.service"].LoadState = "masked";
         units["spawnah-lab-ct-db.service"].argv = ["systemd-nspawn", "-D", "/a"];
@@ -192,7 +198,7 @@ describe("in the list of machines", () => {
 
 describe("what is done with them", () => {
     const UNIT = "spawnah-lab-vm-web.service";
-    const guest = { connectionName: "system", id: "lab-web", name: "lab-web", state: "running", running: { class: "vm", unit: UNIT, leader: 9 }, image: null, guest: { unit: UNIT, class: "vm" } };
+    const guest = { connectionName: "system", id: "lab-web", name: "lab-web", state: "running", running: { class: "vm", unit: UNIT, leader: 9 }, image: null, guest: { unit: UNIT, class: "vm", abrupt: false } };
     const did = () => stub.spawns.map(s => s.argv[0] == "systemctl"
         ? s.argv.slice(1).filter(a => a != "--")
                 .join(" ")
@@ -213,6 +219,57 @@ describe("what is done with them", () => {
     test("by force, with the stop job first so that systemd does not start them again", async () => {
         await machineTerminate(guest);
         assert.deepEqual(did(), ["stop --no-block " + UNIT, "kill lab-web", "stop " + UNIT, "reset-failed " + UNIT]);
+    });
+
+    test("QEMU is not killed when systemd-vmspawn can end the VM itself", async () => {
+        const listed = JSON.stringify({ name: "lab-web", unit: UNIT, UID: 0, controlAddress: "/run/systemd/vmspawn/lab-web/control" });
+        stub.onSpawn(argv => argv[0] == "varlinkctl" ? (argv[4].endsWith(".List") ? listed : "{}") : undefined);
+        const controlled = { ...guest, running: { ...guest.running, control: true } };
+        await machineTerminate(controlled);
+        assert.deepEqual(stub.spawns.map(s => s.argv[0] == "varlinkctl" ? s.argv[4] : s.argv.slice(1, 3).join(" ")), [
+            "stop --no-block", "io.systemd.Machine.List", "io.systemd.MachineInstance.Terminate", "stop " + UNIT, "reset-failed " + UNIT]);
+
+        // it is killed when that does not work
+        stub.spawns = [];
+        stub.onSpawn(argv => argv[0] == "varlinkctl" ? stub.fail({ exit_status: 1, message: "NotConnected" }) : undefined);
+        await machineTerminate(controlled);
+        assert.ok(stub.spawns.some(s => s.argv[0] == "sh" && s.argv[2].includes("kill -KILL")));
+        assert.equal(stub.spawns.at(-2).argv.join(" "), "systemctl stop " + UNIT);
+    });
+
+    test("a reboot is never a reset, which the guest would lose data by", async () => {
+        const own = (connectionName, unit) => ({ connectionName, name: "web", image: null, running: { class: "vm", unit, leader: 9, control: true } });
+        await machineReboot({ ...guest, running: { ...guest.running, control: true } });
+        assert.deepEqual(stub.spawns.map(s => s.argv.join(" ")), [
+            "systemctl restart " + UNIT]);
+        // without a unit that shuts it down, a VM gets the power button, and is started once it is off
+        for (const [vm, unit] of [
+            [own("system", "systemd-vmspawn@web.service"), "systemd-vmspawn@web.service"],
+            [{ ...guest, guest: { ...guest.guest, abrupt: true }, running: { ...guest.running, control: true } }, UNIT],
+        ]) {
+            stub.spawns = [];
+            let lists = 0;
+            stub.onSpawn(argv => argv[0] != "varlinkctl"
+                ? undefined
+                : !argv[4].endsWith(".List")
+                    ? "{}"
+                    : ++lists > 1
+                        ? stub.fail({ exit_status: 1, message: "io.systemd.Machine.NoSuchMachine" })
+                        : JSON.stringify({ name: vm.name, unit, UID: 0, leader: 9, controlAddress: "/run/x/control" }));
+            const timeout = globalThis.setTimeout;
+            globalThis.setTimeout = callback => timeout(callback, 0);
+            try {
+                await machineReboot(vm);
+            } finally {
+                globalThis.setTimeout = timeout;
+            }
+            assert.deepEqual(stub.spawns.map(s => s.argv[0] == "varlinkctl" ? s.argv[4].split(".").at(-1) : s.argv.slice(1).join(" ")),
+                             ["List", "PowerOff", "List", "start --job-mode=fail " + unit]);
+        }
+        // nothing would start this one again
+        assert.equal(canReboot(own("session", "app-web.scope")), false);
+        assert.equal(canReboot(own("system", "systemd-vmspawn@web.service")), true);
+        assert.equal(canReboot(guest), true);
     });
 
     test("a VM is asked first when stopping its unit would pull the plug", async () => {

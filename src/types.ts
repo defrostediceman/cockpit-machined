@@ -86,8 +86,9 @@ export interface GuestUnit {
     activeState: string;
     /* Does it start at boot? */
     enabled: boolean;
-    /* Does stopping the unit kill QEMU of a VM right away, instead of leaving
-     * it to systemd-vmspawn to shut the guest down?
+    /* Is there nothing in the unit that shuts the guest of a VM down?  When it
+     * is stopped, systemd-vmspawn asks a guest with systemd that it can reach,
+     * and otherwise ends QEMU, which is a power cut.
      */
     abrupt: boolean;
 }
