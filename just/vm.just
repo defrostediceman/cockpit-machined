@@ -784,10 +784,12 @@ vm-check *args:
         page tcont.mjs update
         host "cmtest-c1 has the new layer, and none of its data from before" \
             'l=$(machinectl show cmtest-c1 -p Leader --value) && test -e /proc/$l/root/cmtest-v2 && ! test -e /proc/$l/root/cmtest-seccomp && test -e /proc/$l/root/host-os-release'
+        soon "the update has finished" '! systemctl -q is-active cockpit-machined-update-cmtest-c1.service'
         page tcont.mjs back
         host "cmtest-c1 is as it was before the update" \
             'l=$(machinectl show cmtest-c1 -p Leader --value) && ! test -e /proc/$l/root/cmtest-v2 && test -e /proc/$l/root/cmtest-seccomp'
         vm 'rm -rf /var/lib/machines/.oci-sha256:cmtest-v2/* && mkdir -p /var/lib/machines/.oci-sha256:cmtest-v2/bin && echo broken > /var/lib/machines/.oci-sha256:cmtest-v2/bin/sh && chmod 755 /var/lib/machines/.oci-sha256:cmtest-v2/bin/sh' < /dev/null
+        soon "the update has finished" '! systemctl -q is-active cockpit-machined-update-cmtest-c1.service'
         page tcont.mjs updatebad
         host "an update that does not run was undone" \
             'l=$(machinectl show cmtest-c1 -p Leader --value) && test -e /proc/$l/root/cmtest-seccomp && test -d /var/lib/machines/.cockpit-previous/cmtest-c1.mstack'

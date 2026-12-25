@@ -130,3 +130,14 @@ test("names that are paths are refused", async () => {
     await assert.rejects(runContainerUpdate("update", web, "../x", "/i", "/l"));
     assert.equal(stub.spawns.length, 0);
 });
+
+describe("a second update that comes too early", () => {
+    test("says that the first one has not finished", async () => {
+        stub.reset();
+        stub.onSpawn(() => stub.fail({
+            exit_status: 1,
+            message: "Failed to start transient service unit: Unit cockpit-machined-update-web.service was already loaded or has a fragment file.",
+        }));
+        await assert.rejects(runContainerUpdate("back", { name: "web" }, "img", "/images", "/lock"), /has not finished yet/);
+    });
+});
