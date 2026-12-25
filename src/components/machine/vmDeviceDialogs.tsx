@@ -33,6 +33,9 @@ export const AfterShutdown = ({ machine, bridge } : { machine: Machine, bridge?:
         {bridge && _("The bridge changes at once, which can interrupt the connections of the virtual machine.")}
     </Alert>;
 
+export const secureBootLabel = () => _("Only start systems signed for Microsoft's keys");
+export const secureBootHelp = () => _("Fedora, Debian, Ubuntu, Windows and others are signed. Images that are not, such as those of Alpine, do not start.");
+
 /* A dialog with one action, which closes when that worked */
 export const ActionDialog = ({ id, title, failure, action, actionLabel, danger, problem, onDone, children } : {
     id: string,
@@ -85,6 +88,23 @@ export const ActionDialog = ({ id, title, failure, action, actionLabel, danger, 
                 <Button variant="link" isDisabled={inProgress} onClick={onClose}>{_("Cancel")}</Button>
             </ModalFooter>
         </Modal>
+    );
+};
+
+export const SecureBootDialog = ({ machine, current, onDone } : { machine: Machine, current: boolean, onDone: () => void }) => {
+    const [secureBoot, setSecureBoot] = useState(current);
+
+    return (
+        <ActionDialog id="vm-secure-boot-dialog" title={cockpit.format(_("Secure Boot of $0"), machine.name)}
+                      failure={_("The setting could not be saved")} actionLabel={_("Save")} onDone={onDone}
+                      problem={secureBoot == current ? _("Nothing has changed") : null}
+                      action={() => vmConfigure(machine.name, { secureBoot })}>
+            <Alert variant="warning" isInline title={_("A change resets the UEFI settings of the virtual machine")}>
+                {_("Boot entries and keys added in the virtual machine are lost. Disks that a TPM unlocks, such as with BitLocker, can ask for their recovery key.")}
+            </Alert>
+            <Checkbox id="vm-secure-boot" label={secureBootLabel()} description={secureBootHelp()}
+                      isChecked={secureBoot} onChange={(_ev, checked) => setSecureBoot(checked)} />
+        </ActionDialog>
     );
 };
 

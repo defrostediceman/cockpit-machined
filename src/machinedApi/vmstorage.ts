@@ -35,6 +35,7 @@ export const IN_USE = 93;
 export const NO_SPACE = 94;
 export const NOT_LARGER = 95;
 export const MISSING = 96;
+export const OTHER_KEYS = 97;
 
 /* Left free on the file system when disks are copied, in KiB */
 const SPARE = 1024 * 1024;
@@ -84,6 +85,11 @@ copy() {
     cp -a --reflink=auto --sparse=always -T -- "$1" "$2"
 }
 
+# does the VM start with the keys for Secure Boot, when it has no EFI variables yet?
+keys() {
+    systemctl show -P ExecStart "systemd-vmspawn@$name.service" | grep -qE -e '--firmware-features=([^ ]*,)?enrolled-keys([, ]|$)'
+}
+
 [ -f "$image" ] && [ ! -L "$image" ] || exit ${MISSING}
 mkdir -p "$dropin"
 printf '[Unit]\\nAssertPathExists=!%s\\n' "$busy" > "$busy"
@@ -108,6 +114,7 @@ create)
     done
     for d; do copy "$disks/$name/$d" "$work/disks/$d"; done
     printf '%s\\n' "$description" > "$work/description"
+    if keys; then : > "$work/secure-boot"; fi
     sync -f "$work"
     # something else than the unit of the VM may have opened a disk meanwhile
     unused "$@"
@@ -117,6 +124,8 @@ create)
 restore)
     from=$snapshots/$name/$1
     [ -f "$from/image" ] || exit ${MISSING}
+    # its EFI variables would do otherwise than the setting says
+    if keys; then [ -e "$from/secure-boot" ]; else [ ! -e "$from/secure-boot" ]; fi || exit ${OTHER_KEYS}
     if is_open "$image"; then exit ${IN_USE}; fi
     copy "$from/image" "$images/.$name.raw.cockpit-image"
     for s in efinvramstate tpmstate; do
@@ -189,6 +198,7 @@ function explain(ex: unknown): unknown {
     case NO_SPACE: return new Error(_("There is not enough free space for a copy of the disks"));
     case NOT_LARGER: return new Error(_("The new size must be larger than the current one"));
     case MISSING: return new Error(_("A file of this virtual machine was not found"));
+    case OTHER_KEYS: return new Error(_("This snapshot was made with another setting for Secure Boot. Change that at Firmware first."));
     default: return ex;
     }
 }

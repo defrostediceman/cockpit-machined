@@ -954,6 +954,16 @@ vm-check *args:
         host "the guest wrote to the directory that is writeable, and could not write to the other" \
             'grep -qx from-the-guest /var/tmp/cmtest-share/c && test "$(ls /var/tmp/cmtest-share-ro)" = b'
         page tshares.mjs remove
+        page tsecboot.mjs on
+        for i in $(seq 25); do
+            ! vm "$ssh anna@$address true" < /dev/null || die "an image that is not signed starts with Secure Boot"
+            sleep 3
+        done
+        host "with Secure Boot cmtest-fu runs, but its image is not started" 'systemctl is-active systemd-vmspawn@cmtest-fu'
+        page tsecboot.mjs off
+        login
+        [ -n "$address" ] || die "cmtest-fu does not start again without Secure Boot"
+        echo "ok        without Secure Boot the image starts again"
         unset CMTEST_SSH_KEY
         page tfirst.mjs delete
         host "the shared directories are left alone" 'test -s /var/tmp/cmtest-share/a && test -s /var/tmp/cmtest-share-ro/b && rm -r /var/tmp/cmtest-share /var/tmp/cmtest-share-ro'

@@ -32,7 +32,7 @@ import type { Machine, Runner } from '../../types';
 import { appState } from '../../state';
 import { errorMessage, hasWebgl2, isVm, machineId, rephraseUI } from "../../helpers";
 import {
-    getAutostart, getDiskSizes, getVmLinks, getVmSettings, machineShellChannel, networkdActive, setAutostart,
+    canSecureBoot, getAutostart, getDiskSizes, getVmLinks, getVmSettings, machineShellChannel, networkdActive, setAutostart,
     vmConfigure, vmConsoleChannel, vmOwnsDisk, vmSerialChannel, vmVncPath,
     type DiskSize, type ExtraDisk, type VmLink, type VmNetwork,
 } from '../../machinedApi/engine';
@@ -40,7 +40,7 @@ import { freeCardId } from '../../machinedApi/vmcards';
 import { ownsImage } from '../../machinedApi/vmstorage';
 import { MachineStateLabel } from '../common/stateIcon.jsx';
 import {
-    AddDiskDialog, GrowDiskDialog, RemoveCardDialog, RemoveDiskDialog, VmNetworkDialog, bridgeLabel, networkLabels,
+    AddDiskDialog, GrowDiskDialog, RemoveCardDialog, RemoveDiskDialog, SecureBootDialog, VmNetworkDialog, bridgeLabel, networkLabels,
 } from './vmDeviceDialogs.jsx';
 import { VmResourceDialog } from './vmResourceDialog.jsx';
 import { VncConsole } from './VncConsole.jsx';
@@ -110,12 +110,17 @@ const VmResources = ({ machine } : { machine: Machine }) => {
     const id = machineId(machine);
     const { running, state } = machine;
     const [settings, setSettings] = useState<Awaited<ReturnType<typeof getVmSettings>> | null>(null);
+    const [hasSecureBoot, setHasSecureBoot] = useState(false);
+
+    useEffect(() => { canSecureBoot().then(setHasSecureBoot) }, []);
 
     const load = () => {
         getVmSettings(machine).then(setSettings, ex => console.warn("Failed to get VM settings:", errorMessage(ex)));
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
     useEffect(load, [machine.name, machine.connectionName, state]);
+
+    const canEditFirmware = ownsImage(machine) && (hasSecureBoot || settings?.secureBoot);
 
     const field = (what: "cpu" | "memory", term: string, now: number | null | undefined, next: number | null | undefined,
         format: (n: number) => string) => {
@@ -148,6 +153,20 @@ const VmResources = ({ machine } : { machine: Machine }) => {
                    n => cockpit.format_bytes(n, { base2: true }))}
             {field("cpu", _("CPU"), running?.vcpus, settings?.vcpus,
                    n => cockpit.format(cockpit.ngettext("$0 vCPU", "$0 vCPUs", n), n))}
+            {settings && machine.image && (!running || running.unit == `systemd-vmspawn@${machine.name}.service`) &&
+                <Field id={`${id}-firmware`} term={_("Firmware")}>
+                    <Flex spaceItems={{ default: 'spaceItemsSm' }}>
+                        <FlexItem>{settings.secureBoot ? _("UEFI with Secure Boot, Microsoft's keys") : _("UEFI")}</FlexItem>
+                        {running && canEditFirmware &&
+                            <FlexItem>{_("(can be changed while shut off)")}</FlexItem>}
+                        {!running && canEditFirmware &&
+                            <Button id={`${id}-firmware-edit`} variant="link" isInline
+                                    isDisabled={vmConfigProblem() !== null}
+                                    onClick={() => Dialogs.show(<SecureBootDialog machine={machine} current={settings.secureBoot} onDone={load} />)}>
+                                {_("edit")}
+                            </Button>}
+                    </Flex>
+                </Field>}
         </>
     );
 };
