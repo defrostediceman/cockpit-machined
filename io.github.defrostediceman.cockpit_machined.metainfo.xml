@@ -18,10 +18,6 @@
       configuration files.
     </p>
     <p>
-      Another page manages system and configuration extensions, the images
-      that systemd-sysext and systemd-confext merge into the system.
-    </p>
-    <p>
       A last page lists the units of systemd that were changed on this
       host, and the files that change them.
     </p>

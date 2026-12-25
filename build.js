@@ -50,23 +50,29 @@ const args = parser.parse_args();
 const outdir = path.join(args.outdir, 'dist');
 // the firewall's package
 const nftablesOutdir = `${outdir}-nftables`;
+// The package for image-based hosts.  Its pages have a directory and a manifest each, as Cockpit shows
+// or hides all pages of a manifest together.
+const imageOutdir = `${outdir}-image`;
+const imagePages = ['extensions', 'system-image'];
 
 if (args.rsync)
     process.env.RSYNC = args.rsync;
 
 // The rsync plugin of pkg/lib uploads dist/ alone.  This uploads the
-// firewall's package to the same host, next to the other one.
-function rsyncNftables() {
+// other packages to the same host, next to that one.
+function rsyncOthers() {
     const host = process.env.RSYNC || process.env.RSYNC_DEVEL;
     if (!host)
         return;
     const dir = process.env.RSYNC ? "/usr/local/share/cockpit/" : "~/.local/share/cockpit/";
-    const proc = child_process.spawn("rsync", ["--recursive", "--info=PROGRESS2", "--delete",
-        `${nftablesOutdir}/`, `${host}:${dir}nftables`], { stdio: "inherit" });
-    proc.on('close', code => {
-        if (code !== 0)
-            process.exit(1);
-    });
+    for (const [from, name] of [[nftablesOutdir, 'nftables'], ...imagePages.map(page => [`${imageOutdir}/${page}`, page])]) {
+        const proc = child_process.spawn("rsync", ["--recursive", "--info=PROGRESS2", "--delete",
+            `${from}/`, `${host}:${dir}${name}`], { stdio: "inherit" });
+        proc.on('close', code => {
+            if (code !== 0)
+                process.exit(1);
+        });
+    }
 }
 
 function notifyEndPlugin() {
@@ -115,7 +121,7 @@ function watch_dirs(dir, on_change) {
 const context = await esbuild.context({
     ...!production ? { sourcemap: "linked" } : {},
     bundle: true,
-    entryPoints: [`${srcdir}/src/index.js`, `${srcdir}/src/containers.js`, `${srcdir}/src/network.js`, `${srcdir}/src/extensions.js`, `${srcdir}/src/units.js`, `${srcdir}/src/nftables/nftables.js`],
+    entryPoints: [`${srcdir}/src/index.js`, `${srcdir}/src/containers.js`, `${srcdir}/src/network.js`, `${srcdir}/src/extensions/extensions.js`, `${srcdir}/src/units.js`, `${srcdir}/src/system-image/system-image.js`, `${srcdir}/src/nftables/nftables.js`],
     // Allow external font files which live in ../../static/fonts
     external: ['*.woff', '*.woff2', '*.jpg', '*.svg', '../../assets*'],
     // Move all legal comments to a .LEGAL.txt file
@@ -143,7 +149,6 @@ const context = await esbuild.context({
                         fs.copyFileSync(`${srcdir}/src/index.html`, `${outdir}/index.html`);
                         fs.copyFileSync(`${srcdir}/src/containers.html`, `${outdir}/containers.html`);
                         fs.copyFileSync(`${srcdir}/src/network.html`, `${outdir}/network.html`);
-                        fs.copyFileSync(`${srcdir}/src/extensions.html`, `${outdir}/extensions.html`);
                         fs.copyFileSync(`${srcdir}/src/units.html`, `${outdir}/units.html`);
                     }
                 });
@@ -167,7 +172,7 @@ const context = await esbuild.context({
             name: 'po',
             setup(build) {
                 build.onEnd(output => {
-                    for (const [podir, dir] of [['machined', outdir], ['nftables', `${outdir}/nftables`]]) {
+                    for (const [podir, dir] of [['machined', outdir], ...imagePages.map(page => ['image', `${outdir}/${page}`]), ['nftables', `${outdir}/nftables`]]) {
                         cockpitPoEsbuildPlugin({ podir: `${srcdir}/po/${podir}` })
                                 .setup({ initialOptions: { outdir: dir }, onEnd: callback => callback(output) });
                     }
@@ -175,11 +180,11 @@ const context = await esbuild.context({
             }
         },
         ...production ? [cockpitCompressPlugin()] : [],
-        // The firewall is a package of its own.  Once the files are all
-        // there, its own move into a directory next to dist/, with their
-        // own manifest.
+        // The firewall and the pages for image-based hosts are packages of
+        // their own.  Once the files are all there, theirs move into
+        // directories next to dist/, with their own manifests.
         {
-            name: 'split-nftables',
+            name: 'split-packages',
             setup(build) {
                 build.onEnd(output => {
                     if (output?.errors.length !== 0)
@@ -189,17 +194,24 @@ const context = await esbuild.context({
                     fs.renameSync(`${outdir}/nftables`, nftablesOutdir);
                     fs.copyFileSync(`${srcdir}/src/nftables/index.html`, `${nftablesOutdir}/index.html`);
                     fs.copyFileSync(`${srcdir}/src/nftables/manifest.json`, `${nftablesOutdir}/manifest.json`);
+                    fs.rmSync(imageOutdir, { recursive: true, force: true });
+                    fs.mkdirSync(imageOutdir);
+                    for (const page of imagePages) {
+                        fs.renameSync(`${outdir}/${page}`, `${imageOutdir}/${page}`);
+                        fs.copyFileSync(`${srcdir}/src/${page}/index.html`, `${imageOutdir}/${page}/index.html`);
+                        fs.copyFileSync(`${srcdir}/src/${page}/manifest.json`, `${imageOutdir}/${page}/manifest.json`);
+                    }
                 });
             }
         },
-        // after the split, so that dist/ is uploaded without the firewall in it
+        // after the split, so that dist/ is uploaded without the others in it
         cockpitRsyncEsbuildPlugin({ dest: packageJson.name }),
         {
-            name: 'rsync-nftables',
+            name: 'rsync-others',
             setup(build) {
                 build.onEnd(output => {
                     if (output?.errors.length === 0)
-                        rsyncNftables();
+                        rsyncOthers();
                 });
             }
         },
@@ -215,10 +227,11 @@ try {
         fs.writeFileSync(`${args.outdir}/metafile.json`, JSON.stringify(result.metafile));
 
         // Extract bundled npm packages for dependency tracking, for each of
-        // the two packages: the firewall's bundle is the one in nftables/
-        const bundledPackages = { '': new Set(), '-nftables': new Set() };
+        // the packages: the firewall's bundle is the one in nftables/
+        const bundledPackages = { '': new Set(), '-nftables': new Set(), '-image': new Set() };
         for (const [output, info] of Object.entries(result.metafile.outputs)) {
-            const suffix = path.relative(outdir, output).startsWith('nftables/') ? '-nftables' : '';
+            const [page] = path.relative(outdir, output).split('/');
+            const suffix = page == 'nftables' ? '-nftables' : imagePages.includes(page) ? '-image' : '';
             for (const inputPath of Object.keys(info.inputs)) {
                 const rel = path.relative(srcdir, inputPath);
                 // Match paths like node_modules/package-name/ or node_modules/@scope/package-name/

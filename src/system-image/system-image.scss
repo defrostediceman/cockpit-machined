@@ -1,0 +1,16 @@
+// SPDX-License-Identifier: LGPL-2.1-or-later
+@use "ct-card.scss";
+@use "page.scss";
+
+.system-image-name {
+    overflow-wrap: anywhere;
+}
+
+.system-image-log {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
+.system-image-progress {
+    flex: 1;
+}

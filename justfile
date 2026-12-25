@@ -16,6 +16,7 @@ version := `if t=$(git describe 2>/dev/null); then echo "${t#v}" | tr - .; elif 
 release_date := `if git rev-parse -q --verify HEAD >/dev/null 2>&1; then git show -s --format=%cs HEAD; elif [ -s .release ]; then sed -n 2p .release; fi`
 spec := name + ".spec"
 metainfo_machined := "io.github.defrostediceman.cockpit_machined.metainfo.xml"
+metainfo_image := "io.github.defrostediceman.cockpit_image.metainfo.xml"
 metainfo_nftables := "io.github.defrostediceman.cockpit_nftables.metainfo.xml"
 
 [private]

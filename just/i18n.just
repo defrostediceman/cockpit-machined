@@ -2,17 +2,17 @@
 pot: build cockpit-lib
     #!/usr/bin/env bash
     set -euo pipefail
-    echo "po/machined.pot and po/nftables.pot: each package has a catalogue of its own, po/PACKAGE/LANG.po"
-    declare -A html=([machined]="src/index.html src/containers.html src/network.html src/extensions.html src/units.html" [nftables]="src/nftables/index.html")
-    declare -A manifest=([machined]=src/manifest.json [nftables]=src/nftables/manifest.json)
-    declare -A metainfo=([machined]={{ metainfo_machined }} [nftables]={{ metainfo_nftables }})
+    echo "po/machined.pot, po/image.pot and po/nftables.pot: each package has a catalogue of its own, po/PACKAGE/LANG.po"
+    declare -A html=([machined]="src/index.html src/containers.html src/network.html src/units.html" [image]="src/extensions/index.html src/system-image/index.html" [nftables]="src/nftables/index.html")
+    declare -A manifest=([machined]=src/manifest.json [image]="src/extensions/manifest.json src/system-image/manifest.json" [nftables]=src/nftables/manifest.json)
+    declare -A metainfo=([machined]={{ metainfo_machined }} [image]={{ metainfo_image }} [nftables]={{ metainfo_nftables }})
     mkdir -p po
-    for p in machined nftables; do
+    for p in machined image nftables; do
         mapfile -t sources < <(node -e '
             const meta = JSON.parse(require("fs").readFileSync("metafile.json", "utf8"));
             const files = new Set();
             for (const [output, info] of Object.entries(meta.outputs))
-                if (output.startsWith("dist/nftables/") == (process.argv[1] == "nftables"))
+                if ((/^dist\/(nftables|extensions|system-image)\//.exec(output)?.[1] ?? "machined").replace(/^(extensions|system-image)$/, "image") == process.argv[1])
                     for (const input of Object.keys(info.inputs))
                         if (/^(src|pkg\/lib)\/.*\.[jt]sx?$/.test(input)) files.add(input);
             console.log([...files].sort().join("\n"))' "$p")
@@ -36,6 +36,6 @@ update-po: pot
     #!/usr/bin/env bash
     set -euo pipefail
     shopt -s nullglob
-    for p in machined nftables; do
+    for p in machined image nftables; do
         for f in po/$p/*.po; do msgmerge --update --backup=none "$f" "po/$p.pot"; done
     done

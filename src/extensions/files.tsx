@@ -20,13 +20,13 @@ import { ListingTable } from "cockpit-components-table.jsx";
 import { useDialogs } from 'dialogs.jsx';
 import { superuser } from "superuser.js";
 
-import { errorMessage } from '../helpers';
+import { errorMessage } from '../shared/util';
 import { type Extension } from '../machinedApi/extensions';
 import {
     type EtcLayers, type ShippedFile,
     hiddenBy, isHidden, isRestorable, readDifference, readImageFiles, restoreShipped,
 } from '../machinedApi/extensionfiles';
-import { useAction } from './dialogs';
+import { useAction } from '../shared/action';
 
 const _ = cockpit.gettext;
 

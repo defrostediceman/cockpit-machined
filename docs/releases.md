@@ -28,12 +28,13 @@ The Release workflow runs on the new tag. It calls the shared one of
    - `cockpit-machined-X.Y.Z.tar.xz`: source with built bundles
    - `cockpit-machined-node-X.Y.Z.tar.xz`: npm modules, to rebuild the
      bundles
-   - `cockpit-machined` and `cockpit-nftables` RPMs for Fedora 45
-   - `cockpit-machined-X.Y.Z-fcNN.raw` and `cockpit-nftables-X.Y.Z-fcNN.raw`:
-     systemd-sysext images of the RPMs for Fedora NN, made by `just sysext`
+   - `cockpit-machined`, `cockpit-image` and `cockpit-nftables` RPMs for
+     Fedora 45
+   - `PACKAGE-X.Y.Z-fcNN.raw`: a systemd-sysext image of each RPM for Fedora
+     NN, made by `just sysext`
 3. **Sign**, when the repository is public, in a job that runs none of this
    repository's code:
-   - both RPMs with the shared post-quantum RPM key, the `RPM_SIGNING_KEY`
+   - the RPMs with the shared post-quantum RPM key, the `RPM_SIGNING_KEY`
      secret of the `release` environment, which only `v*` tags reach
    - `SHA256SUMS`, as `SHA256SUMS.gpg`, with the shared Ed25519 sums key,
      the `SUMS_SIGNING_KEY` secret of the same environment, for
@@ -43,7 +44,7 @@ The Release workflow runs on the new tag. It calls the shared one of
 4. **Publish** as GitHub release `vX.Y.Z`, through a draft. Only the
    highest version is marked latest.
 
-Each RPM is checked to hold only its own page, need only what Fedora has,
+Each RPM is checked to hold only its own pages, need only what Fedora has,
 and, for `cockpit-nftables`, ship its unit disabled. Each sysext image is
 checked to hold exactly the files of its RPM and to be for the same Fedora
 release. `just sysext` runs the builder of

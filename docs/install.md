@@ -13,9 +13,10 @@
 ## From a release
 
 Each [release](https://github.com/defrostediceman/cockpit-machined/releases)
-has two RPMs, and the same two packages as sysext images.
+has three RPMs, and the same packages as sysext images. The
+[README](../README.md) lists the pages in each.
 
-Install both from the latest release:
+Install all of them from the latest release:
 
 ```sh
 curl -fsSL https://api.github.com/repos/defrostediceman/cockpit-machined/releases/latest \
@@ -26,14 +27,18 @@ curl -fsSL https://api.github.com/repos/defrostediceman/cockpit-machined/release
 Install one package, or a pinned version:
 
 ```sh
-v=0.7.0
+v=X.Y.Z
 base=https://github.com/defrostediceman/cockpit-machined/releases/download/v$v
 sudo dnf install -y $base/cockpit-machined-$v-1.fc45.noarch.rpm
+sudo dnf install -y $base/cockpit-image-$v-1.fc45.noarch.rpm
 sudo dnf install -y $base/cockpit-nftables-$v-1.fc45.noarch.rpm
 ```
 
-Log in to Cockpit again. The menu shows "Virtual machines",
-"Containers", "Networking" and "Firewall".
+Log in to Cockpit again to see the pages. "System image" is only there on hosts
+that boot with bootc.
+
+Releases before v0.23.0 have the "Extensions" page in `cockpit-machined` and no
+`cockpit-image`. Install it when you update from one of them.
 
 A host that also has cockpit-machines, cockpit-podman, cockpit-networkmanager
 or firewalld's page shows two entries with the same name. Rename ours with an
@@ -44,15 +49,17 @@ echo '{ "menu": { "network": { "label": "Networking (systemd)" } } }' |
     sudo tee /etc/cockpit/machined.override.json
 ```
 
-The menu entries of `machined` are `index`, `containers` and `network`; the
-firewall's is `index` of `nftables`.
+The menu entries of `machined` are `index`, `containers`, `network` and `units`.
+The firewall is `index` of `nftables`, and the pages of `cockpit-image` are
+`index` of `extensions` and of `system-image`.
 
 ## On bootc and other image-based hosts
 
 Where `dnf install` does not last, as on a bootc host, use the
 [systemd-sysext](https://www.freedesktop.org/software/systemd/man/latest/systemd-sysext.html)
-images in each release: `cockpit-machined-X.Y.Z-fcNN.raw` and
-`cockpit-nftables-X.Y.Z-fcNN.raw`, for Fedora NN. Releases before v0.15.0 call
+images in each release: `cockpit-machined-X.Y.Z-fcNN.raw`,
+`cockpit-image-X.Y.Z-fcNN.raw` and `cockpit-nftables-X.Y.Z-fcNN.raw`, for
+Fedora NN. Releases before v0.15.0 call
 them `cockpit-machined-X.Y.Z.raw` and `cockpit-nftables-X.Y.Z.raw`.
 
 [systemd-sysupdate](https://www.freedesktop.org/software/systemd/man/latest/systemd-sysupdate.html)
@@ -73,7 +80,7 @@ component of its own:
 
 ```sh
 sudo mkdir -p /etc/sysupdate.cockpit-machined.d /var/lib/extensions.d /var/lib/extensions
-for p in cockpit-machined cockpit-nftables; do
+for p in cockpit-machined cockpit-image cockpit-nftables; do
 sudo tee /etc/sysupdate.cockpit-machined.d/$p.transfer > /dev/null <<EOF
 [Transfer]
 Verify=yes
@@ -101,9 +108,9 @@ sudo systemd-sysext refresh
 ```
 
 - `systemd-sysupdate` is in `/usr/lib/systemd`, not on `PATH`.
-- `update` downloads both images of the newest release into
-  `/var/lib/extensions.d` and points `/var/lib/extensions/cockpit-machined.raw`
-  and `cockpit-nftables.raw` at them. It keeps the previous version too.
+- `update` downloads the images of the newest release into
+  `/var/lib/extensions.d` and points `/var/lib/extensions/cockpit-machined.raw`,
+  `cockpit-image.raw` and `cockpit-nftables.raw` at them. It keeps the previous version too.
 - To update, run both commands again. `-C cockpit-machined check-new` prints
   the newer version if there is one. To update on a schedule, run them from a
   timer of your own.
@@ -116,7 +123,7 @@ sudo systemd-sysext refresh
 - The images merge into `/usr` at once and again at every boot.
   `systemd-sysext status` lists them.
 - To remove, run `sudo systemctl disable --now cockpit-nftables.service`,
-  delete `/etc/sysupdate.cockpit-machined.d`, the two links in
+  delete `/etc/sysupdate.cockpit-machined.d`, the three links in
   `/var/lib/extensions` and the images in `/var/lib/extensions.d`, and
   refresh again.
 - They hold the files of the RPMs, with the SELinux labels Fedora gives
@@ -150,7 +157,7 @@ rpm 6, as in Fedora 45:
 
 ```sh
 sudo rpm --import https://raw.githubusercontent.com/defrostediceman/actions/main/RPM-GPG-KEY-defrostediceman
-rpmkeys --checksig cockpit-machined-*.rpm cockpit-nftables-*.rpm
+rpmkeys --checksig cockpit-*.rpm
 ```
 
 Every file of those releases is also signed with Sigstore, by the shared
@@ -187,8 +194,8 @@ sudo systemctl daemon-reload
 Build as your user first: `just install` only copies what `just build` made.
 
 This installs into `/usr/local/share/cockpit` and the firewall unit into
-`/usr/local/lib/systemd/system`. `just install-machined` and
-`just install-nftables` install one package. `PREFIX`, `DESTDIR` and
+`/usr/local/lib/systemd/system`. `just install-machined`,
+`just install-image` and `just install-nftables` install one package. `PREFIX`, `DESTDIR` and
 `UNITDIR` change the paths. Nothing pulls in dependencies this way.
 
 For development, `just devel-install` links the build into

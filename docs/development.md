@@ -16,8 +16,8 @@ just build
 ```
 
 This fetches Cockpit's shared libraries into `pkg/lib`, installs the npm
-modules at the versions in `package-lock.json`, and builds `dist/` and
-`dist-nftables/`. The first run needs the network.
+modules at the versions in `package-lock.json`, and builds `dist/`,
+`dist-image/` and `dist-nftables/`. The first run needs the network.
 
 ## Run from the checkout
 
@@ -72,14 +72,14 @@ release, see [releases.md](releases.md).
 
 The pages are in English only for now. Each package has its own catalogue.
 
-- `just pot` writes `po/machined.pot` and `po/nftables.pot` from the last
-  build.
+- `just pot` writes `po/machined.pot`, `po/image.pot` and `po/nftables.pot`
+  from the last build.
 - Add a language with
   `msginit -l LANG -i po/PACKAGE.pot -o po/PACKAGE/LANG.po`.
 - `just update-po` merges new strings into the existing `.po` files.
 
-The build turns the `.po` files into `po.LANG.js` in `dist/` and
-`dist-nftables/`.
+The build turns the `.po` files into `po.LANG.js` in the directory of each
+page.
 
 ## Debugging
 

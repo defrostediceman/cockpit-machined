@@ -28,7 +28,7 @@ import { useEvent } from "hooks";
 import { superuser } from "superuser.js";
 import { distanceToNow } from 'timeformat';
 
-import { errorMessage, logDebug } from '../helpers';
+import { errorMessage, logDebug } from '../shared/util';
 import {
     type Component, type Extension, type ExtensionStore,
     OWN_NAME, checkForUpdate, componentOf, filesOf, isPending, maskDurations, mismatch, readComponents, readExtensions,

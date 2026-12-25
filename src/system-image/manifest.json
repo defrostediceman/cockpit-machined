@@ -1,0 +1,25 @@
+{
+  "priority": 0,
+  "requires": {
+       "cockpit": "215"
+  },
+  "conditions": [
+       {"path-exists": "/usr/bin/bootc"},
+       {"any": [
+           {"path-exists": "/run/ostree-booted"},
+           {"path-exists": "/sysroot/composefs"}
+       ]}
+  ],
+  "menu": {
+     "index": {
+        "label": "System image",
+        "path": "index.html",
+        "order": 67,
+        "keywords": [
+            {
+                "matches": ["bootc", "image", "update", "upgrade", "rollback", "composefs", "ostree"]
+            }
+        ]
+     }
+  }
+}

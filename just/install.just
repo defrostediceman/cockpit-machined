@@ -6,17 +6,22 @@ destdir := env("DESTDIR", "")
 devel-install: build
     mkdir -p ~/.local/share/cockpit
     ln -sfn {{ quote(root / "dist") }} ~/.local/share/cockpit/machined
+    ln -sfn {{ quote(root / "dist-image/extensions") }} ~/.local/share/cockpit/extensions
+    ln -sfn {{ quote(root / "dist-image/system-image") }} ~/.local/share/cockpit/system-image
     ln -sfn {{ quote(root / "dist-nftables") }} ~/.local/share/cockpit/nftables
 
 [group('dev')]
 devel-uninstall:
-    rm -f ~/.local/share/cockpit/machined ~/.local/share/cockpit/nftables
+    rm -f ~/.local/share/cockpit/{machined,extensions,system-image} ~/.local/share/cockpit/nftables
 
 [group('install')]
-install: install-machined install-nftables
+install: install-machined install-image install-nftables
 
 [group('install')]
 install-machined: (_install "machined" "dist" metainfo_machined)
+
+[group('install')]
+install-image: (_install "extensions" "dist-image/extensions" metainfo_image "image") (_install "system-image" "dist-image/system-image" metainfo_image "image")
 
 [group('install')]
 install-nftables: (_install "nftables" "dist-nftables" metainfo_nftables)
@@ -25,14 +30,14 @@ install-nftables: (_install "nftables" "dist-nftables" metainfo_nftables)
     install -D -m 644 packaging/nftables-cockpit-nftables.conf {{ quote(destdir + unitdir) }}/nftables.service.d/50-cockpit-nftables.conf
 
 [private]
-_install page dir metainfo: (_linguas page)
+_install page dir metainfo package=page: (_linguas package)
     #!/usr/bin/env bash
     set -euo pipefail
     [ -f {{ dir }}/manifest.json ] || { echo "{{ dir }}/ is not built: run just build first, as your user" >&2; exit 1; }
     share={{ quote(destdir + prefix) }}/share
     mkdir -p "$share/cockpit/{{ page }}" "$share/metainfo"
     cp -r {{ dir }}/* "$share/cockpit/{{ page }}"
-    msgfmt --xml -d po/{{ page }} --template {{ metainfo }} -o "$share/metainfo/{{ metainfo }}"
+    msgfmt --xml -d po/{{ package }} --template {{ metainfo }} -o "$share/metainfo/{{ metainfo }}"
     if [[ {{ version }} != 0 && -n "{{ release_date }}" ]]; then
         sed -i 's|^</component>|  <releases>\n    <release version="{{ version }}" date="{{ release_date }}"/>\n  </releases>\n</component>|' "$share/metainfo/{{ metainfo }}"
     fi

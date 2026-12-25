@@ -44,7 +44,7 @@ stand-ins for `systemctl` and `systemd-run`, and a mocked clock.
 ## The test VM
 
 Changes that can cut a host off belong on a throwaway host. `test/vm` builds
-one: a Fedora bootc 45 image with both RPMs, systemd-networkd and nftables,
+one: a Fedora bootc 45 image with the RPMs, systemd-networkd and nftables,
 and neither NetworkManager nor firewalld. It boots in QEMU with 2 GiB of
 memory.
 
@@ -58,7 +58,7 @@ just vm-deploy KEY
   `nm` variant has NetworkManager and firewalld instead.
 - `vm-run` boots it. Cockpit is on `https://127.0.0.1:29090` and SSH on port
   29022, with a second interface on 29122.
-- `vm-deploy` copies the current `dist/` and `dist-nftables/` onto it.
+- `vm-deploy` copies the current `dist/`, `dist-image/` and `dist-nftables/` onto it.
 
 It needs KVM, and nested virtualisation for VMs inside it. The passwords are
 in `test/vm/Containerfile`: it is for tests only.
@@ -91,7 +91,7 @@ just vm-ci /var/tmp/cmtest-rpms ~/.cache/cmtest
 
 ```sh
 just vm-check KEY
-just vm-check KEY firewall network containers vms extensions units guests limited
+just vm-check KEY firewall network containers vms extensions units sysimage guests limited
 just pw-vm tfwlook.mjs
 ```
 

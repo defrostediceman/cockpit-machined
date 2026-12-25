@@ -25,12 +25,19 @@ not instead of it.
   in `/etc` the host has changed.
 - **Customised units**: what was added, overridden, extended or masked on
   the host, with its files and state.
+- **System image**: on bootc hosts, check for a newer image, download it,
+  restart into it and go back, with OSTree or composefs.
 - **Firewall**: chains, rules and sets, with a wizard that
   turns "let A reach B" into rules. One plain nftables file, loaded at boot.
   Nothing else runs on the host.
 
-The first five pages ship in `cockpit-machined`, the firewall in
-`cockpit-nftables`. Either package installs without the other.
+| Package | Pages |
+| --- | --- |
+| `cockpit-machined` | Virtual machines, Containers, Networking, Customised units |
+| `cockpit-image` | System image, Extensions |
+| `cockpit-nftables` | Firewall |
+
+Each package installs without the others.
 
 ## Install
 
@@ -52,7 +59,7 @@ checking signatures and installing from source.
 
 | Recipe | What it does |
 | --- | --- |
-| `just build` | Fetch the Cockpit libraries and npm modules, build `dist/` and `dist-nftables/` |
+| `just build` | Fetch the Cockpit libraries and npm modules, build `dist/`, `dist-image/` and `dist-nftables/` |
 | `just watch` | Rebuild on every change |
 | `just devel-install` | Link the build into `~/.local/share/cockpit` |
 | `just unit` | Unit tests, no host needed |
@@ -72,6 +79,7 @@ checking signatures and installing from source.
 | [Networking](docs/networking.md) | The networking page: systemd-networkd & NetworkManager |
 | [Extensions](docs/sysext.md) | The sysext and confext page |
 | [Customised units](docs/units.md) | The page for changed units |
+| [System image](docs/bootc.md) | The page for the image of a bootc host |
 | [Firewall](docs/firewall.md) | The nftables page |
 | [Development](docs/development.md) | Building, linting, translations |
 | [Testing](docs/testing.md) | Unit tests, the test VM, browser tests |

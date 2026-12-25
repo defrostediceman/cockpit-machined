@@ -8,9 +8,9 @@ import 'polyfills'; // once per application
 import React from 'react';
 import { createRoot } from 'react-dom/client';
 
-import { ExtensionsApp } from './extensions/app.jsx';
+import { ExtensionsApp } from './app.jsx';
 
-import "./extensions/extensions.scss";
+import "./extensions.scss";
 
 document.addEventListener("DOMContentLoaded", () => {
     createRoot(document.getElementById('app')!).render(<ExtensionsApp />);
