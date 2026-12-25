@@ -36,7 +36,7 @@ await steps(t, 'fwr', {
         await rows(f, 'input').filter({ hasText: 'cockpit' })
                 .locator('.firewall-rule-remove')
                 .click();
-        return await finish(f, '#firewall-rule-remove-dialog', 'shut the page out');
+        return await finish(f, '#firewall-rule-remove-dialog', 'block access to this page');
     },
     own: async () => {
         await addChain(f, { kind: '', name: 'cmtest_own' });

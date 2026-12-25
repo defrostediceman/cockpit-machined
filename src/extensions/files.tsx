@@ -46,7 +46,7 @@ const FileState = ({ file }: { file: ShippedFile }) => {
     case "replaced":
         return <Label color="orange">{file.by ? cockpit.format(_("Replaced on this host by $0"), "/" + file.by) : _("Replaced on this host")}</Label>;
     case "covered":
-        return <Label color="grey">{cockpit.format(_("$0 has it as well, and comes first"), file.by ?? "")}</Label>;
+        return <Label color="grey">{cockpit.format(_("$0 also has it and takes precedence"), file.by ?? "")}</Label>;
     }
 };
 
@@ -72,8 +72,8 @@ export const RestoreDialog = ({ extension, layers, file, files, onDone }: {
                     {action.error && <ModalError dialogError={_("The file could not be restored")} dialogErrorDetail={action.error} />}
                     <div>
                         {wasDeleted
-                            ? cockpit.format(_("These were deleted on this host, and come back as $0 has them. From then on they get its updates."), extension.name)
-                            : cockpit.format(_("The file of this host is deleted, and the one of $0 takes its place. From then on it gets the updates of $0."), extension.name)}
+                            ? cockpit.format(_("These were deleted on this host and are restored from $0. They then receive its updates."), extension.name)
+                            : cockpit.format(_("The file of this host is deleted and replaced with the one from $0. It then receives the updates of $0."), extension.name)}
                     </div>
                     <List>
                         {back.slice(0, 10).map(f => <ListItem key={f.path} className="extensions-path">{"/" + f.path}</ListItem>)}
@@ -82,7 +82,7 @@ export const RestoreDialog = ({ extension, layers, file, files, onDone }: {
                     {file.state == "changed" && difference === null && <div className="extensions-subtle">{_("Comparing...")}</div>}
                     {difference &&
                         <div>
-                            {_("What this host has changed, and is lost:")}
+                            {_("Changes on this host that will be lost:")}
                             <pre id="extensions-restore-dialog-diff" className="extensions-diff">{difference}</pre>
                         </div>}
                     <div className="extensions-subtle">

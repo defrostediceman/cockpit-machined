@@ -76,7 +76,7 @@ export function invalidFirewall(firewall: Firewall): string | null {
             return cockpit.format(_("Zone $0: incoming connections can be accepted, rejected or dropped, not \"$1\""), zone.name, zone.incoming);
         const allowed = zone.allowed.find(item => !validAllowed(item));
         if (allowed !== undefined)
-            return cockpit.format(_("Zone $0: \"$1\" is nothing that can be allowed"), zone.name, allowed);
+            return cockpit.format(_("Zone $0: \"$1\" cannot be allowed"), zone.name, allowed);
         const target = zone.forwardTo.find(t => t != "any" && !firewall.zones.some(z => z.name == t));
         if (target !== undefined)
             return cockpit.format(_("Zone $0 forwards to \"$1\", which is not a zone"), zone.name, target);

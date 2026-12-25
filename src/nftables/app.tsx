@@ -90,7 +90,7 @@ const LegacyFirewall = ({ tables, onChange }: { tables: FirewallTable[] | null |
                title={_("The firewall of an earlier version of this page is still on the host")}
                actionLinks={!busy && <AlertActionLink onClick={remove}>{_("Remove it")}</AlertActionLink>}>
             <p>
-                {_("Table inet cockpit_machined, /etc/nftables/cockpit-machined.nft and cockpit-machined-firewall.service are no longer used. Removing them stops what that table lets through or keeps out; set up the rules here first.")}
+                {_("Table inet cockpit_machined, /etc/nftables/cockpit-machined.nft and cockpit-machined-firewall.service are no longer used. Removing them also removes the filtering of that table. Set up the rules here first.")}
             </p>
             {error && <p>{error}</p>}
         </Alert>

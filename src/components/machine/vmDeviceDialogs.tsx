@@ -146,7 +146,7 @@ export const networkLabels = (): Record<VmNetwork, string> => ({
 });
 
 export const networkHelp = (): Record<VmNetwork, string> => ({
-    tap: _("systemd-networkd sets up the interface by its rules for virtual machines: by default with an address, DHCP and NAT, and the VM is reachable from the host. Where those rules leave the interfaces of virtual machines alone, the VM has no network."),
+    tap: _("systemd-networkd sets up the interface by its rules for virtual machines: by default with an address, DHCP and NAT, and the VM is reachable from the host. If those rules do not manage the interfaces of virtual machines, the VM has no network."),
     user: _("Outgoing connections only, made by the host itself: needs nothing on the host, but the VM can reach whatever the host can."),
     none: _("No network interface."),
 });
@@ -154,9 +154,9 @@ export const networkHelp = (): Record<VmNetwork, string> => ({
 export const bridgeLabel = (bridge: string) => cockpit.format(_("Bridge $0"), bridge);
 
 export const bridgeHelp = () =>
-    _("The VM is plugged into a bridge of the host, as into a switch: a bridge with a physical interface as a port puts it on that network. Bridges are made on the Networking page.");
+    _("The VM is connected to a bridge of the host. If a physical interface is a port of the bridge, the VM is on that network. Bridges are created on the Networking page.");
 
-export const noBridges = () => _("This host has no bridges. Make one on the Networking page.");
+export const noBridges = () => _("This host has no bridges. Create one on the Networking page.");
 
 /* A tap interface is only of use when systemd-networkd sets it up */
 export const networkdWarning = () =>

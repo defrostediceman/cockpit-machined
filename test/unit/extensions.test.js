@@ -323,8 +323,8 @@ describe("changes", () => {
         await downloadExtension("https://h/tools-1.raw", "tools", "sysext", "signature");
         assert.deepEqual(calls(), [
             "systemd-pull raw --class=sysext --verify=signature --keep-download=no https://h/tools-1.raw tools", "systemd-sysext refresh"]);
-        await assert.rejects(downloadExtension("https://h/tools-1.raw", "tools", "sysext", "signature"), /of this name already/);
-        await assert.rejects(downloadExtension("--force", "x", "sysext", "signature"), /not something to download/);
+        await assert.rejects(downloadExtension("https://h/tools-1.raw", "tools", "sysext", "signature"), /with this name already exists/);
+        await assert.rejects(downloadExtension("--force", "x", "sysext", "signature"), /cannot be downloaded/);
         assert.equal(calls().length, 2);
     });
 

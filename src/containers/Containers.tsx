@@ -245,7 +245,7 @@ const ContainerIntegration = ({ container }: { container: Machine }) => {
         return (
             <EmptyStatePanel title={container.connectionName == "system" && !containerState.store.readable
                 ? _("Administrative access is needed to see the settings of this container")
-                : _("This container was not made here, its settings are not known")} />
+                : _("This container was not created here, so its settings are not known")} />
         );
     }
 

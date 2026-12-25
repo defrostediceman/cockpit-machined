@@ -381,8 +381,8 @@ export const ImageRunModal = ({ image }: { image?: Machine }) => {
                             {network == "veth" && networkd === false &&
                                 <FormHelper fieldId="run-image-dialog-network" variant="warning"
                                             helperText={bridge
-                                                ? _("systemd-networkd does not run on this host: the container gets no address by itself, only from a DHCP server that somebody else runs on the bridge.")
-                                                : _("systemd-networkd does not run on this host: the container gets no address by itself.")} />}
+                                                ? _("systemd-networkd does not run on this host: the container gets no address automatically, only from another DHCP server on the bridge.")
+                                                : _("systemd-networkd does not run on this host: the container gets no address automatically.")} />}
                         </FormGroup>
 
                         <FormGroup fieldId='run-image-dialog-memory' label={_("Memory limit")}>

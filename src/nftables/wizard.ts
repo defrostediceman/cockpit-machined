@@ -123,14 +123,14 @@ export function wishErrors(ruleset: Ruleset, wish: Wish): WishErrors {
             const list = words(value);
             // each on its own, so that this is about the field and not about the rule as a whole
             const wrong = list.length == 0
-                ? kind == "interface" ? _("Name one or more interfaces") : _("Give one or more addresses or networks")
+                ? kind == "interface" ? _("Enter one or more interfaces") : _("Enter one or more addresses or networks")
                 : invalidRule(ruleset, "forward", { [kind == "interface" ? "iif" : "from"]: list, action: { type: "accept" } });
             if (wrong)
                 errors[key] = wrong;
         }
     }
     if (wish.from.kind == "host" && wish.to.kind == "host")
-        errors.to = _("This host is the other end already");
+        errors.to = _("This host is already the other end");
 
     const what = words(wish.services);
     const services = what.length > 0 ? invalidRule(ruleset, "forward", { services: what, action: { type: "accept" } }) : null;
@@ -185,7 +185,7 @@ export function plan(before: Ruleset, wish: Wish): Plan {
     for (const hook of new Set(ways.map(w => w.chain))) {
         const chain = chainOf(ruleset, hook);
         if (wish.action == "accept" && chain.policy != "drop" && !chain.rules.some(r => isDenial(r) && r.ct != "invalid") && !chain.rules.some(r => r.action.type == "jump"))
-            notes.push(cockpit.format(_("Chain $0 lets everything through that no rule stops, so this rule changes nothing until the policy of the chain is to drop."), hook));
+            notes.push(cockpit.format(_("Chain $0 accepts all traffic that no rule blocks, so this rule has no effect until the policy of the chain is set to drop."), hook));
     }
     return { ruleset, added, created, notes };
 }
@@ -222,7 +222,7 @@ function describeAction({ action }: Rule): string {
     case "drop": return _("Drop");
     case "return": return _("Leave this chain");
     case "masquerade": return _("Masquerade");
-    case "jump": return cockpit.format(_("Go through chain $0"), action.chain);
+    case "jump": return cockpit.format(_("Jump to chain $0"), action.chain);
     case "dnat": return action.port === undefined
         ? cockpit.format(_("Forward to $0"), action.address)
         : cockpit.format(_("Forward to $0, port $1"), action.address, action.port);

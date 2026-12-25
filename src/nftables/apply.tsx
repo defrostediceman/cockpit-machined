@@ -30,7 +30,7 @@ const _ = cockpit.gettext;
  */
 export const undoText = () => probeUrl()
     ? _("After the change, this page makes a new connection to the host. If that does not get through, the change is undone after 30 seconds.")
-    : _("The undo cannot check this change: this page does not reach the host directly, and the connection that it has stays open whatever the rules say.");
+    : _("The undo cannot check this change: this page does not reach the host directly, and its existing connection stays open regardless of the rules.");
 
 /* Makes a change of the firewall for a dialog.  While the change is on its
  * way, the dialog cannot be closed and does not start another.  When the
@@ -80,7 +80,7 @@ export const Problems = ({ id, apply, onAnyway }: { id: string, apply: ReturnTyp
     <>
         {apply.error && <ModalError dialogError={_("The change could not be made")} dialogErrorDetail={apply.error} />}
         {apply.refusal &&
-            <Alert variant="warning" isInline title={_("The change was not made")}
+            <Alert variant="warning" isInline title={_("The change was not applied")}
                    actionLinks={<AlertActionLink id={id + "-anyway"} onClick={onAnyway}>{_("Apply anyway")}</AlertActionLink>}>
                 <p>{apply.refusal}</p>
             </Alert>}

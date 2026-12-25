@@ -27,6 +27,6 @@ await steps(t, 'fwd', {
         return nft;
     },
     // the port of this page for someone else, which is refused
-    lock: async () => await addRule(f, 'prerouting', { action: 'dnat', address: '172.31.247.2', services: 'cockpit' }, { refused: 'shut the page out' }),
+    lock: async () => await addRule(f, 'prerouting', { action: 'dnat', address: '172.31.247.2', services: 'cockpit' }, { refused: 'block access to this page' }),
     clean: async () => await clean(f),
 }, 'ab nat port both set lock clean');

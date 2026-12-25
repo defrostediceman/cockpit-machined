@@ -53,7 +53,7 @@ const isOwn = (extension: Extension) => extension.class == "sysext" && extension
 /* Whoever turns this page off needs to know the way back */
 const OwnWarning = ({ children }: { children: string }) => (
     <Alert id="extensions-own-warning" isInline variant="warning" className="extensions-dialog-alert"
-           title={_("This page is part of this extension, and goes away with it")}>
+           title={_("This page is part of this extension and is removed with it")}>
         {children}
     </Alert>
 );
@@ -81,7 +81,7 @@ export const TurnOffDialog = ({ extension, onDone }: { extension: Extension, onD
                                    isChecked={duration == d} onChange={() => setDuration(d)} />
                         ))}
                         <FormHelper helperText={cockpit.format(
-                            _("Its files go away from the system at once, and the image stays. Services that run from it may stop working. The empty directory $0 turns it off."), mask)} />
+                            _("Its files are removed from the system immediately, but the image is kept. Services that run from it may stop working. The empty directory $0 turns it off."), mask)} />
                     </FormGroup>
                 </Form>
             </ModalBody>
@@ -104,7 +104,7 @@ export const RemoveDialog = ({ extension, onDone }: { extension: Extension, onDo
             <ModalBody>
                 {action.error && <ModalError dialogError={_("The extension could not be removed")} dialogErrorDetail={action.error} />}
                 {isOwn(extension) && <OwnWarning>{_("To get it back, the extension has to be installed again.")}</OwnWarning>}
-                {_("These files are deleted, and what is in them goes away from the system:")}
+                {_("These files are deleted, and their contents are removed from the system:")}
                 <List>
                     {filesOf(extension).map(file => <ListItem key={file} className="extensions-path">{file}</ListItem>)}
                 </List>
@@ -130,8 +130,8 @@ export const AddDialog = ({ onDone }: { onDone: () => void }) => {
 
     const source = url.trim();
     const actualName = name ?? extensionNameFor(source);
-    const urlError = tried && !validExtensionUrl(source) ? _("This is not the address of an image") : null;
-    const nameError = tried && !validExtensionName(actualName) ? _("This is not a name for an extension") : null;
+    const urlError = tried && !validExtensionUrl(source) ? _("This is not a valid image address") : null;
+    const nameError = tried && !validExtensionName(actualName) ? _("This is not a valid extension name") : null;
 
     function onAdd() {
         setTried(true);
@@ -153,7 +153,7 @@ export const AddDialog = ({ onDone }: { onDone: () => void }) => {
                     <FormGroup fieldId="extensions-add-dialog-name" label={_("Name")}>
                         <TextInput id="extensions-add-dialog-name" value={actualName}
                                    validated={nameError ? "error" : "default"} onChange={(_event, value) => setName(value)} />
-                        <FormHelper helperText={_("It has to be the name that the image has for itself")} helperTextInvalid={nameError} />
+                        <FormHelper helperText={_("This must match the name that the image itself uses")} helperTextInvalid={nameError} />
                     </FormGroup>
                     <FormGroup fieldId="extensions-add-dialog-class" label={_("Type")}>
                         <FormSelect id="extensions-add-dialog-class" value={extensionClass}
@@ -173,7 +173,7 @@ export const AddDialog = ({ onDone }: { onDone: () => void }) => {
                         <FormHelper variant={verify == "checksum" ? "warning" : "default"}
                                     helperText={verify == "signature"
                                         ? _("SHA256SUMS.gpg has to be signed with a key that this host trusts, in /etc/systemd/import-pubring.pgp")
-                                        : _("This shows that the download is whole, and not who made it. Its files become part of the system.")} />
+                                        : _("This shows that the download is complete, not who created it. Its files become part of the system.")} />
                     </FormGroup>
                 </Form>
             </ModalBody>

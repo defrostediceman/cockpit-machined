@@ -25,7 +25,7 @@ await steps(t, 'fw', {
                 .waitFor({ timeout: 15000 });
     },
     // a rule that would shut this page out is refused, with the words of the guard
-    lock: async () => await wizard(f, { services: 'cockpit', action: 'drop', refused: 'shut the page out' }),
+    lock: async () => await wizard(f, { services: 'cockpit', action: 'drop', refused: 'block access to this page' }),
     delete: async () => await clean(f),
     // start a change and walk away once it is on the host, before it is confirmed: the host has to undo it
     abandon: async () => {

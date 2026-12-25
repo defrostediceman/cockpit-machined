@@ -275,7 +275,7 @@ const NmConfiguration = ({ link }: { link: Link }) => {
                 <DescriptionListDescription>{connection.id} <small className="network-subtle">{connection.uuid}</small></DescriptionListDescription>
             </DescriptionListGroup>
             <DescriptionListGroup>
-                <DescriptionListTerm>{_("Kept in")}</DescriptionListTerm>
+                <DescriptionListTerm>{_("Stored in")}</DescriptionListTerm>
                 <DescriptionListDescription>
                     {connection.file || _("Memory only")}
                     {fromImage(connection) && <> <Label isCompact>{_("from the image")}</Label></>}
@@ -487,7 +487,7 @@ const NetworkPage = ({
                 <Stack hasGutter>
                     {problem &&
                         <Alert isInline variant="danger" id="network-problem"
-                               title={_("The state of the network could not be read. What is shown here is from before.")}>
+                               title={_("The state of the network could not be read. The information shown may be out of date.")}>
                             {problem}
                         </Alert>}
                     {superuser.allowed === false &&

@@ -263,8 +263,8 @@ const DeleteDialog = ({ machine, isDetailsPage } : { machine: Machine, isDetails
             <ModalBody>
                 <p>
                     {fsPath
-                        ? fmt_to_fragments(_("The image at $0 is the machine itself: it is removed with everything in it."), <code>{fsPath}</code>)
-                        : _("The image is the machine itself: it is removed with everything in it.")}
+                        ? fmt_to_fragments(_("The image at $0 contains the machine. It is deleted with all its data."), <code>{fsPath}</code>)
+                        : _("The image contains the machine. It is deleted with all its data.")}
                 </p>
                 {error &&
                     <Alert variant="warning" isInline title={_("The disks of this machine could not be listed; none of them is deleted")}>

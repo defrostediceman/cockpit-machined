@@ -30,11 +30,11 @@ const _ = cockpit.gettext;
 /* What the kernel hands to the chains that have its names */
 export const hookText = (name: string): string => {
     switch (name) {
-    case "prerouting": return _("port forwards, before anything else");
-    case "input": return _("what comes to this host");
-    case "forward": return _("what passes through this host");
-    case "output": return _("what this host sends");
-    case "postrouting": return _("masquerading, on the way out");
+    case "prerouting": return _("port forwarding, before all other rules");
+    case "input": return _("traffic to this host");
+    case "forward": return _("traffic through this host");
+    case "output": return _("traffic from this host");
+    case "postrouting": return _("masquerading of outgoing traffic");
     default: return "";
     }
 };
@@ -168,10 +168,10 @@ export const RuleDialog = ({
         ["accept", _("Accept")],
         ...(isNat
             ? []
-            : [["reject", _("Reject: the other side is told")], ["drop", _("Drop: the other side hears nothing")]] as [string, string][]),
+            : [["reject", _("Reject: the sender is notified")], ["drop", _("Drop: no response is sent")]] as [string, string][]),
         ...(name == "prerouting" ? [["dnat", _("Forward to another address")]] as [string, string][] : []),
-        ...(name == "postrouting" ? [["masquerade", _("Masquerade: hide behind the address of this host")]] as [string, string][] : []),
-        ...(!isNat && own.length > 0 ? [["jump", _("Go through another chain")]] as [string, string][] : []),
+        ...(name == "postrouting" ? [["masquerade", _("Masquerade: use the address of this host")]] as [string, string][] : []),
+        ...(!isNat && own.length > 0 ? [["jump", _("Jump to another chain")]] as [string, string][] : []),
         ["return", _("Leave this chain")],
     ];
     const preview = invalidRule(ruleset, name, rule()) === null ? formatRule(rule()).join("\n") : "";
@@ -186,18 +186,18 @@ export const RuleDialog = ({
             <Select id={id + "-action"} label={_("Action")} value={action} onChange={setAction} options={actions} />
             {action == "jump" && <Select id={id + "-target"} label={_("Chain")} value={target} onChange={setTarget} options={own.map(c => [c, c])} />}
             {action == "dnat" && <>
-                <Field id={id + "-address"} label={_("Forward to")} value={address} onChange={setAddress} placeholder="192.168.1.20"
+                <Field id={id + "-address"} label={_("Forward to")} value={address} onChange={setAddress} placeholder="10.0.20.15"
                        helper={forward?.policy == "drop" && !forward.rules.some(r => r.ct == "dnat")
                            ? _("The forward chain drops what no rule accepts. Give it a rule that accepts forwarded ports as well.")
                            : ""} />
-                <Field id={id + "-port"} label={_("Port there")} value={port} onChange={setPort} helper={_("Empty for the same port")} />
+                <Field id={id + "-port"} label={_("Destination port")} value={port} onChange={setPort} helper={_("Empty for the same port")} />
             </>}
             <Field id={id + "-services"} label={_("Services and ports")} value={services} onChange={setServices} placeholder="ssh, 443/tcp, 5000-5010/udp"
                    helper={cockpit.format(_("Empty for everything. Names: $0"), [sets("ports"), "icmp", ...Object.keys(SERVICES), ...Object.keys(PROTOCOLS)].filter(Boolean).join(", "))} />
-            <Field id={id + "-from"} label={_("From")} value={from} onChange={setFrom} placeholder="192.168.1.0/24, fd00::/8"
+            <Field id={id + "-from"} label={_("From")} value={from} onChange={setFrom} placeholder="10.0.20.0/24, fd00::/8"
                    helper={sets("addresses") && cockpit.format(_("Sets: $0"), sets("addresses"))} />
             {name != "output" && name != "postrouting" &&
-                <Field id={id + "-iif"} label={_("In through")} value={iif} onChange={setIif} placeholder="br0 wg*"
+                <Field id={id + "-iif"} label={_("In through")} value={iif} onChange={setIif} placeholder="br0 eth*"
                        helper={cockpit.format(_("The host has: $0"), [sets("interfaces"), ...arriving(links)].filter(Boolean).join(", "))}>
                     <PortWarning names={iif} links={links} />
                 </Field>}
@@ -216,7 +216,7 @@ export const RuleDialog = ({
                     options={[["", _("IPv4 and IPv6")], ["ip", _("IPv4 only")], ["ip6", _("IPv6 only")]]} />
             <Field id={id + "-comment"} label={_("Comment")} value={comment} onChange={setComment} />
             <Field id={id + "-place"} label={_("Place")} value={place} onChange={setPlace}
-                   helper={_("The first rule that fits a packet decides, so the order counts.")} />
+                   helper={_("The first rule that matches a packet decides, so the order matters.")} />
             {preview && <FormGroup label="nft" fieldId={id + "-nft"}><NftText id={id + "-nft"} text={preview} /></FormGroup>}
         </EditDialog>
     );
@@ -259,10 +259,10 @@ export const ChainDialog = ({ state, chain, onDone }: { state: FirewallState, ch
             {!chain &&
                 <Select id={id + "-kind"} label={_("For")} value={kind} onChange={setKind}
                         options={[...free.map(h => [h, `${h}: ${hookText(h)}`] as [string, string]), ["", _("Rules to jump to from other chains")]]} />}
-            {!kind && <Field id={id + "-name"} label={_("Name")} value={name} onChange={setName} placeholder="lan_rules" />}
+            {!kind && <Field id={id + "-name"} label={_("Name")} value={name} onChange={setName} placeholder="web_rules" />}
             {filters &&
                 <Select id={id + "-policy"} label={_("Policy")} value={policy} onChange={setPolicy}
-                        options={[["accept", _("Accept what no rule decides")], ["drop", _("Drop what no rule accepts")]]} />}
+                        options={[["accept", _("Accept traffic that matches no rule")], ["drop", _("Drop traffic that no rule accepts")]]} />}
         </EditDialog>
     );
 };
@@ -282,7 +282,7 @@ export const SetDialog = ({ state, set, onDone }: { state: FirewallState, set?: 
         return { ...next, sets: next.sets.map((s, i) => ruleset.sets[i]?.name == set.name ? changed : s) };
     }
 
-    const examples: Record<SetType, string> = { addresses: "192.168.1.0/24\nfd00::/8", ports: "https\n8080/tcp", interfaces: "br0\nwg*" };
+    const examples: Record<SetType, string> = { addresses: "10.0.20.0/24\nfd00::/8", ports: "https\n8080/tcp", interfaces: "br0\neth*" };
     return (
         <EditDialog id={id} state={state} onDone={onDone} make={make} changed={[name, type, elements]}
                     title={set ? cockpit.format(_("Set $0"), set.name) : _("Add set")} label={set ? _("Save") : _("Add")}>

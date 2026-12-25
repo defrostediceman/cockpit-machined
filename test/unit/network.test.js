@@ -375,8 +375,8 @@ describe("what is typed into the dialog", () => {
     });
 
     test("routes", () => {
-        assert.deepEqual(parseRouteList("10.0.0.0/8 via 192.168.1.1, 10.9.0.0/16 ,, fd00::/8   via   fe80::1 "), [
-            { destination: "10.0.0.0/8", gateway: "192.168.1.1" },
+        assert.deepEqual(parseRouteList("10.0.0.0/8 via 192.0.2.1, 10.9.0.0/16 ,, fd00::/8   via   fe80::1 "), [
+            { destination: "10.0.0.0/8", gateway: "192.0.2.1" },
             { destination: "10.9.0.0/16", gateway: "" },
             { destination: "fd00::/8", gateway: "fe80::1" },
         ]);
@@ -384,9 +384,9 @@ describe("what is typed into the dialog", () => {
         // not a route without a gateway
         assert.equal(parseRouteList("10.0.0.0/8 192.168.1.1"), null);
         assert.equal(parseRouteList("10.0.0.0/8 via"), null);
-        assert.equal(parseRouteList("10.0.0.0/8 via 192.168.1.1 dev eth0"), null);
+        assert.equal(parseRouteList("10.0.0.0/8 via 192.0.2.1 dev eth0"), null);
         assert.equal(parseRouteList("10.0.0.0/8 dev eth0"), null);
-        const routes = [{ destination: "10.0.0.0/8", gateway: "192.168.1.1" }, { destination: "10.9.0.0/16", gateway: "" }];
+        const routes = [{ destination: "10.0.0.0/8", gateway: "192.0.2.1" }, { destination: "10.9.0.0/16", gateway: "" }];
         assert.deepEqual(parseRouteList(formatRouteList(routes)), routes);
     });
 
@@ -489,7 +489,7 @@ describe("what is typed into the dialog", () => {
         assert.deepEqual(wrong({ mtu: "65536" }), ["mtu"]);
         assert.deepEqual(wrong({ routes: "10.0.0.0/8 192.168.1.1" }), ["routes"]);
         assert.deepEqual(wrong({ routes: "10.0.0.0 via 192.168.1.1" }), ["routes"]);
-        assert.deepEqual(wrong({ routes: "10.0.0.0/8 via 192.168.1" }), ["routes"]);
+        assert.deepEqual(wrong({ routes: "10.0.0.0/8 via 192.0.2" }), ["routes"]);
         assert.deepEqual(wrong({ ports: "en p*1" }, null, "bridge"), ["ports"]);
         assert.deepEqual(wrong({ name: "100" }, "bridge", "bridge"), ["name"]);
         assert.deepEqual(wrong({ name: "enp1s0" }, "bridge", "bridge", ["enp1s0"]), ["name"]);
@@ -522,7 +522,7 @@ describe("what is typed into the dialog", () => {
         await assert.rejects(applyChanges([{ path: "/etc/systemd/system/x.service", content: "" }]),
                              /Not a file of systemd-networkd/);
         await assert.rejects(applyChanges([{ path: ETC + "/../system/x.service", content: "" }]), /Not a file of systemd-networkd/);
-        await assert.rejects(applyChanges([], { created: ["a'b"] }), /Not a name/);
+        await assert.rejects(applyChanges([], { created: ["a'b"] }), /Not a valid/);
         // none of this got as far as the host
         assert.deepEqual(stub.spawns, []);
         assert.deepEqual(stub.replaced, {});
@@ -748,7 +748,7 @@ describe("the outcome of a change", () => {
 
     test("an interface that was not made", () => {
         const outcome = linkOutcome([link("enp1s0")], expected({ created: true }));
-        assert.match(outcome.problem, /systemd-networkd did not make br0/);
+        assert.match(outcome.problem, /systemd-networkd did not create br0/);
         assert.equal(outcome.wait, true);
         // one that was there before and is gone is not the business of the change
         assert.deepEqual(linkOutcome([link("enp1s0")], expected()), { problem: null, wait: false });
@@ -769,7 +769,7 @@ describe("the outcome of a change", () => {
 
     test("the interface failed with the file", () => {
         assert.deepEqual(linkOutcome([bridge({ setupState: "failed" })], expected()),
-                         { problem: "br0 failed with these settings. The journal of systemd-networkd says why.", wait: false });
+                         { problem: "br0 failed with these settings. See the journal of systemd-networkd for details.", wait: false });
     });
 
     test("ports with a full name use the file for the ports", () => {
@@ -1208,14 +1208,14 @@ describe("changes on the host", () => {
     test("the name of an interface that is there cannot be used again", async () => {
         fakeHost([link("enp0s3")]);
         const { error } = await settle(saveLink("enp0s3", settings({ addresses: ["10.0.0.1/24"] }), "permanent", { kind: "bridge" }, "bridge"));
-        assert.equal(error.message, "There is an interface enp0s3 already");
+        assert.equal(error.message, "The interface enp0s3 already exists");
         assert.deepEqual(undoSteps(), []);
     });
 
     test("an interface that systemd-networkd refuses to make is undone", async () => {
         fakeHost([link("enp1s0", { networkFile: LIB + "/80-wired.network" })]);
         const { error, elapsed } = await settle(saveLink("br0", settings({ addresses: ["10.0.0.1/24"] }), "transient", { kind: "bridge" }, "bridge"));
-        assert.match(error.message, /systemd-networkd did not make br0/);
+        assert.match(error.message, /systemd-networkd did not create br0/);
         // it was given five seconds to show up
         assert.equal(elapsed, 7000);
         assert.deepEqual(undoSteps(), ["prepare", "undo"]);
@@ -1235,7 +1235,7 @@ describe("changes on the host", () => {
         host.reload = () => { host.links[0].setupState = "failed" };
         const { error, elapsed } = await settle(saveLink("enp1s0", settings({ addresses: ["10.0.0.5/24"], gateway: "192.168.1.1" }),
                                                          "permanent", null, ""));
-        assert.equal(error.message, "enp1s0 failed with these settings. The journal of systemd-networkd says why.");
+        assert.equal(error.message, "enp1s0 failed with these settings. See the journal of systemd-networkd for details.");
         assert.equal(elapsed, 3000);
         assert.deepEqual(undoSteps(), ["prepare", "undo"]);
     });
