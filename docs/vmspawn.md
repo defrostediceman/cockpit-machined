@@ -17,6 +17,8 @@ The "Virtual machines" page runs disk images with
   starts the VM again.
 - Edits vCPUs and memory.
 - Adds and removes disks: new empty disks, existing images or block devices.
+- Makes raw disks larger, and takes and restores
+  [snapshots](#snapshots) while the VM is shut off.
 - Switches networking between a tap interface on the host, a bridge of the
   host, QEMU user networking, and none.
 - Opens VNC and serial consoles, and ejects the CD.
@@ -25,7 +27,8 @@ The "Virtual machines" page runs disk images with
   `/run/spawnah/NAME/console` and `/run/spawnah/NAME/vnc`. Other VMs that
   this page did not start get a read-only console from the journal.
 - Shows guest IP addresses on a bridge.
-- Clones and deletes images, and makes them read-only.
+- Clones and deletes images, and makes them read-only. Deleting a VM also
+  deletes its snapshots.
 - Covers both system VMs and the logged-in user's.
 
 ## Virtual machines in other units
@@ -60,12 +63,31 @@ request even if the page is closed.
   shuts down later.
 - Force shut down cancels a pending shutdown or reboot.
 
+## Snapshots
+
+A snapshot is a copy of the image of a VM, its EFI variables, the state of its
+TPM, and the disks that this page made for it. Restoring puts all of them back.
+
+- The VM must be shut off, and cannot be started until the copy is complete.
+  The copy is made by a temporary unit, `cockpit-machined-storage-NAME.service`,
+  and is finished even if the page is closed.
+- On Btrfs, and on XFS with reflinks, a snapshot shares its data with the disk:
+  it takes no time, and only needs space for what changes later. Elsewhere,
+  such as on ext4, it is a full copy. The page refuses when less than 1 GiB
+  would stay free.
+- Restoring makes the copy first and then replaces the disks, so a restore that
+  fails leaves them as they were.
+- Disks from elsewhere on the host and block devices are not included. The
+  dialog names them. CPU, memory and network settings are not included either.
+- Snapshots are on the same host as the VM, so they are no backup.
+
 ## Files
 
 | Path | What |
 | --- | --- |
 | `/var/lib/machines` | Images |
 | `/var/lib/cockpit-machined` | New disks and cloud-init seeds |
+| `/var/lib/cockpit-machined/snapshots/NAME` | Snapshots |
 | `/etc/systemd/system/systemd-vmspawn@NAME.service.d` | Settings of a VM |
 | `/etc/systemd/network/50-cockpit-vm-NAME.network` | Bridge of a VM |
 
@@ -87,7 +109,7 @@ request even if the page is closed.
 ## Not done yet
 
 - The send key menu, storage pools, networks, more than one network
-  interface, snapshots and migration.
+  interface, snapshots of a running VM, and migration.
 - Consoles rely on `SYSTEMD_VMSPAWN_QEMU_EXTRA`, which systemd does not
   document. A systemd update may break them.
 - Importing a disk runs `systemd-import` as root directly, because Fedora's

@@ -23,6 +23,7 @@ import {
     type ExtraDisk, type VmNetwork,
     listBridges, networkdActive, vmAddDisk, vmConfigure, vmOwnsDisk, vmRemoveDisk,
 } from '../../machinedApi/engine';
+import { vmGrowDisk } from '../../machinedApi/vmstorage';
 
 const _ = cockpit.gettext;
 
@@ -30,7 +31,7 @@ const AfterShutdown = ({ machine } : { machine: Machine }) => machine.running &&
     <Alert variant="warning" isInline title={_("Changes will take effect after shutting down the VM")} />;
 
 /* A dialog with one action, which closes when that worked */
-const ActionDialog = ({ id, title, failure, action, actionLabel, danger, problem, onDone, children } : {
+export const ActionDialog = ({ id, title, failure, action, actionLabel, danger, problem, onDone, children } : {
     id: string,
     title: string,
     failure: string,
@@ -115,6 +116,31 @@ export const AddDiskDialog = ({ machine, onDone } : { machine: Machine, onDone: 
                                       placeholder={_("Raw or qcow2 image, or block device, on the host")}
                                       onChange={value => setPath(value ?? "")} />
                 </FormGroup>}
+        </ActionDialog>
+    );
+};
+
+/* "size" is in bytes */
+export const GrowDiskDialog = ({ machine, path, size, onDone } : { machine: Machine, path: string, size: number, onDone: () => void }) => {
+    const current = size / 1024 ** 3;
+    const [value, setValue] = useState(String(Math.ceil(current) + 10));
+    const problem = Number.isFinite(+value) && +value > current ? null : _("Enter a size larger than the current one");
+
+    return (
+        <ActionDialog id="vm-grow-disk-dialog" title={cockpit.format(_("Grow disk of $0"), machine.name)}
+                      failure={_("Disk could not be made larger")} actionLabel={_("Grow")} problem={problem} onDone={onDone}
+                      action={() => vmGrowDisk(machine.name, path, Math.round(+value * 1024) * 1024 ** 2)}>
+            <FormGroup label={_("Source")} hasNoPaddingTop>{path}</FormGroup>
+            <FormGroup label={_("Current size")} hasNoPaddingTop>{cockpit.format_bytes(size, { base2: true })}</FormGroup>
+            <FormGroup label={_("New size (GiB)")} fieldId="vm-grow-disk-size">
+                <TextInput id="vm-grow-disk-size" type="number" value={value}
+                           validated={problem ? "error" : "default"} onChange={(_ev, v) => setValue(v)} />
+                <HelperText>
+                    <HelperTextItem variant={problem ? "error" : "default"}>
+                        {problem ?? _("A disk cannot be made smaller again. Many cloud images use the new space at the next start; otherwise, extend the partition and file system in the virtual machine.")}
+                    </HelperTextItem>
+                </HelperText>
+            </FormGroup>
         </ActionDialog>
     );
 };

@@ -832,6 +832,21 @@ vm-check *args:
         host "the reboot stopped and started cmtest-alp, and its guest had shut down by itself" \
             "test \"\$(systemctl show -P InvocationID systemd-vmspawn@cmtest-alp)\" != $first && ! journalctl -a -u systemd-vmspawn@cmtest-alp -o cat --no-pager | grep -q 'Trying to halt qemu'"
         page talp2.mjs shut-down
+        page tdev.mjs adddisk
+        vm 'echo snapshot-1 | dd of=/var/lib/cockpit-machined/disks/cmtest-alp/disk1.raw conv=notrunc status=none' < /dev/null
+        page tsnap.mjs create
+        host "the snapshot has the image and the disk of cmtest-alp" \
+            's=$(echo /var/lib/cockpit-machined/snapshots/cmtest-alp/*Z) && cmp "$s/image" /var/lib/machines/cmtest-alp.raw && cmp "$s/disks/disk1.raw" /var/lib/cockpit-machined/disks/cmtest-alp/disk1.raw'
+        vm 'echo changed-2 | dd of=/var/lib/cockpit-machined/disks/cmtest-alp/disk1.raw conv=notrunc status=none' < /dev/null
+        page tdev.mjs run
+        page tsnap.mjs running
+        page talp2.mjs shut-down
+        host "cmtest-alp wrote to its image after the snapshot" '! cmp -s /var/lib/cockpit-machined/snapshots/cmtest-alp/*Z/image /var/lib/machines/cmtest-alp.raw'
+        page tsnap.mjs restore
+        host "the image and the disk are those of the snapshot again, and nothing is left over" \
+            's=$(echo /var/lib/cockpit-machined/snapshots/cmtest-alp/*Z) && cmp "$s/image" /var/lib/machines/cmtest-alp.raw && head -c 10 /var/lib/cockpit-machined/disks/cmtest-alp/disk1.raw | grep -qx snapshot-1 && ! ls -d /var/lib/machines/.cmtest-alp* /run/systemd/system/systemd-vmspawn@cmtest-alp.service.d 2>/dev/null | grep -q .'
+        page tsnap.mjs "remove grow create"
+        host "the image of cmtest-alp is larger" 'test "$(stat -c %s /var/lib/machines/cmtest-alp.raw)" = 5368709120'
         vm bash -s <<'EOF' || die "the unit for the disk of cmtest-alp could not be made"
     printf '[Service]\nType=exec\nDelegate=yes\nKillMode=mixed\nTimeoutStopSec=60\nRestart=always\nExecStart=/usr/bin/systemd-vmspawn --machine=cmtest-galp --image=/var/lib/machines/cmtest-alp.raw --ram=512M --keep-unit --tpm=no --secure-boot=no --pass-ssh-key=no --console=read-only\n' \
         > /etc/systemd/system/cmtest-g-alp.service && systemctl daemon-reload
@@ -850,7 +865,7 @@ vm-check *args:
             'test "$(systemctl show -P ActiveState cmtest-g-alp)" = inactive && l=$(losetup -rfP --show /var/lib/machines/cmtest-alp.raw) && udevadm settle && e=$(dumpe2fs -h $(blkid -t TYPE=ext4 -o device ${l}p*) 2>/dev/null); losetup -d $l; grep -q "^Filesystem state: *clean" <<< "$e" && ! grep -q needs_recovery <<< "$e"'
         vm 'rm -f /etc/systemd/system/cmtest-g-alp.service && systemctl daemon-reload' < /dev/null
         page talp2.mjs delete
-        host "cmtest-alp is gone with its disks and settings" '! ls -d /var/lib/machines/cmtest-alp* /etc/systemd/system/systemd-vmspawn@cmtest-alp.service.d /etc/systemd/network/50-cockpit-vm-cmtest-alp.network 2>/dev/null'
+        host "cmtest-alp is gone with its disks and settings" '! ls -d /var/lib/machines/cmtest-alp* /var/lib/cockpit-machined/snapshots/cmtest-alp /etc/systemd/system/systemd-vmspawn@cmtest-alp.service.d /etc/systemd/network/50-cockpit-vm-cmtest-alp.network 2>/dev/null'
         vm 'rm -f /run/systemd/network/10-cmtest-vmbr.* /run/systemd/network/50-vm-vt-unmanaged.network && networkctl reload && ip link del cmtest-vmbr' < /dev/null
 
         vm 'mkdir -p /run/cmtest && rm -f /run/cmtest/fu-key* && ssh-keygen -q -t ed25519 -N "" -f /run/cmtest/fu-key' < /dev/null

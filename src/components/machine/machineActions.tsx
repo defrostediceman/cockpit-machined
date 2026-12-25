@@ -37,6 +37,7 @@ import {
     machinePowerOff, machineReboot, machineStart, machineTerminate,
     validMachineName, vmPause, vmResume, vmVersionProblem,
 } from '../../machinedApi/engine';
+import { ownsImage, vmSnapshots } from '../../machinedApi/vmstorage';
 
 const _ = cockpit.gettext;
 
@@ -226,6 +227,7 @@ const DeleteDialog = ({ machine, isDetailsPage } : { machine: Machine, isDetails
     const hasDisks = machine.connectionName == "system" && isVm(machine);
     const [disks, setDisks] = useState<VmDiskFile[] | null>(hasDisks ? null : []);
     const [kept, setKept] = useState<string[]>([]);
+    const [snapshots, setSnapshots] = useState(0);
     const [error, setError] = useState<string | null>(null);
     const fsPath = machine.image?.fsPath;
 
@@ -236,6 +238,8 @@ const DeleteDialog = ({ machine, isDetailsPage } : { machine: Machine, isDetails
             setError(errorMessage(ex));
             setDisks([]);
         });
+        if (ownsImage(machine))
+            vmSnapshots(machine.name).then(found => setSnapshots(found.length), ex => console.warn("Failed to list snapshots:", errorMessage(ex)));
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
 
@@ -266,6 +270,10 @@ const DeleteDialog = ({ machine, isDetailsPage } : { machine: Machine, isDetails
                         ? fmt_to_fragments(_("The image at $0 contains the machine. It is deleted with all its data."), <code>{fsPath}</code>)
                         : _("The image contains the machine. It is deleted with all its data.")}
                 </p>
+                {snapshots > 0 &&
+                    <p id={`${id}-delete-snapshots`}>
+                        {cockpit.format(cockpit.ngettext("$0 snapshot is deleted as well.", "$0 snapshots are deleted as well.", snapshots), snapshots)}
+                    </p>}
                 {error &&
                     <Alert variant="warning" isInline title={_("The disks of this machine could not be listed; none of them is deleted")}>
                         {error}
