@@ -30,9 +30,32 @@ writable layer. Containers from other images get a full copy.
   private network and go with the host's. A container and a VM on the same
   bridge, such as one with a physical interface as its port, share that
   network.
+- Updates a container after its image was pulled again, and goes back to the
+  version from before. See [Updates](#updates).
 - Shows CPU and memory, settings, the journal and a shell.
 - Pulls an image again from its source, and prunes images with no
   containers.
+
+## Updates
+
+Pull an image again on the Images card to get its latest version. Containers
+that were made from it then show "Update available". This is for containers from
+OCI images; other containers are full copies and are updated from the inside.
+
+- **Update** creates the container again from the layers that its image has now,
+  with the same settings and volumes. The command and the environment variables
+  are settings too, so new defaults of the image are not taken over.
+- Data in volumes stays. Everything else that the container wrote stays with the
+  previous version, which is kept in `/var/lib/machines/.cockpit-previous`.
+- **Go back to previous version** swaps the two, with the data of each.
+- A container that ran is restarted. If it fails, or its unit has to restart it,
+  within six seconds, the version from before is put back.
+- One previous version is kept for each container, until the next update or
+  until you delete it. Its layers use disk space until then.
+
+An update is carried out on the host by a temporary unit,
+`cockpit-machined-update-NAME.service`, and is finished even if the page is
+closed.
 
 ## Containers in other units
 
@@ -55,8 +78,8 @@ policy keeps it out of `/var/lib/machines`.
 
 ## Not done yet
 
-- Pods, health checks, checkpoint and restore, commit, registry search and
-  auto-update.
+- Pods, health checks, checkpoint and restore, commit, registry search, and
+  looking for newer images or updating by itself.
 - Containers for the logged-in user. Only system containers can be created.
 - Editing a container's settings after creating it.
 - A private network for a container that runs a command instead of an OS. It

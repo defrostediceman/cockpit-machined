@@ -24,7 +24,7 @@ import { appState } from '../state';
 import { errorMessage } from '../helpers';
 import {
     type ContainerNetwork, type ContainerSettings, type DownloadSupport, type ImageVerification,
-    containerDelete, containerRename, containerSetNetwork, imageDelete, imageNameFor, isUrl, listBridges, validateContainerName,
+    containerDelete, containerForgetPrevious, containerGoBack, containerRename, containerSetNetwork, containerUpdate, imageDelete, imageNameFor, isUrl, listBridges, validateContainerName,
 } from '../machinedApi/containers';
 import { containerState } from './state';
 
@@ -73,6 +73,69 @@ function verificationHint(source: string, verify: ImageVerification): { text: st
         return { text: _("Checked against the SHA256SUMS file next to the archive. That file comes from the same server: it shows that the download is complete, not where it comes from."), warning: true };
     return { text: _("The download is not checked"), warning: true };
 }
+
+/* Another version of a container: that of its image now, or the one from before */
+export const ContainerVersionModal = ({ container, image, action }: {
+    container: Machine,
+    image: string,
+    action: "update" | "back" | "forget",
+}) => {
+    const Dialogs = useDialogs();
+    const texts = {
+        update: {
+            title: _("Update $0?"),
+            confirm: _("Update"),
+            failure: _("Failed to update container $0"),
+            run: () => containerUpdate(container, image),
+        },
+        back: {
+            title: _("Go back to the previous version of $0?"),
+            confirm: _("Go back"),
+            failure: _("Failed to go back to the previous version of container $0"),
+            run: () => containerGoBack(container),
+        },
+        forget: {
+            title: _("Delete the previous version of $0?"),
+            confirm: _("Delete"),
+            failure: _("Failed to delete the previous version of container $0"),
+            run: () => containerForgetPrevious(container),
+        },
+    }[action];
+    const volumes = containerState.store.containers[container.name]?.volumes ?? [];
+
+    return (
+        <Modal isOpen id="container-version-dialog" position="top" variant="small" onClose={Dialogs.close}>
+            <ModalHeader title={cockpit.format(texts.title, container.name)} {...(action == "forget" && { titleIconVariant: "warning" })} />
+            <ModalBody>
+                {action == "update" && <>
+                    <p>{cockpit.format(_("The container is created again from the current version of the image $0. Its settings stay the same, including the command and environment variables."), image)}</p>
+                    <Alert isInline variant="warning" title={_("Only data in volumes is carried over")}>
+                        {volumes.length > 0
+                            ? <List isPlain>{volumes.map(v => <ListItem key={v.containerPath}>{v.containerPath}</ListItem>)}</List>
+                            : _("This container has no volumes.")}
+                    </Alert>
+                    <p>
+                        {containerState.store.previous.includes(container.name)
+                            ? _("The current version is kept with all its data, so that you can go back. It replaces the previous version that is kept now.")
+                            : _("The current version is kept with all its data, so that you can go back.")}
+                    </p>
+                </>}
+                {action == "back" &&
+                    <p>{_("The container gets the version and the data that it had before the update. Data in volumes stays as it is. The current version is kept in turn.")}</p>}
+                {action == "forget" &&
+                    <p>{_("The version from before the update is deleted with its data, and you cannot go back to it. The container itself does not change.")}</p>}
+                {action != "forget" && container.running && <p>{_("The container is restarted.")}</p>}
+            </ModalBody>
+            <ModalFooter>
+                <Button id="btn-ctr-version" variant={action == "forget" ? "danger" : "primary"}
+                        onClick={() => { Dialogs.close(); runAction(texts.failure, container, texts.run) }}>
+                    {texts.confirm}
+                </Button>
+                <Button variant="link" onClick={Dialogs.close}>{_("Cancel")}</Button>
+            </ModalFooter>
+        </Modal>
+    );
+};
 
 export const ImagePullModal = () => {
     const Dialogs = useDialogs();

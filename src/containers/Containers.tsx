@@ -40,11 +40,11 @@ import { hasWebgl2, isActive } from '../helpers';
 import { machinePowerOff, machineReboot } from '../machinedApi/engine';
 import {
     type ContainerSettings,
-    containerForceStop, containerLogsChannel, containerRestart, containerShellChannel, containerStart, containerStop,
+    canUpdate, containerForceStop, containerLogsChannel, containerRestart, containerShellChannel, containerStart, containerStop,
     hasShell, hasUnit, quoteWords, unitOf,
 } from '../machinedApi/containers';
 import { containerState } from './state';
-import { ContainerDeleteModal, ContainerNetworkModal, ContainerRenameModal, runAction } from './dialogs';
+import { ContainerDeleteModal, ContainerNetworkModal, ContainerRenameModal, ContainerVersionModal, runAction } from './dialogs';
 import { ImageRunModal } from './ImageRunModal';
 import { Owner, sortRows } from './util';
 
@@ -121,6 +121,24 @@ const ContainerActions = ({ container }: { container: Machine }) => {
                 {_("Rename")}
             </DropdownItem>,
         );
+    }
+
+    const { store } = containerState;
+    const image = store.containers[container.name]?.image;
+    if (image && canUpdate(container, store)) {
+        const version = (action: "update" | "back" | "forget", label: string) =>
+            <DropdownItem key={action}
+                          onClick={() => Dialogs.show(<ContainerVersionModal container={container} image={image} action={action} />)}>
+                {label}
+            </DropdownItem>;
+        const versions = [
+            ...(store.outdated.includes(container.name) ? [version("update", _("Update"))] : []),
+            ...(store.previous.includes(container.name)
+                ? [version("back", _("Go back to previous version")), version("forget", _("Delete previous version"))]
+                : []),
+        ];
+        if (versions.length > 0)
+            actions.push(<Divider key="separator-version" />, ...versions);
     }
 
     if (container.image) {
@@ -399,6 +417,8 @@ function renderRow(container: Machine): ListingTableRowProps {
                         </Badge>
                         {failedRun(container) &&
                             <Badge isRead className="ct-badge-container-unhealthy">{_("Failed")}</Badge>}
+                        {canUpdate(container, containerState.store) && containerState.store.outdated.includes(container.name) &&
+                            <Badge isRead className="ct-badge-container-outdated">{_("Update available")}</Badge>}
                     </LabelGroup>
                 ),
                 sortKey: String(STATES.indexOf(state)),

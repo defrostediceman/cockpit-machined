@@ -48,6 +48,11 @@
     color: var(--pf-t--global--text--color--status--on-info--default);
 }
 
+.ct-badge-container-outdated {
+    background-color: var(--pf-t--global--color--status--info--default);
+    color: var(--pf-t--global--text--color--status--on-info--default);
+}
+
 .ct-badge-container-unhealthy {
     background-color: var(--pf-t--global--border--color--status--danger--default);
     color: var(--pf-t--global--text--color--status--on-danger--default);

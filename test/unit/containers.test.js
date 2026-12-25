@@ -16,7 +16,7 @@ import cockpit from 'cockpit';
 
 import {
     SHELL_PROGRAM, shellMessages,
-    checkPorts, containerCreate, containerDelete, containerSetNetwork, containerShellChannel, withNetwork, defaultSettings, emptyStore,
+    canUpdate, checkPorts, containerCreate, containerDelete, containerForgetPrevious, containerRename, containerSetNetwork, containerShellChannel, withNetwork, defaultSettings, emptyStore,
     cancelDownload, downloadFailure, forgetDownload, formatDropin, formatSettings, hasShell, imageDelete, imageNameFor,
     iniLines, isContainer, isImage, parseDownloads, readDownloads, startDownload,
     parseDropin, parseIni, parseListeners, parsePullHelp, parseSettings, parseStoreListing, portProblems, quoteWord,
@@ -1079,6 +1079,25 @@ describe("with files", () => {
             assert.equal(isContainer(tree("web"), store), true);
         });
 
+        test("containers whose image has other layers now, and those with an earlier version", async () => {
+            layered("alpine", ["aaa", "bbb"]);
+            layered("web", ["aaa", "bbb"]);
+            layered("old", ["aaa", "zzz"]);
+            layered("lost", ["aaa"]);
+            fs.mkdirSync(machines("web.mstack/rw"), { recursive: true });
+            fs.mkdirSync(machines(".cockpit-previous/web.mstack/rw"), { recursive: true });
+            for (const [name, image] of [["web", "alpine"], ["old", "alpine"], ["lost", "gone"], ["none", "alpine"]])
+                write(nspawn(name + ".nspawn"), `# cockpit-machined-image=${image}\n[Exec]\nBoot=yes\n`);
+
+            const store = await readContainerStore();
+            assert.equal(store.readable, true);
+            assert.deepEqual(store.outdated, ["old"]);
+            assert.deepEqual(store.previous, ["web"]);
+            assert.equal(canUpdate({ ...tree("old"), image: { type: "mstack" } }, store), true);
+            assert.equal(canUpdate({ ...tree("old"), image: { type: "directory" } }, store), false);
+            assert.equal(canUpdate({ ...tree("other"), image: { type: "mstack" } }, store), false);
+        });
+
         test("empty directories make an empty listing that can be relied on", async () => {
             const store = await readContainerStore();
             assert.equal(store.readable, true);
@@ -1379,6 +1398,32 @@ describe("with files", () => {
             ];
             assert.deepEqual(order, [...order].sort((a, b) => a - b));
             assert.equal(order.includes(-1), false);
+        });
+
+        test("the layers of an earlier version stay with it, and go with it", { skip: !flock }, async () => {
+            layered("alpine", ["aaa"]);
+            container("web");
+            container("db");
+            fs.mkdirSync(machines(".cockpit-previous"));
+            fs.renameSync(machines("db.mstack"), machines(".cockpit-previous/web.mstack"));
+            fs.rmSync(nspawn("db.nspawn"));
+
+            await containerRename(tree("web"), "www");
+            assert.deepEqual(fs.readdirSync(machines(".cockpit-previous")), ["www.mstack"]);
+            fs.mkdirSync(machines(".oci-sha256:unused"));
+            container("x");
+            await containerDelete(tree("x"));
+            assert.deepEqual(trees(), [".cockpit-previous", ".oci-sha256:aaa", ".oci-sha256:db", ".oci-sha256:web", "alpine.mstack", "www.mstack"]);
+
+            await containerForgetPrevious(tree("www"));
+            assert.deepEqual(trees(), [".cockpit-previous", ".oci-sha256:aaa", ".oci-sha256:web", "alpine.mstack", "www.mstack"]);
+        });
+
+        test("a container goes with its earlier version", { skip: !flock }, async () => {
+            container("web");
+            fs.mkdirSync(machines(".cockpit-previous/web.mstack/rw"), { recursive: true });
+            await containerDelete(tree("web"));
+            assert.deepEqual(fs.readdirSync(machines(".cockpit-previous")), []);
         });
 
         test("a container that runs after all keeps everything", async () => {
