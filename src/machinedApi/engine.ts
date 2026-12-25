@@ -20,6 +20,7 @@ import { errorMessage, errorName, isVm, logDebug } from '../helpers';
 import { call, get, getAll, known, machined, num, str, systemd } from './client';
 import { forceStopUnit, guestRank, guestUnitOf, guestUsesImage, isMachineScope, listGuestUnits, restartUnit, stopUnit } from './guestunits';
 import { GONE, NO_REACTION, STILL_ACTIVE, cancelVmPower, runVmPower } from './vmpower';
+import { ownsImage, vmSnapshotsForget } from './vmstorage';
 
 const _ = cockpit.gettext;
 
@@ -964,6 +965,8 @@ export async function imageRemove(machine: Machine, disks: string[] = []): Promi
     if (system) {
         await setAutostart(machine, "vmspawn", false).catch(ex => logDebug("nothing to disable", ex));
         await vmForget(machine.name);
+        if (ownsImage(machine))
+            await vmSnapshotsForget(machine.name);
         const kept = await removeVmDiskFiles(machine.name, disks);
         // machined removes the EFI variables, but not the TPM state
         if (machine.image?.type == "raw" && machine.image.fsPath?.startsWith("/var/lib/machines/"))

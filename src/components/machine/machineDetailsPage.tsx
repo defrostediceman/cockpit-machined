@@ -33,13 +33,15 @@ import { appState } from '../../state';
 import { errorMessage, hasWebgl2, isVm, machineId, rephraseUI } from "../../helpers";
 import {
     getAutostart, getDiskSizes, getVmNeighbors, getVmSettings, machineShellChannel, networkdActive, setAutostart,
-    vmConfigure, vmConsoleChannel, vmSerialChannel, vmVncPath,
+    vmConfigure, vmConsoleChannel, vmOwnsDisk, vmSerialChannel, vmVncPath,
     type DiskSize, type ExtraDisk, type VmLink, type VmNetwork,
 } from '../../machinedApi/engine';
+import { ownsImage } from '../../machinedApi/vmstorage';
 import { MachineStateLabel } from '../common/stateIcon.jsx';
-import { AddDiskDialog, RemoveDiskDialog, VmNetworkDialog, bridgeLabel, networkLabels } from './vmDeviceDialogs.jsx';
+import { AddDiskDialog, GrowDiskDialog, RemoveDiskDialog, VmNetworkDialog, bridgeLabel, networkLabels } from './vmDeviceDialogs.jsx';
 import { VmResourceDialog } from './vmResourceDialog.jsx';
 import { VncConsole } from './VncConsole.jsx';
+import { SnapshotsCard } from './vmSnapshots.jsx';
 import {
     MachineActions, ProblemAlert, accessProblem, machineResourceId, startMachine, vmConfigProblem,
 } from './machineActions.jsx';
@@ -438,6 +440,8 @@ const DisksCard = ({ machine } : { machine: Machine }) => {
     // only for what "Run" starts, and as the system configuration
     const canEdit = vm && !!image && machine.connectionName == "system";
     const blocked = vmConfigProblem() !== null;
+    // systemd-machined does not announce that an image has grown
+    const imageSize = (image?.fsPath && ownsImage(machine) ? sizes[image.fsPath]?.capacity : null) ?? image?.capacity ?? null;
 
     const load = () => {
         if (!vm)
@@ -445,7 +449,7 @@ const DisksCard = ({ machine } : { machine: Machine }) => {
         getVmSettings(machine).then(s => {
             setCdrom(s.cdrom);
             setDisks(s.disks);
-            return getDiskSizes(s.disks.map(d => d.path)).then(setSizes);
+            return getDiskSizes([...(image?.fsPath && ownsImage(machine) ? [image.fsPath] : []), ...s.disks.map(d => d.path)]).then(setSizes);
         }, ex => console.warn("Failed to get VM settings:", errorMessage(ex)));
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -465,6 +469,12 @@ const DisksCard = ({ machine } : { machine: Machine }) => {
         setEjecting(false);
         load();
     }
+
+    const growButton = (buttonId: string, path: string, size: number) =>
+        <Button id={buttonId} variant="secondary" size="sm" isDisabled={!!machine.running}
+                onClick={() => Dialogs.show(<GrowDiskDialog machine={machine} path={path} size={size} onDone={load} />)}>
+            {_("Grow")}
+        </Button>;
 
     const ejectButton = canEdit &&
         <Button id={`${id}-eject`} variant="secondary" size="sm" isLoading={ejecting} isDisabled={ejecting || blocked}
@@ -491,10 +501,13 @@ const DisksCard = ({ machine } : { machine: Machine }) => {
                                   columns: [
                                       { title: rephraseUI("imageTypes", image.type) },
                                       { title: image.usage !== null ? cockpit.format_bytes(image.usage, { base2: true }) : "" },
-                                      { title: image.capacity !== null ? cockpit.format_bytes(image.capacity, { base2: true }) : "" },
+                                      { title: imageSize !== null ? cockpit.format_bytes(imageSize, { base2: true }) : "" },
                                       { title: <span id={`${id}-image-read-only`}>{image.readOnly ? _("Read-only") : _("Writeable")}</span> },
                                       { title: <span id={`${id}-image-path`}>{image.fsPath ?? ""}</span> },
-                                      { title: "" },
+                                      {
+                                          title: ownsImage(machine) && image.fsPath && imageSize !== null &&
+                                              growButton(`${id}-image-grow`, image.fsPath, imageSize)
+                                      },
                                   ],
                                   props: { key: "image" },
                               }]
@@ -525,12 +538,16 @@ const DisksCard = ({ machine } : { machine: Machine }) => {
                                   { title: _("Writeable") },
                                   { title: <span id={`${id}-disk-${index}-path`}>{disk.path}</span> },
                                   {
-                                      title: canEdit &&
+                                      title: canEdit && <>
+                                          {ownsImage(machine) && disk.format == "raw" && vmOwnsDisk(machine.name, disk) && sizes[disk.path] &&
+                                              growButton(`${id}-disk-${index}-grow`, disk.path, sizes[disk.path].capacity)}
+                                          {" "}
                                           <Button id={`${id}-disk-${index}-remove`} variant="secondary" size="sm"
                                                   isDisabled={blocked}
                                                   onClick={() => Dialogs.show(<RemoveDiskDialog machine={machine} disk={disk} onDone={load} />)}>
                                               {_("Remove")}
                                           </Button>
+                                      </>
                                   },
                               ],
                               props: { key: disk.arg },
@@ -657,6 +674,7 @@ export const MachineDetailsPage = ({ machine } : { machine: Machine }) => {
                         <UsageCard machine={machine} />
                         <ConsoleCard machine={machine} />
                         <DisksCard machine={machine} />
+                        <SnapshotsCard machine={machine} />
                         <NetworksCard machine={machine} />
                     </Gallery>
                 </PageSection>
