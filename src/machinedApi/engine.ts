@@ -316,7 +316,8 @@ const NO_CONSOLES: Consoles = { vnc: null, serial: null };
  * "console" is the console of the VM as a byte stream, with some scrollback,
  * and "vnc" a VNC server when the VM has a display.  That comes up a moment
  * after the machine registers, so a VM is asked again for a while after it
- * started.
+ * started.  The units that "spawnah export" writes run without spawnah: they
+ * have the VNC server in a runtime directory of their own, and no console.
  */
 const SPAWNAH_SETTLE_US = 60 * 1e6;
 const spawnahConsoles = new Map<string, Consoles>();
@@ -329,10 +330,11 @@ export async function getSpawnahConsoles(name: string, key: string, started: num
         return NO_CONSOLES;
 
     const dir = `/run/spawnah/${name}`;
+    const exported = `/run/vmspawn-${name}/vnc`;
     let found: string[];
     try {
         const out = await cockpit.spawn(["sh", "-c", 'for f; do [ -S "$f" ] && echo "$f"; done; true', "-",
-            `${dir}/vnc`, `${dir}/console`], { superuser: "require", err: "ignore" });
+            `${dir}/vnc`, exported, `${dir}/console`], { superuser: "require", err: "ignore" });
         found = out.split("\n");
     } catch (ex) {
         // expected without administrative access
@@ -340,7 +342,7 @@ export async function getSpawnahConsoles(name: string, key: string, started: num
         return NO_CONSOLES;
     }
     const consoles = {
-        vnc: found.includes(`${dir}/vnc`) ? `${dir}/vnc` : null,
+        vnc: [`${dir}/vnc`, exported].find(path => found.includes(path)) ?? null,
         serial: found.includes(`${dir}/console`) ? `${dir}/console` : null,
     };
     if (consoles.vnc || Date.now() * 1000 - started > SPAWNAH_SETTLE_US)

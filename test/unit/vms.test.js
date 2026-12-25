@@ -1211,7 +1211,12 @@ describe("the consoles of spawnah", () => {
         await getSpawnahConsoles("ref-a", "k1", started);
         assert.equal(stub.spawns.length, 2, "asked again after VNC was found");
         assert.equal(stub.spawns[0].options.superuser, "require");
-        assert.deepEqual(stub.spawns[0].argv.slice(-2), ["/run/spawnah/ref-a/vnc", "/run/spawnah/ref-a/console"]);
+        assert.deepEqual(stub.spawns[0].argv.slice(-3), ["/run/spawnah/ref-a/vnc", "/run/vmspawn-ref-a/vnc", "/run/spawnah/ref-a/console"]);
+    });
+
+    test("the display of a VM in a unit that spawnah exported is found", async () => {
+        stub.onSpawn(() => "/run/vmspawn-ref-e/vnc\n");
+        assert.deepEqual(await getSpawnahConsoles("ref-e", "k5", 0), { vnc: "/run/vmspawn-ref-e/vnc", serial: null });
     });
 
     test("a VM that has run for a while without VNC is not asked again", async () => {
@@ -1231,8 +1236,8 @@ describe("the consoles of spawnah", () => {
 
     test("the check lists only sockets", async () => {
         stub.onSpawn(() => "");
-        await getSpawnahConsoles("ref-d", "k5", 0);
-        const argv = stub.spawns[0].argv.slice(0, -2);
+        await getSpawnahConsoles("ref-d", "k6", 0);
+        const argv = stub.spawns[0].argv.slice(0, -3);
         const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cmtest-spawnah-"));
         try {
             fs.writeFileSync(path.join(dir, "vnc"), "not a socket");
