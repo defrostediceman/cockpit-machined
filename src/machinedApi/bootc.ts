@@ -20,6 +20,8 @@ export interface Version {
     built: number | null,
     digest: string | null,
     architecture: string | null,
+    // its OSTree commit, on a host that uses OSTree
+    commit: string | null,
     pinned: boolean,
     // a restart alone does not switch to it
     downloadOnly: boolean,
@@ -52,6 +54,7 @@ function parseVersion(entry: unknown): Version | null {
         built: Number.isNaN(built) ? null : built,
         digest: text(image.imageDigest),
         architecture: text(image.architecture),
+        commit: text(object(object(entry).ostree).checksum),
         pinned: object(entry).pinned === true,
         downloadOnly: object(entry).downloadOnly === true,
     };
@@ -94,14 +97,18 @@ const TRANSPORTS: Record<string, string> = {
  * when a part of it was downloaded before.  The credentials are where bootc
  * looks for its own.
  */
-export const CHECK = `
-set -eu
-f=$(mktemp)
-trap 'rm -f "$f"' EXIT
+const AUTH = `
 set -- "$1"
 for a in /run/ostree/auth.json /etc/ostree/auth.json /usr/lib/ostree/auth.json; do
     if [ -e "$a" ]; then set -- --authfile "$a" "$1"; break; fi
 done
+`;
+
+export const CHECK = `
+set -eu
+f=$(mktemp)
+trap 'rm -f "$f"' EXIT
+${AUTH}
 timeout 60 skopeo inspect --raw "$@" > "$f"
 sha256sum < "$f" | cut -d' ' -f1
 cat "$f"
@@ -124,6 +131,37 @@ export function digestsOf(output: string, architecture: string | null): string[]
     return digests;
 }
 
+/* With OSTree, an image that was installed from the storage of podman has
+ * another manifest there than in the registry, and so another digest.  Like
+ * bootc, go by the digest of the configuration then, which stays the same.
+ * Prints the one in the registry and then that of each commit.
+ */
+export const IMAGE_IDS = `
+set -eu
+f=$(mktemp)
+trap 'rm -f "$f"' EXIT
+image=$1
+shift
+for commit; do
+    ostree --repo=/ostree/repo show --print-metadata-key=ostree.manifest "$commit" 2>/dev/null |
+        sed -n 's/.*"config":{[^}]*"digest":"\\(sha256:[0-9a-f]*\\)".*/\\1/p' > "$f"
+    echo "$commit $(cat "$f")"
+done
+set -- "$image"
+${AUTH}
+timeout 60 skopeo inspect --raw --config "$@" > "$f"
+echo "registry sha256:$(sha256sum < "$f" | cut -d' ' -f1)"
+`;
+
+async function sameImage(image: string, versions: (Version | null)[]): Promise<Version | null> {
+    const commits = versions.flatMap(v => v?.commit ? [v.commit] : []);
+    if (commits.length == 0)
+        return null;
+    const output = await cockpit.spawn(["sh", "-c", IMAGE_IDS, "sh", image, ...commits], { err: "message", superuser: "require" });
+    const ids = Object.fromEntries(output.split("\n").map(line => line.split(" ")));
+    return versions.find(v => v?.commit && ids[v.commit] && ids[v.commit] == ids.registry) ?? null;
+}
+
 export type Found = "current" | "staged" | "previous" | "available";
 
 export async function checkForUpdate(host: HostImage): Promise<Found> {
@@ -134,12 +172,11 @@ export async function checkForUpdate(host: HostImage): Promise<Found> {
         throw new Error(_("This host does not follow an image that can be checked for updates"));
     const digests = digestsOf(await cockpit.spawn(["sh", "-c", CHECK, "sh", prefix + image], { err: "message", superuser: "require" }),
                               architecture ?? null);
-    const is = (version: Version | null) => !!version?.digest && digests.includes(version.digest);
-    if (is(host.staged))
-        return "staged";
-    if (is(host.booted))
-        return "current";
-    return is(host.rollback) ? "previous" : "available";
+    const versions = [host.staged, host.booted, host.rollback];
+    const found = versions.find(v => v?.digest && digests.includes(v.digest)) ?? await sameImage(prefix + image, versions);
+    if (!found)
+        return "available";
+    return found == host.staged ? "staged" : found == host.booted ? "current" : "previous";
 }
 
 /*
@@ -270,10 +307,11 @@ export interface AutoUpdate {
  * Hosts replace that, for example to only download.
  */
 export function restartsHost(execStart: string): boolean | null {
-    const commands = [...execStart.matchAll(/argv\[\]=(.*?) ;/g)].map(m => m[1]);
-    if (commands.some(c => /\bbootc (upgrade|update|switch)\b.* --apply\b/.test(c) || /\b(reboot|soft-reboot|kexec)\b/.test(c)))
+    const commands = [...execStart.matchAll(/argv\[\]=(.*?) ;/g)].map(m => m[1].split(" "));
+    const isUpdate = ([program, action]: string[]) => /(^|\/)bootc$/.test(program) && ["upgrade", "update"].includes(action);
+    if (commands.some(c => (isUpdate(c) && c.includes("--apply")) || c.some(word => /^(reboot|soft-reboot|kexec)$/.test(word))))
         return true;
-    return commands.length > 0 && commands.every(c => /^\S*\bbootc (upgrade|update)( --?[a-z-]+)*$/.test(c)) ? false : null;
+    return commands.length > 0 && commands.every(isUpdate) ? false : null;
 }
 
 const properties = (output: string): Record<string, string> => Object.fromEntries(

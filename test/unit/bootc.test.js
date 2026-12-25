@@ -16,7 +16,7 @@ import { afterEach, beforeEach, describe, test } from 'node:test';
 
 import {
     AUTO_OFF, AUTO_ON, CHECK, NOT_WAITING, READ_JOB, UPDATE,
-    checkForUpdate, digestsOf, parseAutoUpdate, parseJob, parseStatus, previousIsNewer, restartHost, restartsHost, setAutoUpdate, setRollback,
+    checkForUpdate, digestsOf, IMAGE_IDS, parseAutoUpdate, parseJob, parseStatus, previousIsNewer, restartHost, restartsHost, setAutoUpdate, setRollback,
 } from '../../src/machinedApi/bootc.ts';
 
 const stub = globalThis.cockpitStub;
@@ -57,6 +57,7 @@ describe("the versions", () => {
             built: Date.UTC(2026, 11, 25, 14, 49, 27, 542),
             digest: A,
             architecture: "amd64",
+            commit: null,
             pinned: false,
             downloadOnly: false,
         });
@@ -116,6 +117,25 @@ describe("checking for updates", () => {
         assert.equal(stub.spawns[0].argv.at(-1), "docker://registry.example.org/os:45");
     });
 
+    test("with OSTree, goes by the configuration of the image too", async () => {
+        const ids = { c1: A, c2: B, c3: "" };
+        const ostree = checksum => ({ composefs: null, ostree: { checksum, deploySerial: 0, stateroot: "default" } });
+        const found = async (registry, more = {}) => {
+            stub.onSpawn(argv => argv[2] == CHECK
+                ? plain(C)
+                : argv[2] == IMAGE_IDS
+                    ? argv.slice(5).map(c => `${c} ${ids[c]}\n`)
+                            .join("") + `registry ${registry}\n`
+                    : undefined);
+            return await checkForUpdate(parseStatus(status({ booted: entry(A, null, ostree("c1")), rollback: entry(B, null, ostree("c2")), ...more })));
+        };
+        assert.equal(await found(A), "current");
+        assert.equal(await found(B), "previous");
+        assert.equal(await found(C), "available");
+        assert.equal(await found(B, { staged: entry(B, null, ostree("c2")), rollback: null }), "staged");
+        assert.equal(await found("", { booted: entry(A, null, ostree("c3")), rollback: null }), "available");
+    });
+
     test("follows the image that was switched to", async () => {
         const staged = entry(B, null);
         staged.image.image.image = "registry.example.org/other:1";
@@ -161,6 +181,19 @@ describe("the scripts", () => {
         assert.deepEqual(digestsOf(stdout, null), ["sha256:" + crypto.createHash("sha256").update(manifest)
                 .digest("hex")]);
         assert.match(calls()[0], /^inspect --raw (--authfile \S+ )?docker:\/\/img$/);
+    });
+
+    test("the image IDs come from the commits and from the registry", () => {
+        const config = '{"os":"linux"}';
+        tool("skopeo", `echo "$*" >> "$DIR/calls"; printf %s '${config}'`);
+        const manifest = `{"schemaVersion":2,"config":{"mediaType":"x","digest":"${B}","size":5},"layers":[{"digest":"${A}"}]}`;
+        tool("ostree", `[ "$4" = c1 ] || exit 1; echo "'"'${manifest}'"'"`);
+        const { stdout, status } = run(IMAGE_IDS, "docker://img", "c1", "c2");
+        assert.equal(status, 0);
+        const id = crypto.createHash("sha256").update(config)
+                .digest("hex");
+        assert.equal(stdout, `c1 ${B}\nc2 \nregistry sha256:${id}\n`);
+        assert.match(calls()[0], /^inspect --raw --config (--authfile \S+ )?docker:\/\/img$/);
     });
 
     test("the check fails with what skopeo says", () => {
@@ -254,6 +287,8 @@ describe("automatic updates", () => {
         assert.equal(restartsHost(exec("/usr/bin/bootc upgrade --quiet") + " ; " + exec("/usr/bin/systemctl reboot")), true);
         assert.equal(restartsHost(exec("/usr/local/bin/update")), null);
         assert.equal(restartsHost(""), null);
+        assert.equal(restartsHost(exec("/bin/sh -c 'bootc upgrade; reboot'")), null);
+        assert.equal(restartsHost(exec("/usr/bin/bootc switch other")), null);
     });
 
     test("the state of the timer", () => {
