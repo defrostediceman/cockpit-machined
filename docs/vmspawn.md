@@ -24,8 +24,9 @@ The "Virtual machines" page runs disk images with
 - Opens VNC and serial consoles, and ejects the CD.
 - Opens the consoles of VMs that
   [spawnah](https://github.com/defrostediceman/spawnah) runs, from
-  `/run/spawnah/NAME/console` and `/run/spawnah/NAME/vnc`. Other VMs that
-  this page did not start get a read-only console from the journal.
+  `/run/spawnah/NAME/console` and `/run/spawnah/NAME/vnc`, and the display of
+  VMs in units from `spawnah export`, from `/run/vmspawn-NAME/vnc`. Other VMs
+  that this page did not start get a read-only console from the journal.
 - Shows guest IP addresses on a bridge.
 - Clones and deletes images, and makes them read-only. Deleting a VM also
   deletes its snapshots.
