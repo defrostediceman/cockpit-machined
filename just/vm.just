@@ -1028,6 +1028,7 @@ vm-check *args:
             'ip -br addr show cmtest-cx0 | grep 172.31.229.1/24 | grep -q 172.31.228.1/24 && ls /etc/systemd/network/30-cmtest-cx.network.d/50-local.conf >/dev/null && ! ls /var/lib/extensions.mutable/etc/systemd/network/30-cmtest-cx.network 2>/dev/null'
         vm 'echo "# local" >> /etc/systemd/network/30-cmtest-cx.network' < /dev/null
         page tnetw.mjs changedfile
+        vm 'ip link del cmtest-cx0' < /dev/null
     }
 
     units() {

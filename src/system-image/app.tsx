@@ -41,7 +41,7 @@ const JOB_INTERVAL = 1500;
 
 superuser.reload_page_on_change();
 
-function useHostImage() {
+function useHostImage(allowed: boolean | null) {
     const [host, setHost] = useState<HostImage | null>(null);
     const [auto, setAuto] = useState<AutoUpdate | null>(null);
     const [job, setJob] = useState<Job | null>(null);
@@ -89,11 +89,14 @@ function useHostImage() {
         }
     }, []);
 
+    // bootc only answers administrators, and whether this is one is not known at first
     useEffect(() => {
+        if (!allowed)
+            return;
         refresh();
         const timer = window.setInterval(() => { if (!cockpit.hidden) refresh(); }, REFRESH_INTERVAL);
         return () => window.clearInterval(timer);
-    }, [refresh]);
+    }, [refresh, allowed]);
 
     // the progress of an update, and the versions once it has ended
     const running = job?.state == "running";
@@ -328,7 +331,7 @@ const SystemImagePage = ({ host, auto, job, problem, refresh }: {
 
 export const SystemImageApp = () => {
     useEvent(superuser, "changed");
-    const { host, auto, job, problem, refresh } = useHostImage();
+    const { host, auto, job, problem, refresh } = useHostImage(superuser.allowed);
 
     if (!host) {
         return (
