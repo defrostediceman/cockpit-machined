@@ -1,7 +1,7 @@
 // Downloads of images that go on when the page is closed, and are on the page again when it is opened.
 // just vm-check holds the lock of downloads from the host, so that they wait while the page goes away.
 // Steps (CMTEST_STEPS): start waiting cancel look delete
-import { start, steps } from './lib.mjs';
+import { hostHas, start, steps } from './lib.mjs';
 const t = await start('machined/containers');
 const { f } = t;
 const IMG = 'cmtest-bg'; const SLOW = 'cmtest-bgc';
@@ -40,6 +40,8 @@ await steps(t, 'pullbg', {
         await showImages();
         await irow(IMG).waitFor({ timeout: 20000 });
         await pending(IMG).waitFor({ state: 'detached', timeout: 10000 });
+        // the page looks for downloads that have ended every ten seconds
+        await hostHas(f, ['test', '!', '-e', '/run/cockpit-machined/downloads/' + IMG]);
         return await irow(IMG).locator('tr').first().innerText();
     },
     cancel: async () => {

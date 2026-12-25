@@ -914,13 +914,16 @@ vm-check *args:
         echo "ok        cmtest-fu has a seed for root only, called CIDATA, with anna and the hash of her password"
         page tfirst.mjs address
         ssh="ssh -q -i /run/cmtest/fu-key -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o BatchMode=yes -o ConnectTimeout=5"
-        address=
-        for i in $(seq 60); do
-            for a in $(cat "$harness/first-ip.txt") $(vm 'networkctl status vt-cmtest-fu --no-pager 2>/dev/null' < /dev/null | sed -n 's/.* \([0-9][0-9.]*\) (to .*/\1/p'); do
-                if vm "$ssh anna@$a true" < /dev/null; then address=$a; break 2; fi
+        login() {
+            address=
+            for i in $(seq 60); do
+                for a in $(cat "$harness/first-ip.txt") $(vm 'networkctl status vt-cmtest-fu --no-pager 2>/dev/null' < /dev/null | sed -n 's/.* \([0-9][0-9.]*\) (to .*/\1/p'); do
+                    if vm "$ssh anna@$a true" < /dev/null; then address=$a; return; fi
+                done
+                sleep 3
             done
-            sleep 3
-        done
+        }
+        login
         [ -n "$address" ] || die "anna cannot log into cmtest-fu with her key"
         echo "ok        anna logs into cmtest-fu with her key"
         page tfirst.mjs address
@@ -928,6 +931,20 @@ vm-check *args:
         echo "ok        the page shows the address of cmtest-fu"
         host "anna has the password that was given" \
             "(sleep 2; echo cmtest-pw; sleep 3) | timeout 20 $ssh -tt anna@$address \"su anna -c 'echo the-password-is-right'\" | grep -q the-password-is-right"
+        page tcards.mjs "bad first add"
+        page tcards.mjs "restart look"
+        soon "the interfaces of the added cards are on the host" 'ip link show vt-cmtest-fu+2 >/dev/null && ip link show vt-cmtest-fu+3 >/dev/null'
+        guest() {
+            login
+            [ -n "$address" ] || die "anna cannot log into cmtest-fu any more"
+            macs=$(vm "$ssh anna@$address 'cd /sys/class/net && for d in eth*; do echo \$d \$(cat \$d/address); done'" < /dev/null | tr '\n' ' ')
+            [ "$macs" = "$1" ] || die "the guest has these cards: $macs"
+            echo "ok        the guest has these cards: $macs"
+        }
+        guest "eth0 52:54:00:aa:00:01 eth1 52:54:00:aa:00:02 eth2 52:54:00:aa:00:03 "
+        page tcards.mjs "remove restart"
+        guest "eth0 52:54:00:aa:00:01 eth1 52:54:00:aa:00:03 "
+        host "the interface of the removed card is gone" '! ip link show vt-cmtest-fu+2 2>/dev/null && ip link show vt-cmtest-fu+3 >/dev/null'
         unset CMTEST_SSH_KEY
         page tfirst.mjs delete
         host "cmtest-fu is gone with its seed" '! ls -d /var/lib/machines/cmtest-fu* /var/lib/cockpit-machined/disks/cmtest-fu /etc/systemd/system/systemd-vmspawn@cmtest-fu.service.d 2>/dev/null'
