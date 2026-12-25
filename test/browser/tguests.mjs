@@ -72,6 +72,11 @@ await steps(t, 'guests', {
         await f.locator(vm('cmtest-galp') + '-shutdown-button:not([disabled])').waitFor({ timeout: 360000 }); await wait(45000);
         if (await f.getByText('failed to reboot').count()) throw new Error('it failed to reboot');
     },
+    // the page goes away right after this
+    'alp-leave': async () => {
+        await f.click(vm('cmtest-galp') + '-name'); await up(vm('cmtest-galp')); await kebab(vm('cmtest-galp'), 'reboot');
+        await f.locator(vm('cmtest-galp') + '-shutdown-button[disabled]').waitFor({ timeout: 10000 }); await wait(1500);
+    },
     'alp-off': async () => {
         await f.click(vm('cmtest-galp') + '-name'); await up(vm('cmtest-galp'));
         await f.click(vm('cmtest-galp') + '-shutdown-button'); await f.click(vm('cmtest-galp') + '-off-confirm');
@@ -80,6 +85,14 @@ await steps(t, 'guests', {
     },
     'vm-scope': async () => {
         await f.click(vm('cmtest-gsc') + '-run'); await up(vm('cmtest-gsc')); await wait(2000);
+        await f.click(vm('cmtest-gsc') + '-action-kebab'); await f.locator(vm('cmtest-gsc') + '-pause').waitFor({ timeout: 10000 });
+        await t.page.keyboard.press('Escape');
+    },
+    // nothing in it hears the power button
+    'vm-cancel': async () => {
+        await up(vm('cmtest-gsc')); await kebab(vm('cmtest-gsc'), 'reboot');
+        await f.locator(vm('cmtest-gsc') + '-shutdown-button[disabled]').waitFor({ timeout: 10000 }); await wait(4000);
         await kebab(vm('cmtest-gsc'), 'forceOff'); await off(vm('cmtest-gsc'));
+        if (await f.getByText('failed to reboot').count()) throw new Error('the reboot that was cancelled is reported');
     },
 });

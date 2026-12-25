@@ -29,15 +29,14 @@ import { fmt_to_fragments } from 'utils.jsx';
 
 import type { ConnectionName, Machine, Runner } from '../../types';
 import { appState } from '../../state';
-import { errorMessage, isActive, isVm, logDebug, machineId } from '../../helpers';
+import { errorMessage, isActive, isVm, machineId } from '../../helpers';
 import {
     type VmDiskFile,
     canConfigureVms, canReboot, canShutDown, getVmDiskFiles,
     imageClone, imageRemove, imageSetReadOnly,
     machinePowerOff, machineReboot, machineStart, machineTerminate,
-    unitShutsDown, validMachineName, vmPause, vmPowerOffRetry, vmResume, vmVersionProblem,
+    validMachineName, vmPause, vmResume, vmVersionProblem,
 } from '../../machinedApi/engine';
-import { keepUnitOff } from '../../machinedApi/guestunits';
 
 const _ = cockpit.gettext;
 
@@ -87,34 +86,7 @@ async function runOperation(machine: Machine, failure: string, operation: () => 
     return ok;
 }
 
-/* Shut a machine down.  A VM whose guest is still booting misses the
- * request, so that is made again for a while, and it is said when the VM
- * keeps running all the same.
- */
-async function shutDown(machine: Machine): Promise<void> {
-    const asks = isVm(machine) && !unitShutsDown(machine);
-    // "Restart=" in the unit of somebody else would start the VM again
-    const off = asks && machine.guest ? keepUnitOff(machine.guest.unit) : null;
-    off?.catch(ex => logDebug("could not keep", machine.name, "off", ex));
-    try {
-        if (!await runOperation(machine, _("$0 failed to shut down"), () => machinePowerOff(machine)) || !asks)
-            return;
-        if (await vmPowerOffRetry(machine)) {
-            await off;
-            return;
-        }
-    } catch (ex) {
-        logDebug("could not follow the shutdown of", machine.name, ex);
-        return;
-    } finally {
-        off?.close();
-    }
-    appState.addNotification({
-        text: cockpit.format(_("$0 did not shut down"), machine.name),
-        detail: _("The system in it did not react to the request. It may still be starting; try again later, or force it to shut down."),
-        resourceId: machineResourceId(machine),
-    });
-}
+const shutDown = (machine: Machine) => runOperation(machine, _("$0 failed to shut down"), () => machinePowerOff(machine));
 
 export function startMachine(machine: Machine, runner: Runner): Promise<boolean> {
     return runOperation(machine, _("$0 failed to start"), () => machineStart(machine, runner));

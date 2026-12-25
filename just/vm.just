@@ -841,6 +841,10 @@ vm-check *args:
         page tguests.mjs alp-reboot
         host "cmtest-galp was started again after its guest had shut down" \
             "test \"\$(systemctl show -P InvocationID cmtest-g-alp)\" != $first && ! journalctl -a -u cmtest-g-alp -o cat --no-pager | grep -q 'Trying to halt qemu'"
+        first=$(vm 'systemctl show -P InvocationID cmtest-g-alp' < /dev/null)
+        page tguests.mjs alp-leave
+        soon "the reboot was finished without the page" \
+            "test \"\$(systemctl show -P InvocationID cmtest-g-alp)\" != $first && systemctl -q is-active cmtest-g-alp && ! systemctl -q is-active cockpit-machined-power-cmtest-galp.service && ! journalctl -a -u cmtest-g-alp -o cat --no-pager | grep -q 'Trying to halt qemu'"
         page tguests.mjs alp-off
         host "cmtest-galp stays off although its unit always restarts it, without a power cut" \
             'test "$(systemctl show -P ActiveState cmtest-g-alp)" = inactive && l=$(losetup -rfP --show /var/lib/machines/cmtest-alp.raw) && udevadm settle && e=$(dumpe2fs -h $(blkid -t TYPE=ext4 -o device ${l}p*) 2>/dev/null); losetup -d $l; grep -q "^Filesystem state: *clean" <<< "$e" && ! grep -q needs_recovery <<< "$e"'
@@ -1039,7 +1043,9 @@ vm-check *args:
         host "force left nothing of the virtual machine behind" 'test ! -e /run/systemd/vmspawn/cmtest-gvm && test "$(systemctl show -P NRestarts cmtest-g-vm)" = 0'
         inactive cmtest-g-vm cmtest-gvm
         page tguests.mjs vm-scope
+        page tguests.mjs vm-cancel
         inactive cmtest-g-scope cmtest-gsc
+        host "nothing is left that would start it again" '! systemctl -q is-active cockpit-machined-power-cmtest-gsc.service'
     }
 
     limited() {

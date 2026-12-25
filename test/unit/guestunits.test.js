@@ -12,6 +12,7 @@ import { isActive, isVm } from '../../src/helpers.ts';
 import { containerForceStop, containerRestart, containerStart, containerStop, hasUnit, isContainer, isImage, unitOf } from '../../src/machinedApi/containers.ts';
 import { canReboot, canShutDown, getVmSettings, listMachines, machinePowerOff, machineReboot, machineStart, machineTerminate, unitShutsDown } from '../../src/machinedApi/engine.ts';
 import { parseGuestCommand } from '../../src/machinedApi/guestunits.ts';
+import { NO_REACTION, STILL_ACTIVE } from '../../src/machinedApi/vmpower.ts';
 
 const stub = globalThis.cockpitStub;
 
@@ -179,6 +180,28 @@ describe("in the list of machines", () => {
         assert.equal(db.image.type, "raw");
     });
 
+    test("a unit that is not in use keeps the image that it runs", async () => {
+        images = ["lab-db"];
+        const db = units["spawnah-lab-ct-db.service"];
+        for (const [args, mine] of [
+            [["--image=/var/lib/machines/x.raw"], true], [["-i", "/var/lib/machines/x.raw"], true], [["-D/var/lib/machines/x.raw"], true],
+            [[], true], [["--image=/srv/x.raw"], false], [["--", "--image=/srv/x.raw"], true],
+        ]) {
+            db.argv = ["systemd-nspawn", "-M", "lab-db", ...args];
+            const found = await find("lab-db");
+            assert.deepEqual([!!found.guest, !!found.image], [mine, !mine], args.join(" "));
+        }
+    });
+
+    test("of two units for one name, the one that runs or starts with the host is shown", async () => {
+        const web = units["spawnah-lab-vm-web.service"];
+        units = { "a-old.service": { ...web, UnitFileState: "disabled" }, "web.service": { ...web, ActiveState: "failed" } };
+        const enabled = await find("lab-web");
+        assert.deepEqual([enabled.guest.unit, enabled.failed], ["web.service", true]);
+        units["a-old.service"].ActiveState = "active";
+        assert.equal((await find("lab-web")).guest.unit, "a-old.service");
+    });
+
     test("only a unit that stops its guest itself is trusted to shut a VM down", async () => {
         assert.equal((await find("lab-web")).guest.abrupt, true);
         units["spawnah-lab-vm-web.service"].ExecStop = [["/usr/bin/spawnah", ["spawnah", "internal", "vm-poweroff"], false]];
@@ -213,12 +236,12 @@ describe("what is done with them", () => {
         await machineStart(guest, "vmspawn");
         await machinePowerOff(guest);
         await machineReboot(guest);
-        assert.deepEqual(did(), ["start --job-mode=fail " + UNIT, "stop " + UNIT, "reset-failed " + UNIT, "restart " + UNIT]);
+        assert.deepEqual(did(), ["reset-failed " + UNIT, "start --job-mode=fail " + UNIT, "stop " + UNIT, "reset-failed " + UNIT, "restart " + UNIT]);
     });
 
     test("by force, with the stop job first so that systemd does not start them again", async () => {
         await machineTerminate(guest);
-        assert.deepEqual(did(), ["stop --no-block " + UNIT, "kill lab-web", "stop " + UNIT, "reset-failed " + UNIT]);
+        assert.deepEqual(did(), ["--system stop cockpit-machined-power-lab-web.service", "stop --no-block " + UNIT, "kill lab-web", "stop " + UNIT, "reset-failed " + UNIT]);
     });
 
     test("QEMU is not killed when systemd-vmspawn can end the VM itself", async () => {
@@ -226,7 +249,7 @@ describe("what is done with them", () => {
         stub.onSpawn(argv => argv[0] == "varlinkctl" ? (argv[4].endsWith(".List") ? listed : "{}") : undefined);
         const controlled = { ...guest, running: { ...guest.running, control: true } };
         await machineTerminate(controlled);
-        assert.deepEqual(stub.spawns.map(s => s.argv[0] == "varlinkctl" ? s.argv[4] : s.argv.slice(1, 3).join(" ")), [
+        assert.deepEqual(stub.spawns.slice(1).map(s => s.argv[0] == "varlinkctl" ? s.argv[4] : s.argv.slice(1, 3).join(" ")), [
             "stop --no-block", "io.systemd.Machine.List", "io.systemd.MachineInstance.Terminate", "stop " + UNIT, "reset-failed " + UNIT]);
 
         // it is killed when that does not work
@@ -240,32 +263,42 @@ describe("what is done with them", () => {
     test("a reboot is never a reset, which the guest would lose data by", async () => {
         const own = (connectionName, unit) => ({ connectionName, name: "web", image: null, running: { class: "vm", unit, leader: 9, control: true } });
         await machineReboot({ ...guest, running: { ...guest.running, control: true } });
-        assert.deepEqual(stub.spawns.map(s => s.argv.join(" ")), [
-            "systemctl restart " + UNIT]);
+        assert.deepEqual(stub.spawns.map(s => s.argv.join(" ")), ["systemctl restart " + UNIT]);
+
         // without a unit that shuts it down, a VM gets the power button, and is started once it is off
-        for (const [vm, unit] of [
+        const abrupt = { ...guest, guest: { ...guest.guest, abrupt: true }, running: { ...guest.running, control: true } };
+        for (const [vm, unit, expected] of [
             [own("system", "systemd-vmspawn@web.service"), "systemd-vmspawn@web.service"],
-            [{ ...guest, guest: { ...guest.guest, abrupt: true }, running: { ...guest.running, control: true } }, UNIT],
+            [abrupt, UNIT],
+            // without --keep-unit
+            [{ ...abrupt, running: { ...abrupt.running, unit: "machine-lab\\x2dweb.scope" } }, "machine-lab\\x2dweb.scope", UNIT],
         ]) {
             stub.spawns = [];
-            let lists = 0;
-            stub.onSpawn(argv => argv[0] != "varlinkctl"
-                ? undefined
-                : !argv[4].endsWith(".List")
-                    ? "{}"
-                    : ++lists > 1
-                        ? stub.fail({ exit_status: 1, message: "io.systemd.Machine.NoSuchMachine" })
-                        : JSON.stringify({ name: vm.name, unit, UID: 0, leader: 9, controlAddress: "/run/x/control" }));
-            const timeout = globalThis.setTimeout;
-            globalThis.setTimeout = callback => timeout(callback, 0);
-            try {
-                await machineReboot(vm);
-            } finally {
-                globalThis.setTimeout = timeout;
-            }
-            assert.deepEqual(stub.spawns.map(s => s.argv[0] == "varlinkctl" ? s.argv[4].split(".").at(-1) : s.argv.slice(1).join(" ")),
-                             ["List", "PowerOff", "List", "start --job-mode=fail " + unit]);
+            stub.onSpawn(argv => argv[0] == "varlinkctl"
+                ? JSON.stringify({ name: vm.name, unit, UID: 0, leader: { pid: 9 }, controlAddress: "/run/x/control" })
+                : undefined);
+            await machineReboot(vm);
+            const { argv } = stub.spawns.at(-1);
+            assert.equal(argv[0], "systemd-run");
+            assert.deepEqual(argv.slice(argv.indexOf("sh") + 1, argv.indexOf("sh") + 5), ["reboot", "9", "unix:/run/x/control", expected ?? unit]);
         }
+
+        // another run of it, and what can go wrong on the host
+        const listed = pid => JSON.stringify({ name: abrupt.name, unit: UNIT, UID: 0, leader: pid, controlAddress: "/run/x/control" });
+        stub.onSpawn(argv => argv[0] == "varlinkctl" ? listed(10) : undefined);
+        stub.spawns = [];
+        await assert.rejects(machineReboot(abrupt), /in the meantime/);
+        await machinePowerOff(abrupt);
+        assert.ok(stub.spawns.every(s => s.argv[0] == "varlinkctl"));
+        stub.onSpawn(argv => argv[0] == "varlinkctl" ? listed(9) : argv[0] == "systemd-run" ? stub.fail({ exit_status: NO_REACTION }) : undefined);
+        await assert.rejects(machinePowerOff(abrupt), /did not respond/);
+        stub.onSpawn(argv => argv[0] == "systemd-run" ? stub.fail({ exit_status: STILL_ACTIVE }) : undefined);
+        await assert.rejects(machineReboot(abrupt), new RegExp(UNIT + " is still active"));
+
+        // systemctl has exit codes of its own
+        stub.onSpawn(argv => argv[0] == "systemd-run" ? stub.fail({ exit_status: 5, message: "Unit not found" }) : undefined);
+        await assert.rejects(machineReboot(abrupt), /Unit not found/);
+
         // nothing would start this one again
         assert.equal(canReboot(own("session", "app-web.scope")), false);
         assert.equal(canReboot(own("system", "systemd-vmspawn@web.service")), true);
@@ -273,12 +306,13 @@ describe("what is done with them", () => {
     });
 
     test("a VM is asked first when stopping its unit would pull the plug", async () => {
-        const listed = JSON.stringify({ name: "lab-web", unit: UNIT, UID: 0, controlAddress: "/run/systemd/vmspawn/lab-web/control" });
-        stub.onSpawn(argv => argv[0] == "varlinkctl" ? (argv[4].endsWith(".List") ? listed : "{}") : undefined);
+        const listed = JSON.stringify({ name: "lab-web", unit: UNIT, UID: 0, leader: 9, controlAddress: "/run/systemd/vmspawn/lab-web/control" });
+        stub.onSpawn(argv => argv[0] == "varlinkctl" ? listed : undefined);
         const abrupt = { ...guest, guest: { ...guest.guest, abrupt: true }, running: { ...guest.running, control: true } };
         assert.equal(unitShutsDown(abrupt), false);
         await machinePowerOff(abrupt);
-        assert.deepEqual(stub.spawns.map(s => s.argv[4]), ["io.systemd.Machine.List", "io.systemd.MachineInstance.PowerOff"]);
+        assert.deepEqual(stub.spawns.map(s => s.argv[0]), ["varlinkctl", "systemctl", "systemd-run"]);
+        assert.ok(stub.spawns[2].argv.includes("off"));
 
         // systemd-vmspawn does it with the unit of a tool such as spawnah
         assert.equal(unitShutsDown({ ...abrupt, guest: { ...guest.guest, abrupt: false } }), true);

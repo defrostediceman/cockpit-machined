@@ -466,7 +466,7 @@ const DisksCard = ({ machine } : { machine: Machine }) => {
         load();
     }
 
-    const ejectButton = machine.connectionName == "system" &&
+    const ejectButton = canEdit &&
         <Button id={`${id}-eject`} variant="secondary" size="sm" isLoading={ejecting} isDisabled={ejecting || blocked}
                 onClick={onEject}>
             {machine.running ? _("Eject after shutting down") : _("Eject")}

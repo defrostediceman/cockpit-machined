@@ -48,6 +48,18 @@ power: `systemd-vmspawn` only shuts down guests with systemd that it can
 reach. So the page presses the VM's power button instead, and stops the unit
 once the guest is off.
 
+## Shutdown and reboot
+
+A shutdown with the power button, and a reboot, are carried out on the host by
+a temporary unit, `cockpit-machined-power-NAME.service`. It finishes the
+request even if the page is closed.
+
+- The power button is pressed again for up to five minutes, because a guest
+  that is still booting ignores it. If the guest has not shut down by then,
+  the page reports an error, and the VM is not started again if the guest
+  shuts down later.
+- Force shut down cancels a pending shutdown or reboot.
+
 ## Files
 
 | Path | What |
