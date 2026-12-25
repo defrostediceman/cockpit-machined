@@ -287,8 +287,8 @@ vm-check *args:
     for ns in $(ip netns | sed -n 's/^\(cmtest-[^ ]*\).*/\1/p'); do ip netns del "$ns"; done
     networkctl reload
     systemctl stop 'cmtest-*' 2>/dev/null
-    for p in bootc skopeo; do ! findmnt -n /usr/bin/$p >/dev/null || umount /usr/bin/$p; done
-    rm -rf /run/cockpit-machined/system-image
+    for p in /usr/bin/bootc /usr/bin/skopeo /sysroot/ostree/deploy; do ! findmnt -n $p >/dev/null || umount $p; done
+    rm -rf /run/cockpit-machined/system-image /etc/cmtest /etc/ssh/ssh_host_cmtest_key
     rm -rf /etc/systemd/system/cmtest-* /etc/systemd/system/systemd-timedated.service.d/cmtest.conf
     rmdir /etc/systemd/system/systemd-timedated.service.d 2>/dev/null
     if ls -d /var/lib/confexts/cmtest-* >/dev/null 2>&1 || systemd-confext status --json=short | grep -q cmtest-; then
@@ -1028,7 +1028,7 @@ vm-check *args:
             'ip -br addr show cmtest-cx0 | grep 172.31.229.1/24 | grep -q 172.31.228.1/24 && ls /etc/systemd/network/30-cmtest-cx.network.d/50-local.conf >/dev/null && ! ls /var/lib/extensions.mutable/etc/systemd/network/30-cmtest-cx.network 2>/dev/null'
         vm 'echo "# local" >> /etc/systemd/network/30-cmtest-cx.network' < /dev/null
         page tnetw.mjs changedfile
-        vm 'ip link del cmtest-cx0' < /dev/null
+        vm 'ip link del cmtest-cx0; systemd-sysext unmerge' < /dev/null
     }
 
     units() {
@@ -1060,7 +1060,7 @@ vm-check *args:
     #!/bin/bash
     d=/var/tmp/cmtest-sysimage
     [ ! -e $d/locks ] || { exec 9>$d/lock; flock 9; }
-    entry() { echo '{"downloadOnly":false,"pinned":false,"image":{"architecture":"amd64","version":"'$1'.0","timestamp":"2026-12-0'$1'T10:00:00Z","imageDigest":"sha256:'$(sha256sum < $d/manifest-$1 | cut -d' ' -f1)'","image":{"image":"registry.example.org/os:45","transport":"registry"}}}'; }
+    entry() { echo '{"downloadOnly":false,"pinned":false,"ostree":{"stateroot":"cmtest","checksum":"v'$1'","deploySerial":0},"image":{"architecture":"amd64","version":"'$1'.0","timestamp":"2026-12-0'$1'T10:00:00Z","imageDigest":"sha256:'$(sha256sum < $d/manifest-$1 | cut -d' ' -f1)'","image":{"image":"registry.example.org/os:45","transport":"registry"}}}'; }
     case "$1" in
     status)
         staged=null rollback=null
@@ -1080,12 +1080,29 @@ vm-check *args:
     chmod 755 $d/bootc $d/skopeo
     for v in 1 2 3; do echo '{"layers":['$v']}' > $d/manifest-$v; done
     echo 2 > $d/booted; echo 1 > $d/rollback; echo 2 > $d/latest
+    for v in 1 2 3; do
+        v=$d/deploy/cmtest/deploy/v$v.0
+        mkdir -p $v/usr/etc/cmtest $v/etc/cmtest
+        echo "from image ${v: -3:1}" > $v/usr/etc/cmtest/dogfood
+        echo mine > $v/etc/cmtest/dogfood
+        echo "from image 1" | tee $v/usr/etc/cmtest/later > $v/usr/etc/cmtest/removed
+        install -m 0600 /dev/null $v/usr/etc/cmtest/secret
+    done
+    cp -a /etc/. $d/deploy/cmtest/deploy/v2.0/usr/etc
+    mkdir -m 0700 -p /etc/cmtest/private
+    chmod 0755 /etc/cmtest
+    for f in dogfood later added; do echo mine > /etc/cmtest/$f; done
+    echo "do not show this" | tee /etc/cmtest/private/file > /etc/cmtest/secret
+    chmod 0600 /etc/cmtest/secret
+    echo key > /etc/ssh/ssh_host_cmtest_key
+    echo "from image 3" > $d/deploy/cmtest/deploy/v3.0/usr/etc/cmtest/later
+    mount --bind $d/deploy /sysroot/ostree/deploy
     for p in bootc skopeo; do
         chcon --reference=/usr/bin/$p $d/$p
         mount --bind $d/$p /usr/bin/$p
     done
     EOF
-        page tsysimage.mjs "look current"
+        page tsysimage.mjs "look fs etc current"
         vm 'touch /var/tmp/cmtest-sysimage/offline'
         page tsysimage.mjs error
         vm 'rm /var/tmp/cmtest-sysimage/offline; echo 3 > /var/tmp/cmtest-sysimage/latest; touch /var/tmp/cmtest-sysimage/full'
@@ -1096,12 +1113,12 @@ vm-check *args:
         vm 'touch /var/tmp/cmtest-sysimage/locks'
         page tsysimage.mjs "cancel during"
         vm 'cd /var/tmp/cmtest-sysimage && rm locks staged'
-        page tsysimage.mjs "cancel update restart rollback stay"
+        page tsysimage.mjs "cancel update etcnext restart rollback stay"
         vm 'echo 3 > /var/tmp/cmtest-sysimage/rollback'
         page tsysimage.mjs previous
         page tsysimage.mjs auto
         CMTEST_USER=viewer page tsysimage.mjs limited
-        host "the stand-ins are gone" 'umount /usr/bin/bootc /usr/bin/skopeo && bootc --version | grep -q "^bootc "'
+        host "the stand-ins are gone" 'umount /usr/bin/bootc /usr/bin/skopeo /sysroot/ostree/deploy && bootc --version | grep -q "^bootc "'
     }
 
     guests() {
@@ -1149,7 +1166,7 @@ vm-check *args:
             vm 'useradd -M -d /var/home/viewer viewer && echo viewer:cmtest | chpasswd 2>/dev/null && install -d -m 0700 -o viewer -g viewer /var/home/viewer' < /dev/null
             [ $deploy = no ] || just vm-deploy "$key"
         fi
-        state() { vm 'nft -s list ruleset; ls /etc/systemd/network /run/systemd/network /etc/systemd/nspawn /var/lib/machines; machinectl list --no-legend' < /dev/null 2>&1; }
+        state() { vm 'exec 2>&1; nft -s list ruleset; ls /etc/systemd/network /run/systemd/network /etc/systemd/nspawn /var/lib/machines; machinectl list --no-legend' < /dev/null; }
         before=$(state)
         CMTEST_USER=viewer CMTEST_PASSWORD=cmtest page tlimited.mjs
         after=$(state)

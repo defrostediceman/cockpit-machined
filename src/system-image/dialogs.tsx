@@ -52,7 +52,7 @@ const ConfirmDialog = ({ id, title, apply, variant = "primary", problem, onApply
 /* Every version has an /etc of its own, whichever way one goes */
 const OwnEtc = () => (
     <Alert isInline variant="warning" title={_("Changes in /etc are not carried over")}>
-        {_("Each version has its own /etc. The previous version starts with its /etc as it was, without the changes made since. Data in /var and /home is shared and is not changed.")}
+        {_("Each version has its own /etc. The rollback version starts with its /etc as it was, without the changes made since. Data in /var and /home is shared and is not changed.")}
     </Alert>
 );
 
@@ -61,8 +61,8 @@ export const RestartDialog = ({ host, onDone }: { host: HostImage, onDone: () =>
                    problem={_("The host could not be restarted")} onApply={() => restartHost(host)} onDone={onDone}>
         <Content component="p">
             {host.rollbackQueued
-                ? _("The host starts with the previous version.")
-                : host.staged ? _("The host starts with the new version.") : _("The host starts with the version that is running now.")}
+                ? _("The host starts with the rollback version.")
+                : host.staged ? _("The host starts with the staged version.") : _("The host starts with the booted version again.")}
         </Content>
         <Content component="p">{_("All users are disconnected, and all virtual machines and containers are stopped.")}</Content>
         {host.rollbackQueued && <OwnEtc />}
@@ -70,12 +70,12 @@ export const RestartDialog = ({ host, onDone }: { host: HostImage, onDone: () =>
 );
 
 export const RollbackDialog = ({ host, auto, onDone }: { host: HostImage, auto: AutoUpdate | null, onDone: () => void }) => (
-    <ConfirmDialog id="system-image-rollback-dialog" title={_("Start the previous version?")} apply={_("Use previous version")}
-                   problem={_("The previous version could not be selected")} onApply={() => setRollback(true)} onDone={onDone}>
+    <ConfirmDialog id="system-image-rollback-dialog" title={_("Roll back to the previous version?")} apply={_("Roll back")}
+                   problem={_("The host could not be rolled back")} onApply={() => setRollback(true)} onDone={onDone}>
         <Content component="p">
-            {_("The previous version starts with the next restart. The version that is running now is kept, so that you can return to it.")}
+            {_("The rollback version starts with the next restart. The booted version is kept, so that you can return to it.")}
         </Content>
-        {host.staged && <Content component="p">{_("The update that is waiting for a restart is discarded.")}</Content>}
+        {host.staged && <Content component="p">{_("The staged version is discarded.")}</Content>}
         {auto?.active &&
             <Content component="p">{_("Automatic updates are on and can install the newer version again.")}</Content>}
         <OwnEtc />

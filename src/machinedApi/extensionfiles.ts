@@ -42,7 +42,7 @@ export interface EtcLayers {
     kept: boolean;
 }
 
-const unescapeMount = (text: string) => text.replace(/\\([0-7]{3})/g, (_match, octal) => String.fromCharCode(parseInt(octal, 8)));
+export const unescapeMount = (text: string) => text.replace(/\\([0-7]{3})/g, (_match, octal) => String.fromCharCode(parseInt(octal, 8)));
 
 /* From /proc/self/mountinfo; null when nothing is merged into /etc */
 export function parseLayers(mountinfo: string): EtcLayers | null {

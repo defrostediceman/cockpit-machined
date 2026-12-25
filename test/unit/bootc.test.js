@@ -16,7 +16,7 @@ import { afterEach, beforeEach, describe, test } from 'node:test';
 
 import {
     AUTO_OFF, AUTO_ON, CHECK, NOT_WAITING, READ_JOB, UPDATE,
-    cancelUpdate, checkForUpdate, digestsOf, IMAGE_IDS, parseAutoUpdate, parseJob, parseStatus, previousIsNewer, restartHost, restartsHost, setAutoUpdate, setRollback,
+    cancelUpdate, checkForUpdate, digestsOf, IMAGE_IDS, parseAutoUpdate, parseJob, parseStatus, previousIsNewer, updatedFrom, restartHost, restartsHost, setAutoUpdate, setRollback,
 } from '../../src/machinedApi/bootc.ts';
 
 const stub = globalThis.cockpitStub;
@@ -36,7 +36,6 @@ const entry = (digest, timestamp, more = {}) => ({
         timestamp,
         version: null,
     },
-    incompatible: false,
     ostree: null,
     pinned: false,
     ...more,
@@ -48,6 +47,14 @@ const status = (more = {}) => JSON.stringify({
 });
 
 describe("the versions", () => {
+    test("an overlay over /usr, and for how long", () => {
+        const overlay = usrOverlay => parseStatus(status({ usrOverlay })).usrOverlay;
+        assert.equal(overlay(null), null);
+        assert.deepEqual(overlay({ accessMode: "readWrite", persistence: "transient" }), { writable: true, persistent: false });
+        assert.deepEqual(overlay({ accessMode: "readWrite", persistence: "persistent" }), { writable: true, persistent: true });
+        assert.deepEqual(overlay({ accessMode: "readOnly", persistence: "transient" }), { writable: false, persistent: false });
+    });
+
     test("of a host with composefs", () => {
         const host = parseStatus(status({ rollback: entry(B, "2026-12-24T14:20:41.451526511Z") }));
         assert.deepEqual(host.booted, {
@@ -57,7 +64,7 @@ describe("the versions", () => {
             built: Date.UTC(2026, 11, 25, 14, 49, 27, 542),
             digest: A,
             architecture: "amd64",
-            commit: null,
+            deployment: { kind: "composefs", verity: "65" },
             pinned: false,
             downloadOnly: false,
         });
@@ -67,7 +74,7 @@ describe("the versions", () => {
     });
 
     test("of a host that was not installed from an image", () => {
-        const host = parseStatus(status({ booted: { image: null, ostree: { checksum: "1" }, incompatible: true } }));
+        const host = parseStatus(status({ booted: { image: null, ostree: { checksum: "1" } } }));
         assert.equal(host.booted.image, null);
         assert.equal(host.booted.built, null);
         assert.equal(parseStatus('{"status":{"booted":null}}').booted, null);
@@ -81,6 +88,15 @@ describe("the versions", () => {
         newer.image.image.image = "registry.example.org/other:45";
         assert.equal(previousIsNewer(parseStatus(status({ rollback: newer }))), false);
     });
+});
+
+test("what the booted version is an update of", () => {
+    const from = (more, built = "2026-12-24T00:00:00Z") => updatedFrom(parseStatus(status({ rollback: entry(B, built), ...more })));
+    assert.equal(from().digest, B);
+    // the host was rolled back, whether or not it is about to return
+    assert.equal(from({}, "2026-12-26T00:00:00Z"), null);
+    assert.equal(from({ rollbackQueued: true }, "2026-12-26T00:00:00Z"), null);
+    assert.equal(from({}, null), null);
 });
 
 describe("checking for updates", () => {

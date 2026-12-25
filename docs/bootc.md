@@ -2,34 +2,87 @@
 
 The "System image" page is for hosts that boot a container image with
 [bootc](https://bootc-dev.github.io/bootc/). It shows which version runs,
-updates to a newer one, and goes back to the previous one. Other hosts do not
-show the page. It works with OSTree and with the composefs backend, and needs
-administrative access, as `bootc status` does.
+updates to a newer one, rolls back to the previous one, and lists what in
+`/etc` differs from the image. It also shows which file systems are transient.
+Other hosts do not show the page. It works with
+OSTree and with the composefs backend, and needs administrative access, as
+`bootc status` does.
+
+The versions are called as in `bootc status`: **Staged** starts with the next
+restart, **Booted** is running, and **Rollback** is the one before.
 
 ## Update
 
 1. **Check for updates** compares the image in the registry with the versions
    on the host.
 2. **Download update** runs `bootc upgrade`. It goes on when the page is
-   closed, and can be cancelled. The running system does not change.
-3. **Restart** starts the new version. Any other restart does as well.
+   closed, and can be cancelled. The new version is staged, and the running
+   system does not change.
+3. **Restart** starts the staged version. Any other restart does as well.
 
 `bootc upgrade --check` is not used for the check, because on composefs it can
 carry out an update that was partly downloaded before.
 
-## Go back
+## Roll back
 
-**Use previous version** selects the previous version for the next restart.
-**Keep running version** takes that back.
+**Roll back** selects the rollback version for the next restart. **Keep booted
+version** takes that back.
 
-- An update that waits for a restart is discarded, as `bootc rollback` does.
-- Every version has its own `/etc`. Changes made since the previous version ran
+- A staged version is discarded, as `bootc rollback` does.
+- Every version has its own `/etc`. Changes made since the rollback version ran
   are not in it. `/var` and `/home` are shared.
-- After going back, bootc does not install the version you came from again. The
-  page says so, and you can select it in the list.
+- After a rollback, bootc does not install the version you came from again. The
+  page says so, and you can roll back to it.
 
-When the previous version is newer than the running one, the page points that
-out: either it did not start, or someone went back.
+When the rollback version is newer than the booted one, the page points that
+out: either it did not start, or someone rolled back.
+
+## File systems
+
+The page shows for `/`, `/usr`, `/etc` and `/var` whether they take changes, and
+for how long those last. It goes by what is mounted, and not by a configuration
+file, so it does not matter whether bootc, OSTree or systemd has set it up.
+
+| State | Meaning |
+| --- | --- |
+| Read-only | Usual for `/` and `/usr` |
+| Persistent | Changes are kept. Usual for `/etc` and `/var` |
+| Transient, Volatile | Changes are lost with the next restart: `root.transient`, `etc.transient`, `bootc usr-overlay`, `systemd.volatile=` |
+
+States that are not the usual ones stand out in orange. The page also says when
+`/usr` was unlocked for a hotfix, which lasts until the next update, and which
+of the directories have extensions merged into them.
+
+## Differences in /etc
+
+With an update, a file in `/etc` that was modified on the host stays as it is,
+even when the new image changes it as well. bootc does not report that. The
+page compares `/etc` with the image and shows for each file:
+
+- **Modified**, **Added** or **Removed** on this host.
+- **Image change not applied**: the update to the booted image changed the
+  file, but it had been modified on the host before, and not since.
+- **Staged change will not be applied**: the same for the staged image. This
+  shows before the restart, so the file can still be put right.
+
+Expand a file to see the difference, and what the image changed. The content of
+files that not every user on the host can read is not shown.
+
+Differences that every host has are hidden until you select **Show expected
+differences**: host keys, the machine ID, certificates generated on the host,
+backups of account files and similar. Accounts, the host name, the generated CA
+bundles and the SELinux policy are hidden as well, unless the image has a change
+to them that was not applied.
+
+- Only the last update can be looked into, because it takes the rollback
+  version, and that has to be an older build of the same image. A change that an
+  earlier update did not apply shows as **Modified**.
+- The files of merged configuration extensions do not count as differences, but
+  changes made while they are merged do. See [Extensions](sysext.md).
+- With a transient `/etc`, the page says that changes last until the restart.
+- Where `/etc` is a persistent overlay on that of the image (`mount = "overlay"`
+  with composefs), the page cannot tell what the last update did not apply.
+- The page changes nothing in `/etc`.
 
 ## Automatic updates
 
@@ -47,3 +100,5 @@ has replaced its command, the page says what it knows about it.
 
 - Switching to another image: use `bootc switch`.
 - Pinning and deleting versions.
+- Differences outside `/etc`: `/usr` is read-only, and the page says so when it
+  has been made writable until the next restart. `/var` belongs to the host.
