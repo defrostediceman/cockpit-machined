@@ -13,7 +13,7 @@
 
 import cockpit from 'cockpit';
 
-import { errorMessage, logDebug } from '../helpers';
+import { errorMessage, logDebug } from '../shared/util';
 
 const _ = cockpit.gettext;
 
@@ -39,7 +39,7 @@ const MASK_DIR: Record<ExtensionClass, Partial<Record<Duration, string>>> = {
 const STORES = ["/var/lib/extensions.d", "/var/lib/confexts.d"];
 
 /* The extension that this very page may have come with */
-export const OWN_NAME = "cockpit-machined";
+export const OWN_NAME = "cockpit-image";
 
 const SYSUPDATE = "/usr/lib/systemd/systemd-sysupdate";
 const PULL = "/usr/lib/systemd/systemd-pull";

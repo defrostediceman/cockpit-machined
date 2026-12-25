@@ -1,0 +1,323 @@
+/*
+ * SPDX-License-Identifier: LGPL-2.1-or-later
+ */
+
+/* Which version of its image does this host run, and is there a newer one? */
+
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import cockpit from 'cockpit';
+
+import { Alert, AlertActionCloseButton } from "@patternfly/react-core/dist/esm/components/Alert";
+import { Button } from "@patternfly/react-core/dist/esm/components/Button";
+import { Card, CardBody, CardHeader, CardTitle } from "@patternfly/react-core/dist/esm/components/Card";
+import {
+    DescriptionList, DescriptionListDescription, DescriptionListGroup, DescriptionListTerm
+} from "@patternfly/react-core/dist/esm/components/DescriptionList";
+import { Label } from "@patternfly/react-core/dist/esm/components/Label";
+import { Page, PageSection } from "@patternfly/react-core/dist/esm/components/Page";
+import { Progress, ProgressMeasureLocation } from "@patternfly/react-core/dist/esm/components/Progress";
+import { Switch } from "@patternfly/react-core/dist/esm/components/Switch";
+import { Flex } from "@patternfly/react-core/dist/esm/layouts/Flex";
+import { Stack } from "@patternfly/react-core/dist/esm/layouts/Stack";
+
+import { EmptyStatePanel } from "cockpit-components-empty-state.jsx";
+import { ListingTable, type ListingTableRowProps } from "cockpit-components-table.jsx";
+import { WithDialogs, useDialogs } from 'dialogs.jsx';
+import { useEvent } from "hooks";
+import { superuser } from "superuser.js";
+import * as timeformat from "timeformat";
+
+import {
+    type AutoUpdate, type Found, type HostImage, type Job, type Version,
+    cancelUpdate, checkForUpdate, forgetUpdate, previousIsNewer, readAutoUpdate, readHostImage, readJob, setAutoUpdate, setRollback, startUpdate,
+} from '../machinedApi/bootc';
+import { errorMessage, logDebug } from '../shared/util';
+import { AutoUpdateDialog, RestartDialog, RollbackDialog } from './dialogs';
+
+const _ = cockpit.gettext;
+
+const REFRESH_INTERVAL = 30000;
+const JOB_INTERVAL = 1500;
+
+superuser.reload_page_on_change();
+
+function useHostImage() {
+    const [host, setHost] = useState<HostImage | null>(null);
+    const [auto, setAuto] = useState<AutoUpdate | null>(null);
+    const [job, setJob] = useState<Job | null>(null);
+    const [problem, setProblem] = useState<string | null>(null);
+    const latest = useRef(0);
+
+    const refresh = useCallback(async () => {
+        const turn = ++latest.current;
+        const autoRead = readAutoUpdate().catch(ex => { logDebug("no state of automatic updates", ex); return null });
+        try {
+            const [newHost, newJob] = await Promise.all([readHostImage(), readJob()]);
+            const newAuto = await autoRead;
+            if (turn != latest.current)
+                return;
+            setHost(newHost);
+            setJob(newJob);
+            setAuto(newAuto);
+            setProblem(null);
+        } catch (ex) {
+            if (turn == latest.current)
+                setProblem(errorMessage(ex));
+        }
+    }, []);
+
+    useEffect(() => {
+        refresh();
+        const timer = window.setInterval(() => { if (!cockpit.hidden) refresh(); }, REFRESH_INTERVAL);
+        return () => window.clearInterval(timer);
+    }, [refresh]);
+
+    // the progress of an update, and the versions once it has ended
+    const running = job?.state == "running";
+    useEffect(() => {
+        if (!running)
+            return;
+        const timer = window.setInterval(async () => {
+            try {
+                const now = await readJob();
+                if (now.state == "running")
+                    setJob(now);
+                else
+                    refresh();
+            } catch (ex) {
+                logDebug("no progress of the update", ex);
+            }
+        }, JOB_INTERVAL);
+        return () => window.clearInterval(timer);
+    }, [running, refresh]);
+
+    return { host, auto, job, problem, refresh };
+}
+
+const taskText = (task: string | null): string => ({
+    pulling: _("Downloading"),
+    importing: _("Importing"),
+    staging: _("Preparing for the next restart"),
+})[task ?? ""] ?? _("Updating");
+
+const shortDigest = (digest: string | null) => digest ? digest.replace(/^sha256:/, "").slice(0, 12) : "";
+
+const FoundAlert = ({ found }: { found: Found }) => {
+    switch (found) {
+    case "available":
+        return <Alert isInline variant="info" id="system-image-found" title={_("An update is available")} />;
+    case "current":
+        return <Alert isInline variant="success" id="system-image-found" title={_("This host is up to date")} />;
+    case "staged":
+        return <Alert isInline variant="success" id="system-image-found" title={_("The latest version has been downloaded and is waiting for a restart")} />;
+    case "previous":
+        return (
+            <Alert isInline variant="info" id="system-image-found" title={_("The latest version is already on this host, as the previous version")}>
+                {_("To use it again, select it in the list of versions. Otherwise wait for a newer version.")}
+            </Alert>
+        );
+    }
+};
+
+const SystemImagePage = ({ host, auto, job, problem, refresh }: {
+    host: HostImage, auto: AutoUpdate | null, job: Job | null, problem: string | null, refresh: () => Promise<void>
+}) => {
+    const Dialogs = useDialogs();
+    const [found, setFound] = useState<Found | null>(null);
+    const [busy, setBusy] = useState<string | null>(null);
+    const [error, setError] = useState<{ title: string, detail: string } | null>(null);
+
+    const updating = job?.state == "running";
+    const locked = updating || !!busy || !!auto?.running;
+
+    // what the registry was asked for no longer holds once the versions are others
+    const versions = [host.booted, host.staged, host.rollback].map(v => v?.digest).join(" ");
+    useEffect(() => setFound(null), [versions]);
+
+    const run = async (name: string, title: string, action: () => Promise<void>) => {
+        setBusy(name);
+        setError(null);
+        try {
+            await action();
+        } catch (ex) {
+            setError({ title, detail: errorMessage(ex) });
+        }
+        await refresh();
+        setBusy(null);
+    };
+
+    const row = (id: string, version: Version, state: React.ReactNode, next: boolean, action?: React.ReactNode): ListingTableRowProps => ({
+        columns: [
+            { title: state },
+            { title: version.version ?? "" },
+            { title: version.built ? timeformat.dateTime(version.built) : "" },
+            { title: <code title={version.digest ?? ""}>{shortDigest(version.digest)}</code> },
+            { title: next ? <Label color="blue">{_("Next restart")}</Label> : null },
+            { title: action ?? null, props: { className: "pf-v6-c-table__action" } },
+        ],
+        props: { key: id, ...({ "data-row-id": id } as object) },
+    });
+
+    const rows: ListingTableRowProps[] = [];
+    if (host.staged)
+        rows.push(row("staged", host.staged, <Label color="blue">{_("New")}</Label>, !host.rollbackQueued && !host.staged.downloadOnly));
+    if (host.booted)
+        rows.push(row("booted", host.booted, <Label color="green">{_("Running")}</Label>, !host.rollbackQueued && (!host.staged || host.staged.downloadOnly)));
+    if (host.rollback)
+        rows.push(row("rollback", host.rollback, <Label color="grey">{_("Previous")}</Label>, host.rollbackQueued,
+                      host.rollbackQueued
+                          ? <Button variant="secondary" size="sm" id="system-image-stay" isDisabled={locked} isLoading={busy == "stay"}
+                                    onClick={() => run("stay", _("The selection could not be changed"), () => setRollback(false))}>
+                              {_("Keep running version")}
+                          </Button>
+                          : <Button variant="secondary" size="sm" id="system-image-rollback" isDisabled={locked}
+                                    onClick={() => Dialogs.show(<RollbackDialog host={host} auto={auto} onDone={refresh} />)}>
+                              {_("Use previous version")}
+                          </Button>));
+
+    const image = host.staged ?? host.booted;
+    const pending = !!host.staged || host.rollbackQueued;
+
+    return (
+        <Page id="system-image" className="pf-m-no-sidebar">
+            <PageSection hasBodyWrapper={false}>
+                <Stack hasGutter>
+                    {problem &&
+                        <Alert isInline variant="danger" id="system-image-problem"
+                               title={_("The state of this host could not be read. The information shown may be out of date.")}>
+                            {problem}
+                        </Alert>}
+                    {error &&
+                        <Alert isInline variant="danger" id="system-image-error" title={error.title}
+                               actionClose={<AlertActionCloseButton onClose={() => setError(null)} />}>
+                            <span className="system-image-log">{error.detail}</span>
+                        </Alert>}
+                    {job?.state == "failed" &&
+                        <Alert isInline variant="danger" id="system-image-failed" title={_("The last update failed")}
+                               actionClose={<AlertActionCloseButton onClose={() => run("forget", _("The message could not be removed"), forgetUpdate)} />}>
+                            <span className="system-image-log">{job.log}</span>
+                        </Alert>}
+                    {/* the same image can have another digest in the registry, as when it was compressed again */}
+                    {job?.state == "done" && !host.staged &&
+                        <Alert isInline variant="info" id="system-image-no-update" title={_("bootc did not install a new version")}
+                               actionClose={<AlertActionCloseButton onClose={() => run("forget", _("The message could not be removed"), forgetUpdate)} />}>
+                            <span className="system-image-log">{job.log}</span>
+                        </Alert>}
+                    {host.usrOverlay &&
+                        <Alert isInline variant="warning" id="system-image-overlay" title={_("/usr has been made writable until the next restart")}>
+                            {_("Changes made in /usr are lost with the restart.")}
+                        </Alert>}
+                    {previousIsNewer(host) &&
+                        <Alert isInline variant="warning" id="system-image-not-started" title={_("A newer version is on this host, but not running")}>
+                            {_("It did not start, or this host was set back to the older version.")}
+                        </Alert>}
+                    <Card id="system-image-versions" className="ct-card">
+                        <CardHeader actions={{
+                            actions: (
+                                <Flex>
+                                    <Button variant="secondary" id="system-image-check" isDisabled={locked || !image?.image} isLoading={busy == "check"}
+                                            onClick={() => run("check", _("The check for updates failed"), async () => setFound(await checkForUpdate(host)))}>
+                                        {_("Check for updates")}
+                                    </Button>
+                                    {found == "available" &&
+                                        <Button variant={pending ? "secondary" : "primary"} id="system-image-update" isDisabled={locked} isLoading={busy == "update"}
+                                                onClick={() => run("update", _("The update could not be started"), startUpdate)}>
+                                            {_("Download update")}
+                                        </Button>}
+                                    {pending &&
+                                        <Button variant="primary" id="system-image-restart" isDisabled={locked}
+                                                onClick={() => Dialogs.show(<RestartDialog host={host} onDone={refresh} />)}>
+                                            {_("Restart")}
+                                        </Button>}
+                                </Flex>
+                            )
+                        }}>
+                            <CardTitle component="h2">{_("System image")}</CardTitle>
+                        </CardHeader>
+                        <CardBody>
+                            <Stack hasGutter>
+                                <DescriptionList isHorizontal>
+                                    <DescriptionListGroup>
+                                        <DescriptionListTerm>{_("Image")}</DescriptionListTerm>
+                                        <DescriptionListDescription id="system-image-name" className="system-image-name">
+                                            {image?.image ?? _("This host does not follow an image")}
+                                        </DescriptionListDescription>
+                                    </DescriptionListGroup>
+                                </DescriptionList>
+                                {updating
+                                    ? <Flex flexWrap={{ default: "nowrap" }} alignItems={{ default: "alignItemsFlexEnd" }}>
+                                        <Progress id="system-image-progress" className="pf-v6-u-flex-grow-1" title={taskText(job.task)}
+                                                  value={job.percent ?? 0}
+                                                  measureLocation={job.percent === null ? ProgressMeasureLocation.none : ProgressMeasureLocation.top} />
+                                        <Button variant="secondary" id="system-image-cancel" isDisabled={!!busy} isLoading={busy == "cancel"}
+                                                onClick={() => run("cancel", _("The update could not be cancelled"), cancelUpdate)}>
+                                            {_("Cancel")}
+                                        </Button>
+                                    </Flex>
+                                    : found && <FoundAlert found={found} />}
+                                <ListingTable variant="compact" aria-label={_("Versions")}
+                                              emptyCaption={_("This host was not started from an image")}
+                                              columns={[_("State"), _("Version"), _("Built"), _("Digest"), "", ""]}
+                                              rows={rows} />
+                            </Stack>
+                        </CardBody>
+                    </Card>
+                    {auto?.exists &&
+                        <Card id="system-image-auto" className="ct-card">
+                            <CardHeader>
+                                <CardTitle component="h2">{_("Automatic updates")}</CardTitle>
+                            </CardHeader>
+                            <CardBody>
+                                <Stack hasGutter>
+                                    <Switch id="system-image-auto-switch" isChecked={auto.enabled} isDisabled={locked}
+                                            label={auto.restarts === false
+                                                ? _("Download updates automatically, for the next restart")
+                                                : auto.restarts
+                                                    ? _("Install updates automatically and restart the host")
+                                                    : _("Run the update service of this host automatically")}
+                                            onChange={(_event, on) => {
+                                                if (on && auto.restarts !== false)
+                                                    Dialogs.show(<AutoUpdateDialog auto={auto} onDone={refresh} />);
+                                                else
+                                                    run("auto", _("Automatic updates could not be changed"), () => setAutoUpdate(on));
+                                            }} />
+                                    <div id="system-image-auto-state">
+                                        {auto.running
+                                            ? _("An automatic update is running")
+                                            : auto.next
+                                                ? cockpit.format(_("Next update: $0"), timeformat.dateTime(auto.next))
+                                                : auto.enabled && !auto.active && _("Turned on, but not running: the conditions of the timer are not met on this host")}
+                                    </div>
+                                </Stack>
+                            </CardBody>
+                        </Card>}
+                </Stack>
+            </PageSection>
+        </Page>
+    );
+};
+
+export const SystemImageApp = () => {
+    useEvent(superuser, "changed");
+    const { host, auto, job, problem, refresh } = useHostImage();
+
+    if (!host) {
+        return (
+            <Page className="pf-m-no-sidebar">
+                <PageSection hasBodyWrapper={false}>
+                    {superuser.allowed === false
+                        ? <EmptyStatePanel title={_("Administrative access is required")}
+                                           paragraph={_("bootc shows the system image only to administrators.")} />
+                        : problem
+                            ? <EmptyStatePanel title={_("The system image could not be read")} paragraph={problem} />
+                            : <EmptyStatePanel title={_("Loading...")} loading />}
+                </PageSection>
+            </Page>
+        );
+    }
+    return (
+        <WithDialogs>
+            <SystemImagePage host={host} auto={auto} job={job} problem={problem} refresh={refresh} />
+        </WithDialogs>
+    );
+};

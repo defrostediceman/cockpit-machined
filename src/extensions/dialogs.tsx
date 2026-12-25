@@ -16,37 +16,14 @@ import { TextInput } from "@patternfly/react-core/dist/esm/components/TextInput"
 
 import { FormHelper } from 'cockpit-components-form-helper.jsx';
 import { ModalError } from 'cockpit-components-inline-notification.jsx';
-import { useDialogs } from 'dialogs.jsx';
 
-import { errorMessage } from '../helpers';
 import {
     type Duration, type Extension, type ExtensionClass, type Verification,
     OWN_NAME, downloadExtension, extensionNameFor, filesOf, maskDurations, removeExtension, turnOff, validExtensionName, validExtensionUrl,
 } from '../machinedApi/extensions';
+import { useAction } from '../shared/action';
 
 const _ = cockpit.gettext;
-
-/* Run what a dialog is for: it closes when that worked, and says why not otherwise */
-export function useAction(onDone: () => void) {
-    const Dialogs = useDialogs();
-    const [error, setError] = useState<string | null>(null);
-    const [inProgress, setInProgress] = useState(false);
-
-    async function run(action: () => Promise<void>) {
-        setError(null);
-        setInProgress(true);
-        try {
-            await action();
-            Dialogs.close();
-        } catch (ex) {
-            setError(errorMessage(ex));
-            setInProgress(false);
-        }
-        onDone();
-    }
-
-    return { error, inProgress, run, close: () => { if (!inProgress) Dialogs.close(); } };
-}
 
 const isOwn = (extension: Extension) => extension.class == "sysext" && extension.name == OWN_NAME && extension.merged;
 

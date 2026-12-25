@@ -1,0 +1,21 @@
+{
+  "priority": 0,
+  "requires": {
+       "cockpit": "215"
+  },
+  "conditions": [
+       {"path-exists": "/usr/bin/systemd-sysext"}
+  ],
+  "menu": {
+     "index": {
+        "label": "Extensions",
+        "path": "index.html",
+        "order": 65,
+        "keywords": [
+            {
+                "matches": ["sysext", "confext", "extension", "image", "sysupdate", "update"]
+            }
+        ]
+     }
+  }
+}

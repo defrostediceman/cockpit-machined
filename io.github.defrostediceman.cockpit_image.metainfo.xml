@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="addon">
+  <id>io.github.defrostediceman.cockpit_image</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>LGPL-2.1-or-later</project_license>
+  <name>System image and extensions</name>
+  <summary>Update image-based hosts and manage their extensions</summary>
+  <description>
+    <p>
+      This tool is for hosts that are made of images.  On hosts that boot a
+      container image with bootc, it updates the system image, and goes back
+      to the previous version.
+    </p>
+    <p>
+      It also manages system and configuration extensions, the images that
+      systemd-sysext and systemd-confext merge into the system.
+    </p>
+  </description>
+  <extends>org.cockpit_project.cockpit</extends>
+  <launchable type="cockpit-manifest">extensions</launchable>
+  <launchable type="cockpit-manifest">system-image</launchable>
+  <url type="homepage">https://github.com/defrostediceman/cockpit-machined</url>
+  <url type="bugtracker">https://github.com/defrostediceman/cockpit-machined/issues</url>
+  <developer id="io.github.defrostediceman">
+    <name>The cockpit-machined maintainers</name>
+  </developer>
+</component>

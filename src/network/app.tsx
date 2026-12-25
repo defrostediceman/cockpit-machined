@@ -239,7 +239,8 @@ const FileActions = ({ path, link, files, origins, refresh }: {
             {override && <small className="network-subtle">{cockpit.format(_("overridden by $0"), override)}</small>}
             {origin && (shipped
                 ? <Label isCompact className="network-file-shipped">{cockpit.format(_("from the extension $0"), origin.extension)}</Label>
-                : <Label isCompact color="orange" className="network-file-changed" onClick={() => cockpit.jump("/machined/extensions")}>
+                : <Label isCompact color="orange" className="network-file-changed"
+                    {...cockpit.manifests.extensions && { onClick: () => cockpit.jump("/extensions") }}>
                     {cockpit.format(_("in place of the file of the extension $0"), origin.extension)}
                 </Label>)}
             {shipped && canExtend &&

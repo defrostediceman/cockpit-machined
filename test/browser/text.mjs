@@ -3,7 +3,7 @@
 // by themselves, conffiles confback confdir
 // What the host has after them is checked from the host, by just vm-check.
 import { start, steps } from './lib.mjs';
-const t = await start('machined/extensions');
+const t = await start('extensions');
 const { f } = t;
 await f.locator('#extensions-list').waitFor({ timeout: 20000 });
 const row = n => f.locator(`tbody:has(tr[data-row-name="${n}"])`);

@@ -35,6 +35,8 @@ Requires: (edk2-ovmf if qemu-system-x86-core)
 Requires: (edk2-aarch64 if qemu-system-aarch64-core)
 Recommends: swtpm
 Recommends: swtpm-tools
+# its page for extensions was in this package
+Recommends: cockpit-image
 Requires: python3
 Requires: openssl
 Requires: dosfstools
@@ -49,6 +51,21 @@ Requires: findutils
 Cockpit component for managing the containers and virtual machines that
 systemd-machined keeps track of, such as those of systemd-nspawn and
 systemd-vmspawn.
+
+%package -n cockpit-image
+Summary:        Cockpit user interface for image-based hosts
+License:        LGPL-2.1-or-later AND MIT AND 0BSD
+Requires: cockpit-bridge >= 215
+Requires: systemd >= 261
+Requires: findutils
+Conflicts: cockpit-machined < %{version}
+
+%{NPM_PROVIDES_IMAGE}
+
+%description -n cockpit-image
+Cockpit component for hosts that are made of images.  It updates the system
+image of bootc hosts and goes back to the previous version, and manages the
+extensions that systemd-sysext and systemd-confext merge into the system.
 
 %package -n cockpit-nftables
 Summary:        Cockpit user interface for a firewall on nftables
@@ -79,11 +96,14 @@ NODE_ENV=production NODE_PATH=/usr/lib/node_modules:$(echo /usr/lib/node_modules
 
 %install
 date=$(sed -n 2p .release)
-for page in machined nftables; do
-    [ $page = machined ] && dir=dist || dir=dist-nftables
+for page in machined nftables image; do
     metainfo=io.github.defrostediceman.cockpit_$page.metainfo.xml
-    mkdir -p %{buildroot}%{_datadir}/cockpit/$page %{buildroot}%{_datadir}/metainfo po/$page
-    cp -r $dir/* %{buildroot}%{_datadir}/cockpit/$page
+    mkdir -p %{buildroot}%{_datadir}/cockpit %{buildroot}%{_datadir}/metainfo po/$page
+    case $page in
+        machined) cp -r dist %{buildroot}%{_datadir}/cockpit/machined ;;
+        nftables) cp -r dist-nftables %{buildroot}%{_datadir}/cockpit/nftables ;;
+        image) cp -r dist-image/* %{buildroot}%{_datadir}/cockpit ;;
+    esac
     ls po/$page | sed -n 's/\.po$//p' > po/$page/LINGUAS
     msgfmt --xml -d po/$page --template $metainfo -o %{buildroot}%{_datadir}/metainfo/$metainfo
     if [ -n "$date" ]; then
@@ -116,6 +136,13 @@ fi
 %license LICENSE dist/*.LEGAL.txt
 %{_datadir}/cockpit/machined
 %{_datadir}/metainfo/io.github.defrostediceman.cockpit_machined.metainfo.xml
+
+%files -n cockpit-image
+%doc README.md
+%license LICENSE dist-image/*/*.LEGAL.txt
+%{_datadir}/cockpit/extensions
+%{_datadir}/cockpit/system-image
+%{_datadir}/metainfo/io.github.defrostediceman.cockpit_image.metainfo.xml
 
 %files -n cockpit-nftables
 %doc README.md

@@ -4,11 +4,14 @@
 
 | Package | Pages | Source |
 | --- | --- | --- |
-| `cockpit-machined` | Virtual machines, Containers, Networking, Extensions, Customised units | `src/` except `src/nftables` |
+| `cockpit-machined` | Virtual machines, Containers, Networking, Customised units | `src/` except the directories below |
+| `cockpit-image` | Extensions, System image | `src/extensions`, `src/system-image`, `src/shared` |
 | `cockpit-nftables` | Firewall | `src/nftables`, `src/shared` |
 
-`build.js` bundles each package with esbuild, into `dist/` and
-`dist-nftables/`. `cockpit-nftables` imports nothing from the other package.
+`build.js` bundles each package with esbuild, into `dist/`,
+`dist-image/` and `dist-nftables/`. The pages of `cockpit-image` have a
+manifest each, so that only bootc hosts show "System image".
+`cockpit-nftables` imports nothing from the other package.
 ESLint enforces that.
 
 ## Layers

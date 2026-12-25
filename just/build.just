@@ -37,7 +37,7 @@ watch: deps cockpit-lib
 
 [group('build')]
 clean:
-    rm -rf dist/ dist-nftables/ {{ spec }} po/*.pot po/*/LINGUAS metafile.json runtime-npm-modules.txt runtime-npm-modules-nftables.txt
+    rm -rf dist/ dist-nftables/ dist-image/ {{ spec }} po/*.pot po/*/LINGUAS metafile.json runtime-npm-modules.txt runtime-npm-modules-nftables.txt runtime-npm-modules-image.txt
 
 [group('build')]
 version:

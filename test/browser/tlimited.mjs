@@ -60,7 +60,7 @@ await steps(t, 'limited', {
     },
     // everybody may see what is merged
     extensions: async () => {
-        const f = await open('machined/extensions');
+        const f = await open('extensions');
         await f.locator('#extensions-limited').waitFor({ timeout: 20000 });
         await disabled(f, '#extensions-add');
         await shot('limited-extensions');

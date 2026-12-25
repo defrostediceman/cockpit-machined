@@ -54,9 +54,9 @@ vm-run outdir keep="":
 vm-deploy key:
     #!/usr/bin/env bash
     set -euo pipefail
-    echo "dist/ and dist-nftables/ on the test host, before the installed packages: in ~/.local/share/cockpit of root and of every user"
+    echo "dist/, dist-image/ and dist-nftables/ on the test host, before the installed packages: in ~/.local/share/cockpit of root and of every user"
     key=$(cd {{ quote(invocation_directory()) }} && realpath "$1")
-    for pair in dist:machined dist-nftables:nftables; do
+    for pair in dist:machined dist-image/extensions:extensions dist-image/system-image:system-image dist-nftables:nftables; do
         name=${pair##*:}
         tar -C "${pair%%:*}" -c . | ssh -q -i "$key" -p 29022 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o IdentitiesOnly=yes root@127.0.0.1 "
             set -e
@@ -81,7 +81,7 @@ vm-ci rpmdir workdir *groups:
     mkdir -p "$2"
     work=$(realpath "$2")
     shift 2
-    groups=${*:-firewall network containers vms extensions units guests limited}
+    groups=${*:-firewall network containers vms extensions units sysimage guests limited}
     cd {{ quote(root) }}
     [ -w /dev/kvm ] || { echo "/dev/kvm is not there, or not for $(id -un)" >&2; exit 2; }
     sudo -n true 2>/dev/null || { echo "sudo has to work without asking for a password" >&2; exit 2; }
@@ -175,13 +175,13 @@ vm-check *args:
         cat >&2 <<'USAGE'
     usage: just vm-check [-n] KEY [GROUP...]
       KEY    the private key for root on the test host, as given to vm-build
-      GROUP  firewall, network (both when none is named), containers, vms, extensions, units, guests, limited, foreign, or clean to only
+      GROUP  firewall, network (both when none is named), containers, vms, extensions, units, sysimage, guests, limited, foreign, or clean to only
              remove what tests left behind.  containers needs the test host to reach docker.io.  vms serves a disk
              image to the test host from here: CMTEST_IMAGE_FILE, by default alpine-cloud.qcow2 next to KEY, an
              Alpine cloud image with cloud-init (see vm-ci).  limited looks at every page as "viewer", who has no
              administrative access.  foreign is for the nm test host (vm-build VARIANT), where NetworkManager and
              firewalld run; the other groups are for the networkd one.
-      -n     do not put the builds of dist/ and dist-nftables/ on the test host first
+      -n     do not put the builds of dist/, dist-image/ and dist-nftables/ on the test host first
     The pages are used as the ordinary user "admin", who asks for administrative access, when the test host has
     that user, and as root on a test host from before there was one.  CMTEST_USER and CMTEST_PASSWORD name
     someone else.
@@ -287,6 +287,8 @@ vm-check *args:
     for ns in $(ip netns | sed -n 's/^\(cmtest-[^ ]*\).*/\1/p'); do ip netns del "$ns"; done
     networkctl reload
     systemctl stop 'cmtest-*' 2>/dev/null
+    for p in bootc skopeo; do ! findmnt -n /usr/bin/$p >/dev/null || umount /usr/bin/$p; done
+    rm -rf /run/cockpit-machined/system-image
     rm -rf /etc/systemd/system/cmtest-* /etc/systemd/system/systemd-timedated.service.d/cmtest.conf
     rmdir /etc/systemd/system/systemd-timedated.service.d 2>/dev/null
     if ls -d /var/lib/confexts/cmtest-* >/dev/null 2>&1 || systemd-confext status --json=short | grep -q cmtest-; then
@@ -880,8 +882,8 @@ vm-check *args:
             "test \"\$(systemctl show -P InvocationID cmtest-g-alp)\" != $first && ! journalctl -a -u cmtest-g-alp -o cat --no-pager | grep -q 'Trying to halt qemu'"
         first=$(vm 'systemctl show -P InvocationID cmtest-g-alp' < /dev/null)
         page tguests.mjs alp-leave
-        soon "the reboot was finished without the page" \
-            "test \"\$(systemctl show -P InvocationID cmtest-g-alp)\" != $first && systemctl -q is-active cmtest-g-alp && ! systemctl -q is-active cockpit-machined-power-cmtest-galp.service && ! journalctl -a -u cmtest-g-alp -o cat --no-pager | grep -q 'Trying to halt qemu'"
+        host "the reboot was finished without the page" \
+            "for i in \$(seq 180); do if test \"\$(systemctl show -P InvocationID cmtest-g-alp)\" != $first && systemctl -q is-active cmtest-g-alp && ! systemctl -q is-active cockpit-machined-power-cmtest-galp.service; then ! journalctl -a -u cmtest-g-alp -o cat --no-pager | grep -q 'Trying to halt qemu'; exit; fi; sleep 1; done; exit 1"
         page tguests.mjs alp-off
         host "cmtest-galp stays off although its unit always restarts it, without a power cut" \
             'test "$(systemctl show -P ActiveState cmtest-g-alp)" = inactive && l=$(losetup -rfP --show /var/lib/machines/cmtest-alp.raw) && udevadm settle && e=$(dumpe2fs -h $(blkid -t TYPE=ext4 -o device ${l}p*) 2>/dev/null); losetup -d $l; grep -q "^Filesystem state: *clean" <<< "$e" && ! grep -q needs_recovery <<< "$e"'
@@ -1046,6 +1048,56 @@ vm-check *args:
         page tunits.mjs
     }
 
+    sysimage() {
+        set -e
+        note "the system image, with stand-ins for bootc and skopeo"
+        vm bash -s <<'EOF' || die "the stand-ins could not be put in place"
+    set -e
+    d=/var/tmp/cmtest-sysimage
+    mkdir -p $d
+    cat > $d/bootc <<'STUB'
+    #!/bin/bash
+    d=/var/tmp/cmtest-sysimage
+    entry() { echo '{"downloadOnly":false,"pinned":false,"image":{"architecture":"amd64","version":"'$1'.0","timestamp":"2026-12-0'$1'T10:00:00Z","imageDigest":"sha256:'$(sha256sum < $d/manifest-$1 | cut -d' ' -f1)'","image":{"image":"registry.example.org/os:45","transport":"registry"}}}'; }
+    case "$1" in
+    status)
+        staged=null rollback=null
+        [ ! -s $d/staged ] || staged=$(entry $(cat $d/staged))
+        [ ! -s $d/rollback ] || rollback=$(entry $(cat $d/rollback))
+        [ -e $d/queued ] && queued=true || queued=false
+        echo '{"status":{"booted":'$(entry $(cat $d/booted))',"staged":'$staged',"rollback":'$rollback',"rollbackQueued":'$queued'}}' ;;
+    rollback) rm -f $d/staged; if [ -e $d/queued ]; then rm $d/queued; else touch $d/queued; fi ;;
+    upgrade)
+        [ ! -e $d/same ] || { echo "No changes in: docker://registry.example.org/os:45"; exit; }
+        [ ! -e $d/full ] || { echo "error: no space left on device" >&2; exit 1; }
+        for i in $(seq 10); do echo '{"type":"ProgressBytes","task":"pulling","bytes":'$i',"bytesTotal":10}' >&3; sleep 0.7; done
+        cp $d/latest $d/staged ;;
+    esac
+    STUB
+    printf '#!/bin/sh\nd=/var/tmp/cmtest-sysimage\n[ ! -e $d/offline ] || { echo "connection refused" >&2; exit 1; }\ncat "$d/manifest-$(cat $d/latest)"\n' > $d/skopeo
+    chmod 755 $d/bootc $d/skopeo
+    for v in 1 2 3; do echo '{"layers":['$v']}' > $d/manifest-$v; done
+    echo 2 > $d/booted; echo 1 > $d/rollback; echo 2 > $d/latest
+    for p in bootc skopeo; do
+        chcon --reference=/usr/bin/$p $d/$p
+        mount --bind $d/$p /usr/bin/$p
+    done
+    EOF
+        page tsysimage.mjs "look current"
+        vm 'touch /var/tmp/cmtest-sysimage/offline'
+        page tsysimage.mjs error
+        vm 'rm /var/tmp/cmtest-sysimage/offline; echo 3 > /var/tmp/cmtest-sysimage/latest; touch /var/tmp/cmtest-sysimage/full'
+        page tsysimage.mjs failed
+        vm 'mv /var/tmp/cmtest-sysimage/full /var/tmp/cmtest-sysimage/same'
+        page tsysimage.mjs nochange
+        vm 'rm /var/tmp/cmtest-sysimage/same'
+        page tsysimage.mjs "cancel update restart rollback stay"
+        vm 'echo 3 > /var/tmp/cmtest-sysimage/rollback'
+        page tsysimage.mjs previous
+        page tsysimage.mjs auto
+        CMTEST_USER=viewer page tsysimage.mjs limited
+    }
+
     guests() {
         set -e
         note "guests in the units of somebody else"
@@ -1156,7 +1208,7 @@ vm-check *args:
     fi
 
     if [ $deploy = yes ]; then
-        [ -e "$top/dist/manifest.json" ] && [ -e "$top/dist-nftables/manifest.json" ] || { echo "build first: just build production" >&2; exit 2; }
+        [ -e "$top/dist/manifest.json" ] && [ -e "$top/dist-image/extensions/manifest.json" ] && [ -e "$top/dist-nftables/manifest.json" ] || { echo "build first: just build production" >&2; exit 2; }
         note "deploying the builds"
         just vm-deploy "$key" || exit 1
     fi
@@ -1166,7 +1218,7 @@ vm-check *args:
     failed=
     for group in $groups; do
         case "$group" in
-        firewall|network|containers|vms|extensions|units|guests|limited|foreign)
+        firewall|network|containers|vms|extensions|units|sysimage|guests|limited|foreign)
             since=$(vm 'date +%s' < /dev/null 2>/dev/null)
             ($group)
             if [ $? -ne 0 ]; then

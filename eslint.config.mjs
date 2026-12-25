@@ -7,7 +7,7 @@ import neostandard from 'neostandard';
 import tseslint from 'typescript-eslint';
 
 export default [
-    { ignores: ['dist/', 'dist-nftables/', 'node_modules/', 'pkg/', 'test/common/', 'tmp/', '**/node_modules/'] },
+    { ignores: ['dist/', 'dist-nftables/', 'dist-image/', 'node_modules/', 'pkg/', 'test/common/', 'tmp/', '**/node_modules/'] },
     js.configs.recommended,
     ...neostandard({ semi: true, ts: true }),
     react.configs.flat.recommended,

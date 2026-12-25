@@ -37,16 +37,6 @@
             }
         ]
      },
-     "extensions": {
-        "label": "Extensions",
-        "path": "extensions.html",
-        "order": 65,
-        "keywords": [
-            {
-                "matches": ["sysext", "confext", "extension", "image", "sysupdate", "update"]
-            }
-        ]
-     },
      "units": {
         "label": "Customised units",
         "path": "units.html",
