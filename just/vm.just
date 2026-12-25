@@ -605,7 +605,7 @@ vm-check *args:
         page tnetw.mjs "delmore file"
         soon "the VLAN and the bond are gone, and the interface of the file is there" '! ip link show cmtest-v10 2>/dev/null && ! ip link show cmtest-bd0 2>/dev/null && ip link show cmtest-dm0 >/dev/null'
         page tnetw.mjs "delfile delete"
-        soon "no interface of the tests is left" '! ip -o link | grep -q cmtest-'
+        soon "no interface of the tests is left" '! ip -o link | grep cmtest-'
         [ "$(files)" = "$before" ] || die "files of the tests are left: $(files)"
         echo "ok        the files of systemd-networkd are as they were"
 
@@ -1058,6 +1058,7 @@ vm-check *args:
     cat > $d/bootc <<'STUB'
     #!/bin/bash
     d=/var/tmp/cmtest-sysimage
+    [ ! -e $d/locks ] || { exec 9>$d/lock; flock 9; }
     entry() { echo '{"downloadOnly":false,"pinned":false,"image":{"architecture":"amd64","version":"'$1'.0","timestamp":"2026-12-0'$1'T10:00:00Z","imageDigest":"sha256:'$(sha256sum < $d/manifest-$1 | cut -d' ' -f1)'","image":{"image":"registry.example.org/os:45","transport":"registry"}}}'; }
     case "$1" in
     status)
@@ -1091,11 +1092,15 @@ vm-check *args:
         vm 'mv /var/tmp/cmtest-sysimage/full /var/tmp/cmtest-sysimage/same'
         page tsysimage.mjs nochange
         vm 'rm /var/tmp/cmtest-sysimage/same'
+        vm 'touch /var/tmp/cmtest-sysimage/locks'
+        page tsysimage.mjs "cancel during"
+        vm 'cd /var/tmp/cmtest-sysimage && rm locks staged'
         page tsysimage.mjs "cancel update restart rollback stay"
         vm 'echo 3 > /var/tmp/cmtest-sysimage/rollback'
         page tsysimage.mjs previous
         page tsysimage.mjs auto
         CMTEST_USER=viewer page tsysimage.mjs limited
+        host "the stand-ins are gone" 'umount /usr/bin/bootc /usr/bin/skopeo && bootc --version | grep -q "^bootc "'
     }
 
     guests() {

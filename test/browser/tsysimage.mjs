@@ -1,6 +1,6 @@
 // The page for the image of a bootc host.  Needs a host with a newer image to update to; just vm-check puts
 // stand-ins for bootc and skopeo there, so that none has to be downloaded.
-// Steps (CMTEST_STEPS): look current error cancel update restart rollback stay previous failed nochange auto autoskip limited
+// Steps (CMTEST_STEPS): look current error cancel update during restart rollback stay previous failed nochange auto autoskip limited
 import { hostHas, start, steps } from './lib.mjs';
 const t = await start('system-image', { superuser: process.env.CMTEST_STEPS != 'limited' });
 const { f, page } = t;
@@ -45,6 +45,18 @@ await steps(t, 'sysimage', {
         await shot('staged');
         await check('waiting for a restart');
         return await row('staged').innerText();
+    },
+    // with OSTree, bootc says nothing about the versions until the update has ended
+    during: async () => {
+        await check('An update is available');
+        await f.click('#system-image-update');
+        await f.locator('#system-image-progress').waitFor({ timeout: 5000 });
+        await f.evaluate(() => { setTimeout(() => window.location.reload(), 100) });
+        await f.locator('#system-image-updating #system-image-progress').waitFor({ timeout: 20000 });
+        await shot('during');
+        await row('staged').waitFor({ timeout: 900000 });
+        await has('staged', 'Next restart');
+        await check('waiting for a restart');
     },
     restart: async () => {
         await f.click('#system-image-restart');

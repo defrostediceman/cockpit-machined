@@ -46,22 +46,45 @@ function useHostImage() {
     const [auto, setAuto] = useState<AutoUpdate | null>(null);
     const [job, setJob] = useState<Job | null>(null);
     const [problem, setProblem] = useState<string | null>(null);
-    const latest = useRef(0);
+    const turns = useRef({ latest: 0, host: 0, waiting: false });
 
+    /* With OSTree, "bootc status" waits until an update has ended.  So what is
+     * known about that is shown first, and only a page that has no versions to
+     * show yet asks for them meanwhile: they do not change until it has ended.
+     */
     const refresh = useCallback(async () => {
-        const turn = ++latest.current;
-        const autoRead = readAutoUpdate().catch(ex => { logDebug("no state of automatic updates", ex); return null });
+        const now = turns.current;
+        const turn = ++now.latest;
+        const readHost = async () => {
+            try {
+                const newHost = await readHostImage();
+                if (turn > now.host) {
+                    now.host = turn;
+                    setHost(newHost);
+                    setProblem(null);
+                }
+            } catch (ex) {
+                if (turn == now.latest)
+                    setProblem(errorMessage(ex));
+            }
+        };
         try {
-            const [newHost, newJob] = await Promise.all([readHostImage(), readJob()]);
-            const newAuto = await autoRead;
-            if (turn != latest.current)
+            const [newJob, newAuto] = await Promise.all([
+                readJob(),
+                readAutoUpdate().catch(ex => { logDebug("no state of automatic updates", ex); return null }),
+            ]);
+            if (turn != now.latest)
                 return;
-            setHost(newHost);
             setJob(newJob);
             setAuto(newAuto);
-            setProblem(null);
+            if (newJob.state != "running" && !newAuto?.running) {
+                await readHost();
+            } else if (!now.host && !now.waiting) {
+                now.waiting = true;
+                readHost().finally(() => { now.waiting = false });
+            }
         } catch (ex) {
-            if (turn == latest.current)
+            if (turn == now.latest)
                 setProblem(errorMessage(ex));
         }
     }, []);
@@ -99,6 +122,15 @@ const taskText = (task: string | null): string => ({
     importing: _("Importing"),
     staging: _("Preparing for the next restart"),
 })[task ?? ""] ?? _("Updating");
+
+const UpdateProgress = ({ job, children }: { job: Job, children?: React.ReactNode }) => (
+    <Flex flexWrap={{ default: "nowrap" }} alignItems={{ default: "alignItemsFlexEnd" }}>
+        <Progress id="system-image-progress" className="system-image-progress" title={taskText(job.task)}
+                  value={job.percent ?? 0}
+                  measureLocation={job.percent === null ? ProgressMeasureLocation.none : ProgressMeasureLocation.top} />
+        {children}
+    </Flex>
+);
 
 const shortDigest = (digest: string | null) => digest ? digest.replace(/^sha256:/, "").slice(0, 12) : "";
 
@@ -245,15 +277,12 @@ const SystemImagePage = ({ host, auto, job, problem, refresh }: {
                                     </DescriptionListGroup>
                                 </DescriptionList>
                                 {updating
-                                    ? <Flex flexWrap={{ default: "nowrap" }} alignItems={{ default: "alignItemsFlexEnd" }}>
-                                        <Progress id="system-image-progress" className="pf-v6-u-flex-grow-1" title={taskText(job.task)}
-                                                  value={job.percent ?? 0}
-                                                  measureLocation={job.percent === null ? ProgressMeasureLocation.none : ProgressMeasureLocation.top} />
+                                    ? <UpdateProgress job={job}>
                                         <Button variant="secondary" id="system-image-cancel" isDisabled={!!busy} isLoading={busy == "cancel"}
                                                 onClick={() => run("cancel", _("The update could not be cancelled"), cancelUpdate)}>
                                             {_("Cancel")}
                                         </Button>
-                                    </Flex>
+                                    </UpdateProgress>
                                     : found && <FoundAlert found={found} />}
                                 <ListingTable variant="compact" aria-label={_("Versions")}
                                               emptyCaption={_("This host was not started from an image")}
@@ -310,7 +339,19 @@ export const SystemImageApp = () => {
                                            paragraph={_("bootc shows the system image only to administrators.")} />
                         : problem
                             ? <EmptyStatePanel title={_("The system image could not be read")} paragraph={problem} />
-                            : <EmptyStatePanel title={_("Loading...")} loading />}
+                            : job?.state == "running"
+                                ? <Card id="system-image-updating" className="ct-card">
+                                    <CardHeader>
+                                        <CardTitle component="h2">{_("The system image is being updated")}</CardTitle>
+                                    </CardHeader>
+                                    <CardBody>
+                                        <Stack hasGutter>
+                                            <UpdateProgress job={job} />
+                                            {_("The versions are shown when the update has finished.")}
+                                        </Stack>
+                                    </CardBody>
+                                </Card>
+                                : <EmptyStatePanel title={auto?.running ? _("An automatic update is running") : _("Loading...")} loading />}
                 </PageSection>
             </Page>
         );

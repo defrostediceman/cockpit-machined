@@ -258,7 +258,11 @@ export async function startUpdate(): Promise<void> {
 
 /* Until the restart nothing of an update is in use, so it can stop anywhere */
 export async function cancelUpdate(): Promise<void> {
-    await cockpit.spawn(["systemctl", "stop", JOB_UNIT], { err: "message", superuser: "require" });
+    try {
+        await cockpit.spawn(["systemctl", "stop", JOB_UNIT], { err: "message", superuser: "require" });
+    } catch (ex) {
+        throw /not loaded/.test((ex as Error).message) ? new Error(_("The update had already finished.")) : ex;
+    }
     await forgetUpdate();
 }
 

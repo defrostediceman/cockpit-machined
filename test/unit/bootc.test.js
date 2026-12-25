@@ -16,7 +16,7 @@ import { afterEach, beforeEach, describe, test } from 'node:test';
 
 import {
     AUTO_OFF, AUTO_ON, CHECK, NOT_WAITING, READ_JOB, UPDATE,
-    checkForUpdate, digestsOf, IMAGE_IDS, parseAutoUpdate, parseJob, parseStatus, previousIsNewer, restartHost, restartsHost, setAutoUpdate, setRollback,
+    cancelUpdate, checkForUpdate, digestsOf, IMAGE_IDS, parseAutoUpdate, parseJob, parseStatus, previousIsNewer, restartHost, restartsHost, setAutoUpdate, setRollback,
 } from '../../src/machinedApi/bootc.ts';
 
 const stub = globalThis.cockpitStub;
@@ -248,6 +248,19 @@ describe("progress", () => {
         assert.equal(parseJob('running\n{"type":"ProgressSteps","task":"staging","steps":1,"stepsTotal":3}\n').percent, 33);
         assert.equal(parseJob('running\n{"type":"ProgressBytes","task":"pulling","bytes":7,"bytesTotal":0}\n').percent, null);
         assert.equal(parseJob('running\n{"type":"Progr').state, "running");
+    });
+});
+
+describe("cancelling an update", () => {
+    beforeEach(() => stub.reset());
+
+    test("says when it came too late", async () => {
+        await cancelUpdate();
+        assert.equal(stub.spawns.at(-1).argv[0], "rm");
+        stub.reset();
+        stub.onSpawn(argv => argv[1] == "stop" ? stub.fail({ message: "Failed to stop x.service: Unit x.service not loaded." }) : undefined);
+        await assert.rejects(cancelUpdate(), /already finished/);
+        assert.equal(stub.spawns.length, 1);
     });
 });
 
