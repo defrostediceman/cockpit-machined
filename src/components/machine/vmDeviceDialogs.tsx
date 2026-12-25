@@ -28,7 +28,7 @@ import { vmGrowDisk } from '../../machinedApi/vmstorage';
 
 const _ = cockpit.gettext;
 
-const AfterShutdown = ({ machine, bridge } : { machine: Machine, bridge?: boolean }) => machine.running &&
+export const AfterShutdown = ({ machine, bridge } : { machine: Machine, bridge?: boolean }) => machine.running &&
     <Alert variant="warning" isInline title={_("Changes will take effect after shutting down the VM")}>
         {bridge && _("The bridge changes at once, which can interrupt the connections of the virtual machine.")}
     </Alert>;

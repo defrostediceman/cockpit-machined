@@ -57,6 +57,27 @@ export interface ExtraDisk {
     format: "raw" | "qcow2";
 }
 
+/* A directory of the host in the guest */
+export interface Share {
+    /* the option of systemd-vmspawn, as it is */
+    arg: string;
+    source: string;
+    target: string;
+    readOnly: boolean;
+}
+
+const SHARE_OPTIONS = ["--bind=", "--bind-ro="];
+
+/* SOURCE[:TARGET], where a backslash takes the meaning from what follows in the source */
+function parseShare(arg: string): Share {
+    const [, source, target] = /^((?:\\[^]|[^\\:])*)(?::([^]*))?$/.exec(arg.slice(arg.indexOf("=") + 1)) ?? ["", "", ""];
+    const path = source.replace(/\\([^])/g, "$1");
+    return { arg, source: path, target: target ?? path, readOnly: arg.startsWith("--bind-ro=") };
+}
+
+export const shareArg = ({ source, target, readOnly }: Omit<Share, "arg">): string =>
+    `--bind${readOnly ? "-ro" : ""}=${source.replace(/[\\:]/g, "\\$&")}:${target}`;
+
 /* How a VM gets to the network: with a tap interface on the host that
  * systemd-networkd is supposed to take care of, through QEMU itself without
  * anything on the host, or not at all.
@@ -263,7 +284,7 @@ type Config = Pick<RunningInfo, "vcpus" | "memoryTotal"> & { consoles: boolean }
  * ponytail: only knows --cpus= and --ram= with "=", and vmspawn's defaults of 1
  * CPU and 2 GiB; ask vmspawn when it can tell (systemd 263 has that).
  */
-export function parseVmConfig(argv: string[]): Config & { cdrom: string | null, disks: ExtraDisk[], network: VmNetwork } {
+export function parseVmConfig(argv: string[]): Config & { cdrom: string | null, disks: ExtraDisk[], shares: Share[], network: VmNetwork } {
     const option = (name: string) => argv.find(a => a.startsWith(name + "="))?.slice(name.length + 1);
     const ram = /^(\d+)([KMGT]?)/.exec(option("--ram") ?? "2G");
     return {
@@ -279,6 +300,7 @@ export function parseVmConfig(argv: string[]): Config & { cdrom: string | null, 
                     .includes("qcow2");
             return { arg, path: value.slice(start), format: qcow2 ? "qcow2" : "raw" };
         }),
+        shares: argv.filter(a => SHARE_OPTIONS.some(option => a.startsWith(option))).map(parseShare),
         network: argv.includes("--network-user-mode") ? "user" : NETWORK_TAP_OPTIONS.some(o => argv.includes(o)) ? "tap" : "none",
     };
 }
@@ -1117,6 +1139,9 @@ export interface VmConfig {
     addDisk?: { path: string, format: ExtraDisk["format"] };
     /* the option of a disk to remove */
     removeDisk?: string;
+    addShare?: Omit<Share, "arg">;
+    /* the option of a shared directory to remove */
+    removeShare?: string;
     network?: VmNetwork;
     /* the bridge of the host for a tap interface; none when not given */
     bridge?: string | null;
@@ -1186,18 +1211,26 @@ export function vmCommandLine(current: string[], config: VmConfig, keysFile: str
         options["--load-credential=ssh.authorized_keys.root:"] = keysFile;
 
     const argv = current.filter(arg => !Object.keys(options).some(option => arg.startsWith(option)) &&
-                                       arg !== config.removeDisk &&
+                                       arg !== config.removeDisk && arg !== config.removeShare &&
                                        !(config.network && [...NETWORK_TAP_OPTIONS, "--network-user-mode"].includes(arg)))
             .concat(Object.entries(options).flatMap(([option, value]) => value === null ? [] : option + value));
     // always with the format: without it systemd-vmspawn takes every image for a raw one
     if (config.addDisk)
         argv.push(EXTRA_DRIVE_OPTION + config.addDisk.format + ":" + config.addDisk.path);
+    if (config.addShare)
+        argv.push(shareArg(config.addShare));
     if (config.network == "tap")
         argv.push("--network-tap");
     else if (config.network == "user")
         argv.push("--network-user-mode");
     return argv;
 }
+
+/* Where a VM writes to itself, apart from its disks */
+const VM_DIRECTORIES = ["/dev", "/proc", "/run", "/sys", "/var/lib/cockpit-machined", "/var/lib/machines", "/var/lib/systemd", "/var/tmp"];
+
+const holdsVmFiles = (directory: string, image?: string | null): boolean =>
+    [...VM_DIRECTORIES, ...(image ? [image] : [])].some(path => (path + "/").startsWith(directory.replace(/\/*$/, "/")));
 
 /* The drop-in for the unit of a VM that makes it run this command line, with these network cards */
 export function vmDropin(name: string, argv: string[], { mac, cards }: ReturnType<typeof parseCards> = { mac: null, cards: [] }): string {
@@ -1213,18 +1246,29 @@ export function vmDropin(name: string, argv: string[], { mac, cards }: ReturnTyp
 
     // The unit lets its processes open only a few devices, and
     // systemd-vmspawn opens the disks of the VM itself
-    const { cdrom, disks } = parseVmConfig(argv);
+    const { cdrom, disks, shares } = parseVmConfig(argv);
     const devices = [...(cdrom ? [cdrom] : []), ...disks.map(disk => disk.path)]
             .filter((path, index, paths) => path.startsWith("/dev/") && paths.indexOf(path) == index);
 
+    // --bind-ro= only asks the guest to mount it read-only, and root there can do otherwise
+    const sources = (readOnly: boolean) => shares.filter(share => share.readOnly == readOnly && share.source.startsWith("/")).map(share => share.source);
+    const readOnly = sources(true).filter(source => !holdsVmFiles(source));
+    const writeable = readOnly.length > 0 ? [...sources(false), ...disks.map(disk => disk.path)] : [];
+
     return [
         "# Written by Cockpit",
+        // systemd-vmspawn fails without a directory that it is to share
+        ...(shares.length > 0 ? ["[Unit]", ...[...sources(false), ...sources(true)].map(path => `RequiresMountsFor=${quoteWord(path, false)}`)] : []),
         "[Service]",
         `RuntimeDirectory=cockpit-vm-${name}`,
         "RuntimeDirectoryMode=0700",
         `Environment="SYSTEMD_VMSPAWN_QEMU_EXTRA=${qemu.join(" ")}"`,
         ...(mac ? [macSetting(mac)] : []),
         ...devices.map(path => `DeviceAllow=${quoteWord(path, false)} rw`),
+        ...readOnly.map(path => `ReadOnlyPaths=${quoteWord(path, false)}`),
+        ...writeable.map(path => `ReadWritePaths=${quoteWord(path, false)}`),
+        // what the host mounts there later would be writeable
+        ...(readOnly.length > 0 ? ["MountFlags=private"] : []),
         "ExecStart=",
         "ExecStart=" + argv.map(quoteArg).join(" "),
     ].join("\n") + "\n";
@@ -1320,7 +1364,7 @@ export async function vmConfigure(name: string, config: VmConfig, fresh: boolean
     if (!canConfigureVms(systemVersion))
         throw new Error(vmVersionProblem(systemVersion));
     checkName(name);
-    for (const path of [config.cdrom, config.addDisk?.path]) {
+    for (const path of [config.cdrom, config.addDisk?.path, config.addShare?.source, config.addShare?.target]) {
         if (path)
             checkPath(path);
     }
@@ -1628,6 +1672,31 @@ export async function vmAddFirstLogin(name: string, user: string, hash: string, 
 /* Take a disk away from a VM, and delete it if this page made it and that
  * is asked for.
  */
+/* Is this what a directory can be mounted on in a guest? */
+export const validMountPoint = (path: string): boolean =>
+    /^(\/[^/]+)+$/.test(path) && !path.split("/").some(part => part == "." || part == "..") && !hasControlCharacters(path);
+
+/* Share a directory of the host with a VM, from its next start on */
+export async function vmAddShare(machine: Pick<Machine, "name" | "image">, share: Omit<Share, "arg">): Promise<void> {
+    checkPath(share.source);
+    // without links and "..", which systemd does not take
+    const source = (await cockpit.spawn(["sh", "-ec", 'test -d "$1"; realpath -e -- "$1"', "sh", share.source], { err: "message", superuser: "require" })
+            .catch(() => { throw new Error(cockpit.format(_("$0 is not a directory on the host"), share.source)) })).trimEnd();
+    const { shares } = await getVmSettings({ connectionName: "system", name: machine.name });
+    if (shares.some(other => other.target == share.target))
+        throw new Error(cockpit.format(_("Another directory is already mounted at $0"), share.target));
+    if (shares.some(other => other.source == source && other.readOnly != share.readOnly))
+        throw new Error(cockpit.format(_("$0 is already shared with other access"), source));
+    if (share.readOnly && holdsVmFiles(source, machine.image?.fsPath))
+        throw new Error(cockpit.format(_("$0 cannot be shared read-only, as the virtual machine itself writes to it"), source));
+    await vmConfigure(machine.name, { addShare: { ...share, source } });
+}
+
+/* What systemd-vmspawn needs for this is a package of its own, and not every host has it */
+export const canShare = (): Promise<boolean> =>
+    cockpit.spawn(["sh", "-c", "command -v virtiofsd || test -x /usr/libexec/virtiofsd || test -x /usr/lib/virtiofsd"], { err: "ignore" })
+            .then(() => true, () => false);
+
 export async function vmRemoveDisk(name: string, disk: ExtraDisk, deleteFile: boolean): Promise<void> {
     await vmConfigure(name, { removeDisk: disk.arg });
     if (deleteFile && vmOwnsDisk(name, disk)) {

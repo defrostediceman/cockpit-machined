@@ -6,7 +6,8 @@
 - Cockpit 215 or later.
 - systemd 261 or later, with `systemd-container`.
 - For virtual machines: QEMU with UEFI firmware, which the RPM pulls in.
-  `swtpm` gives VMs a TPM and is recommended.
+  `swtpm` gives VMs a TPM, and `virtiofsd` shares directories with them. Both
+  are recommended.
 - For the networking page: systemd-networkd managing the network.
 - For the firewall: `nft`.
 

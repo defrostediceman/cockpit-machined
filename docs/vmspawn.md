@@ -22,6 +22,7 @@ The "Virtual machines" page runs disk images with
 - Switches networking between a tap interface on the host, a bridge of the
   host, QEMU user networking, and none. Sets the MAC address, and adds more
   [interfaces](#networks).
+- Shares [directories of the host](#shared-directories) with VMs.
 - Opens VNC and serial consoles, and ejects the CD.
 - Opens the consoles of VMs that
   [spawnah](https://github.com/defrostediceman/spawnah) runs, from
@@ -92,6 +93,26 @@ TPM, and the disks that this page made for it. Restoring puts all of them back.
 | `/var/lib/cockpit-machined/snapshots/NAME` | Snapshots |
 | `/etc/systemd/system/systemd-vmspawn@NAME.service.d` | Settings of a VM |
 | `/etc/systemd/network/50-cockpit-vm-NAME.network`, `50-cockpit-vm-NAME@2.network` | Bridges of a VM |
+
+## Shared directories
+
+A directory of the host can be mounted in a VM, writeable or read-only. It
+takes effect when the VM is started again, and needs `virtiofsd` on the host.
+
+- **Guests with systemd** mount it at its mount point when they start, before
+  their services. systemd-vmspawn passes them the `fstab.extra` credential.
+- **Other guests** mount it by the tag that the page shows, which counts from
+  `mnt0`: `mount -t virtiofs mnt0 /media`. Removing a directory changes the
+  tags of those after it, from the next start on.
+- **Owners** are the same numbers on both sides. Root in the guest is root in
+  the directory, so share only what the guest may change, or read-only.
+- **Read-only** also holds against root in the guest: the unit of the VM gets
+  `ReadOnlyPaths=`, as `--bind-ro=` is only a request to the guest. The VM does
+  not see file systems that the host mounts below the directory later, and
+  keeps those that are mounted there busy while it runs.
+- **Mounts on the host:** the VM starts after the file system of the directory
+  is mounted, and does not start without the directory.
+- Snapshots, clones and deleting a VM leave the files alone.
 
 ## Networks
 

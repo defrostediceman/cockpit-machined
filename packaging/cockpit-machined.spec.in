@@ -35,6 +35,7 @@ Requires: (edk2-ovmf if qemu-system-x86-core)
 Requires: (edk2-aarch64 if qemu-system-aarch64-core)
 Recommends: swtpm
 Recommends: swtpm-tools
+Recommends: virtiofsd
 # its page for extensions was in this package
 Recommends: cockpit-image
 Requires: python3

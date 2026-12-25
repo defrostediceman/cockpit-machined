@@ -44,6 +44,7 @@ import {
 } from './vmDeviceDialogs.jsx';
 import { VmResourceDialog } from './vmResourceDialog.jsx';
 import { VncConsole } from './VncConsole.jsx';
+import { SharesCard } from './vmShares.jsx';
 import { SnapshotsCard } from './vmSnapshots.jsx';
 import {
     MachineActions, ProblemAlert, accessProblem, machineResourceId, startMachine, vmConfigProblem,
@@ -732,6 +733,7 @@ export const MachineDetailsPage = ({ machine } : { machine: Machine }) => {
                         <UsageCard machine={machine} />
                         <ConsoleCard machine={machine} />
                         <DisksCard machine={machine} />
+                        <SharesCard machine={machine} />
                         <SnapshotsCard machine={machine} />
                         <NetworksCard machine={machine} />
                     </Gallery>

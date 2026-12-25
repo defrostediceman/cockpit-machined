@@ -17,7 +17,7 @@ import {
     canConfigureVms, cloudUserData, downloadWarning, getSpawnahConsoles, getVmSettings, parseVmBridge, vmNetworkFileContent, hashPassword, vmAddFirstLogin, vmConfigureAhead, findVmTap, getVmDiskFiles, getVmLinks, imageClone, imageRemove,
     imageSetReadOnly, initConnection, listMachines, machineStart, machineTerminate, ownsControlSocket,
     parseSystemdVersion, parseVmConfig, quoteArg, setAutostart, siphash24, startFailure, vmAddDisk,
-    vmCommandLine, vmConfigure, vmControlAddress, vmCreateDisk, vmDropin, vmPause, vmRemoveDisk, vmTapName,
+    shareArg, validMountPoint, vmAddShare, vmCommandLine, vmConfigure, vmControlAddress, vmCreateDisk, vmDropin, vmPause, vmRemoveDisk, vmTapName,
 } from '../../src/machinedApi/engine.ts';
 import { freeCardId, normalizeMac, parseCards, randomMac, validMac } from '../../src/machinedApi/vmcards.ts';
 
@@ -660,6 +660,73 @@ describe("what the page for containers manages", () => {
         }
         assert.deepEqual(busCalls, []);
         assert.deepEqual(stub.spawns, []);
+    });
+});
+
+describe("directories that a VM shares with the host", () => {
+    const share = (source, target, readOnly = false) => ({ source, target, readOnly });
+    // where a path leads, for the script that asks
+    let links;
+    beforeEach(() => {
+        links = {};
+        stub.onSpawn(argv => argv[0] == "sh" && /realpath/.test(argv[2]) ? (links[argv[4]] ?? argv[4]) + "\n" : undefined);
+    });
+
+    test("are written without links, which systemd would not take for a read-only path", async () => {
+        links = { "/srv/../data": "/data", "/srv/state": "/var/lib" };
+        await vmAddShare(machine(), share("/srv/../data", "/d", true));
+        assert.match(stub.replaced[DROPIN], /ReadOnlyPaths=\/data\n/);
+        await assert.rejects(vmAddShare(machine(), share("/srv/state", "/s", true)), /\/var\/lib cannot be shared read-only/);
+    });
+
+    test("are read back as they were written, whatever is in the path", () => {
+        const shares = [share("/srv/media", "/media"), share("/srv/a:b \\c", "/mnt/a:b", true)];
+        assert.deepEqual(shares.map(shareArg), ["--bind=/srv/media:/media", "--bind-ro=/srv/a\\:b \\\\c:/mnt/a:b"]);
+        assert.deepEqual(parseVmConfig([...TEMPLATE, ...shares.map(shareArg)]).shares, shares.map(s => ({ arg: shareArg(s), ...s })));
+        // the same path in the guest
+        assert.deepEqual(parseVmConfig(["systemd-vmspawn", "--bind=/srv"]).shares, [{ arg: "--bind=/srv", ...share("/srv", "/srv") }]);
+        assert.deepEqual(parseVmConfig(TEMPLATE).shares, []);
+    });
+
+    test("have to be mounted on the host before the VM starts", () => {
+        const text = vmDropin("web", [...TEMPLATE, "--bind=/srv/my media:/media", "--bind-ro=/srv/100%:/b"]);
+        assert.ok(text.startsWith('# Written by Cockpit\n[Unit]\nRequiresMountsFor="/srv/my media"\nRequiresMountsFor="/srv/100%%"\n[Service]\n'), text);
+    });
+
+    test("that are read-only are so for the VM as a whole, not only in the guest", () => {
+        const paths = argv => vmDropin("web", argv).split("\n")
+                .filter(line => /^Read.*Paths=/.test(line));
+        assert.deepEqual(paths([...TEMPLATE, "--bind=/srv/a:/a", "--extra-drive=raw:/srv/b/disk.raw", "--bind-ro=/srv/b:/b"]),
+                         ["ReadOnlyPaths=/srv/b", "ReadWritePaths=/srv/a", "ReadWritePaths=/srv/b/disk.raw"]);
+        assert.ok(vmDropin("web", [...TEMPLATE, "--bind-ro=/srv/b:/b"]).split("\n")
+                .includes("MountFlags=private"));
+        // an option of somebody else that would keep the VM from starting
+        assert.deepEqual(paths([...TEMPLATE, "--bind-ro=/:/host"]), []);
+        assert.deepEqual(paths([...TEMPLATE, "--bind=/srv/a:/a"]), []);
+    });
+
+    test("are added and removed by their option", async () => {
+        unitArgv = [...TEMPLATE, "--bind=/srv/a:/a"];
+        await vmAddShare(machine(), share("/srv/b", "/b", true));
+        assert.match(stub.replaced[DROPIN], /ExecStart=systemd-vmspawn .* --bind=\/srv\/a:\/a .*--bind-ro=\/srv\/b:\/b\n/);
+        await vmConfigure("web", { removeShare: "--bind=/srv/a:/a" });
+        assert.doesNotMatch(stub.replaced[DROPIN], /bind=|RequiresMountsFor/);
+    });
+
+    test("cannot be mounted at the same place, or written with a line break", async () => {
+        unitArgv = [...TEMPLATE, "--bind=/srv/a:/a"];
+        await assert.rejects(vmAddShare(machine(), share("/srv/b", "/a")), /already mounted at \/a/);
+        await assert.rejects(vmAddShare(machine(), share("/srv/a", "/c", true)), /other access/);
+        for (const path of ["/", "/var", "/var/tmp", "/var/lib/machines"])
+            await assert.rejects(vmAddShare(machine(), share(path, "/c", true)), /cannot be shared read-only/);
+        await assert.rejects(vmConfigure("web", { addShare: share("/srv/b\nExecStart=x", "/b") }), /control character/);
+        assert.deepEqual(stub.replaced, {});
+    });
+
+    test("only go to an absolute path below the root", () => {
+        assert.deepEqual(["/media", "/srv/my media"].map(validMountPoint), [true, true]);
+        for (const bad of ["", "/", "media", "/a/", "/a//b", "/a/../b", "/a/.", "/a\nb"])
+            assert.equal(validMountPoint(bad), false, bad);
     });
 });
 
