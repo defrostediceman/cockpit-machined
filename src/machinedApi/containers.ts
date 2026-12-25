@@ -18,6 +18,7 @@ import cockpit from 'cockpit';
 import type { Machine } from '../types';
 import { errorName, logDebug } from '../helpers';
 import { call, machined } from './client';
+import { PREVIOUS, runContainerUpdate } from './containerupdates';
 import { listBridges, machineStart, machineTerminate, setAutostart, validBridgeName as validBridge } from './engine';
 import { forceStopUnit, stopUnit } from './guestunits';
 
@@ -462,6 +463,10 @@ export interface ContainerStore {
     sources: Record<string, ImageSource>;
     /* The containers whose last run failed */
     failed: string[];
+    /* The containers whose image has other layers now, as it was pulled again */
+    outdated: string[];
+    /* The containers whose version from before the last update is kept */
+    previous: string[];
 }
 
 /* The names in here come from files: no name gets to be a property that
@@ -473,6 +478,8 @@ export const emptyStore = (): ContainerStore => ({
     imageDefaults: Object.create(null),
     sources: Object.create(null),
     failed: [],
+    outdated: [],
+    previous: [],
 });
 
 /* One line for each file: what it is, and its content in base64, so that
@@ -496,6 +503,17 @@ for f in /etc/systemd/system/systemd-nspawn@*.service.d${DROPIN}; do
     plain "$f" "$n" && emit "unit/$n" "$f"
 done
 cd ${SOURCES} 2>/dev/null && for f in *; do plain "$f" "$f" && emit "source/$f" "$f"; done
+layers() { find "${IMAGES}/$1.mstack" -mindepth 1 -maxdepth 1 ! -name rw -printf '%f %l\\n' 2>/dev/null | sort; }
+for f in ${SETTINGS}/*.nspawn; do
+    n=\${f##*/}
+    n=\${n%.nspawn}
+    plain "$f" "$n" && [ -d "${IMAGES}/$n.mstack" ] || continue
+    [ ! -d "${IMAGES}/${PREVIOUS}/$n.mstack" ] || echo "previous/$n "
+    m=$(sed -n 's/^${IMAGE_MARK}//p' "$f" | head -n 1 | sed 's/^[[:space:]]*//; s/[[:space:]].*//')
+    case $m in ""|*[!A-Za-z0-9_.-]*) continue ;; esac
+    i=$(layers "$m")
+    [ -z "$i" ] || [ "$i" = "$(layers "$n")" ] || echo "outdated/$n "
+done
 printf 'failed/ '
 systemctl list-units --failed --plain --no-legend 'systemd-nspawn@*.service' 2>/dev/null | base64 -w0
 echo
@@ -530,6 +548,8 @@ export function parseStoreListing(output: string): ContainerStore {
                 const [source, verify] = text.split("\n");
                 if (source && !CONTROL.test(source) && !/\s/.test(source))
                     store.sources[name] = { source, verify: verify == "signature" || verify == "checksum" ? verify : "no" };
+            } else if (kind == "outdated" || kind == "previous") {
+                store[kind].push(name);
             } else if (kind == "failed") {
                 store.failed = [...text.matchAll(/systemd-nspawn@(.+?)\.service/g)].map(m => m[1]);
                 store.readable = true;
@@ -675,7 +695,7 @@ if command -v pgrep >/dev/null && pgrep -x systemd-pull >/dev/null; then exit 0;
 for l in .oci-sha256:*; do
     [ -d "$l" ] || continue
     used=
-    for s in *.mstack/*; do
+    for s in *.mstack/* ${PREVIOUS}/*.mstack/*; do
         [ -L "$s" ] && [ "$(readlink "$s")" = "../$l" ] && used=1 && break
     done
     # layers are marked immutable, and machined does not remove hidden images
@@ -1336,6 +1356,34 @@ export async function containerRestart(machine: Machine, force: boolean): Promis
     await containerStart(machine);
 }
 
+const removePrevious = (name: string) =>
+    cockpit.spawn(["sh", "-ec", `rm -rf --one-file-system -- "${IMAGES}/${PREVIOUS}/$1.mstack"`, "sh", name], root);
+
+/* Can this container get another version of its image? */
+export const canUpdate = (container: Machine, store: ContainerStore): boolean =>
+    container.connectionName == "system" && !container.guest && container.image?.type == "mstack" &&
+    !!store.containers[container.name]?.image;
+
+/* Make the container anew from what its image is now, with its settings and
+ * volumes, and keep the version from before
+ */
+export async function containerUpdate(container: Machine, image: string): Promise<void> {
+    await runContainerUpdate("update", container, image, IMAGES, LOCK);
+    // the one from before that may have been the last to use some layers
+    await pruneLayers();
+}
+
+/* Swap the container with the version from before */
+export const containerGoBack = (container: Machine): Promise<void> =>
+    runContainerUpdate("back", container, "", IMAGES, LOCK);
+
+export async function containerForgetPrevious(container: Machine): Promise<void> {
+    if (!validName(container.name))
+        throw new Error("invalid name " + JSON.stringify(container.name));
+    await removePrevious(container.name);
+    await pruneLayers();
+}
+
 export async function containerDelete(machine: Machine): Promise<void> {
     if (machine.connectionName != "system") {
         if (machine.running)
@@ -1353,6 +1401,7 @@ export async function containerDelete(machine: Machine): Promise<void> {
     // The tree goes first: while some of it is left, this is still a
     // container, and can be deleted once more.
     await removeTree(machine.name);
+    await removePrevious(machine.name);
     await removeSettings(machine.name);
     // a container that failed would stay on the Services page
     await systemctl("reset-failed", containerUnit(machine.name)).catch(() => null);
@@ -1370,6 +1419,8 @@ if [ -e "${SETTINGS}/$2.nspawn" ] || [ -L "${SETTINGS}/$2.nspawn" ] || [ -e "$4"
     exit ${SETTINGS_TAKEN}
 fi
 if [ -d "$1.mstack" ]; then mv "$1.mstack" "$2.mstack"; else mv "$1" "$2"; fi
+rm -rf --one-file-system -- "${PREVIOUS}/$2.mstack"
+if [ -d "${PREVIOUS}/$1.mstack" ]; then mv "${PREVIOUS}/$1.mstack" "${PREVIOUS}/$2.mstack"; fi
 test ! -f "${SETTINGS}/$1.nspawn" || mv "${SETTINGS}/$1.nspawn" "${SETTINGS}/$2.nspawn"
 if [ -d "$3" ]; then mv "$3" "$4"; fi
 systemctl daemon-reload

@@ -773,6 +773,28 @@ vm-check *args:
             '[ "$(stat -c %a /etc/systemd/nspawn/cmtest-c1.nspawn)" = 600 ] && grep -qx Bridge=cmtest-ctbr /etc/systemd/nspawn/cmtest-c1.nspawn'
         page tcont.mjs netveth
         host "and back to a link of its own" '! grep -q ^Bridge= /etc/systemd/nspawn/cmtest-c1.nspawn && grep -qx VirtualEthernet=yes /etc/systemd/nspawn/cmtest-c1.nspawn'
+        vm sh -s <<'EOF' || die "cmtest-alpine could not get another layer"
+    set -e
+    cd /var/lib/machines
+    mkdir -m 755 .oci-sha256:cmtest-v2
+    echo 2 > .oci-sha256:cmtest-v2/cmtest-v2
+    last=$(ls cmtest-alpine.mstack | grep '^layer@' | sort -t@ -k2 -n | tail -n 1)
+    ln -s ../.oci-sha256:cmtest-v2 "cmtest-alpine.mstack/layer@$((${last#layer@} + 1))"
+    EOF
+        page tcont.mjs update
+        host "cmtest-c1 has the new layer, and none of its data from before" \
+            'l=$(machinectl show cmtest-c1 -p Leader --value) && test -e /proc/$l/root/cmtest-v2 && ! test -e /proc/$l/root/cmtest-seccomp && test -e /proc/$l/root/host-os-release'
+        soon "the update has finished" '! systemctl -q is-active cockpit-machined-update-cmtest-c1.service'
+        page tcont.mjs back
+        host "cmtest-c1 is as it was before the update" \
+            'l=$(machinectl show cmtest-c1 -p Leader --value) && ! test -e /proc/$l/root/cmtest-v2 && test -e /proc/$l/root/cmtest-seccomp'
+        vm 'rm -rf /var/lib/machines/.oci-sha256:cmtest-v2/* && mkdir -p /var/lib/machines/.oci-sha256:cmtest-v2/bin && echo broken > /var/lib/machines/.oci-sha256:cmtest-v2/bin/sh && chmod 755 /var/lib/machines/.oci-sha256:cmtest-v2/bin/sh' < /dev/null
+        soon "the update has finished" '! systemctl -q is-active cockpit-machined-update-cmtest-c1.service'
+        page tcont.mjs updatebad
+        host "an update that does not run was undone" \
+            'l=$(machinectl show cmtest-c1 -p Leader --value) && test -e /proc/$l/root/cmtest-seccomp && test -d /var/lib/machines/.cockpit-previous/cmtest-c1.mstack'
+        page tcont.mjs forget
+        host "nothing is left of the previous version" '! ls -A /var/lib/machines/.cockpit-previous | grep -q .'
         page tcont.mjs "stop rename start restart env forcestop"
         page tcont.mjs "fail delbad delete"
         host "the containers are gone with their settings" '! ls -d /var/lib/machines/cmtest-c1* /var/lib/machines/cmtest-bad* /etc/systemd/nspawn/cmtest-c1.nspawn /etc/systemd/system/systemd-nspawn@cmtest-c1.service.d 2>/dev/null'

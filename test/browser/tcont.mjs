@@ -1,6 +1,7 @@
 // The containers page, with an image from docker.io that the test host has to be able to download.
 // Steps (CMTEST_STEPS): pull create details netbridge netveth stop start restart forcestop delete imgdelete,
-// and shot rename quote repull env fail delbad prune.  tcontclean.mjs deletes what is left of them.
+// and shot rename quote repull env fail delbad prune update back updatebad forget (for an image that
+// has other layers than the container).  tcontclean.mjs deletes what is left of them.
 // The waits of fixed length give a console or a log the time to fill: the page does not tell when they have.
 import { hostHas, onHost, start, steps } from './lib.mjs';
 const t = await start('machined/containers');
@@ -76,6 +77,14 @@ await steps(t, 'cont', {
     stop: async () => { await menu(C, 'Stop'); await state(C, 'exited', 40000) },
     start: async () => { await menu(C, 'Start'); await state(C, 'running') },
     restart: async () => { const a = await crow(C).locator('tr').first().getAttribute('data-started-at'); await menu(C, 'Force restart'); await page.waitForTimeout(8000); await state(C, 'running'); return a + ' -> ' + await crow(C).locator('tr').first().getAttribute('data-started-at') },
+    update: async () => {
+        await crow(C).locator('.ct-badge-container-outdated').waitFor({ timeout: 30000 });
+        await menu(C, 'Update'); await f.locator('#container-version-dialog', { hasText: '/host-os-release' }).waitFor({ timeout: 5000 }); await shot('update');
+        await f.click('#btn-ctr-version'); await gone(crow(C).locator('.ct-badge-container-outdated')); await state(C, 'running');
+    },
+    back: async () => { await menu(C, 'Go back to previous version'); await shot('back'); await f.click('#btn-ctr-version'); await crow(C).locator('.ct-badge-container-outdated').waitFor({ timeout: 60000 }); await state(C, 'running') },
+    updatebad: async () => { await menu(C, 'Update'); await f.click('#btn-ctr-version'); await f.getByText('Failed to update container').waitFor({ timeout: 90000 }); await f.getByText('show more').click(); await f.getByText('did not keep running').waitFor({ timeout: 5000 }); await shot('update-undone'); await state(C, 'running') },
+    forget: async () => { await menu(C, 'Delete previous version'); await f.click('#btn-ctr-version'); await gone(f.locator('#container-version-dialog')); await gone(crow(C).locator('.container-busy')); await crow(C).locator('.pf-v6-c-table__action button').click(); await f.getByRole('menuitem', { name: 'Delete', exact: true }).waitFor({ timeout: 5000 }); if (await f.getByRole('menuitem', { name: 'Delete previous version' }).count()) throw new Error('the previous version is still offered'); await page.keyboard.press('Escape') },
     forcestop: async () => { await menu(C, 'Force stop'); await state(C, 'exited', 20000) },
     rename: async () => { await menu(C, 'Rename'); await f.fill('#rename-dialog-container-name', C + 'b'); await f.click('#btn-rename-dialog-container'); await crow(C + 'b').waitFor({ timeout: 20000 }); await menu(C + 'b', 'Rename'); await f.fill('#rename-dialog-container-name', C); await f.click('#btn-rename-dialog-container'); await crow(C).waitFor({ timeout: 20000 }) },
     delete: async () => { await menu(C, 'Delete'); await shot('delete'); await f.click('#btn-ctr-delete'); await gone(crow(C)) },
