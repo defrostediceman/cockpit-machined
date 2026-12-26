@@ -1180,6 +1180,20 @@ describe("the list of machines", () => {
         assert.ok(varlink.every(s => s.argv[3].startsWith("unix:/run/systemd/")));
     });
 
+    test("the status of QEMU says why a VM does not run, and is read once", async () => {
+        const list = async status => {
+            stub.spawns.length = 0;
+            stub.onSpawn(argv => argv[4]?.endsWith(".Describe") ? JSON.stringify({ running: status == "running", status }) : undefined);
+            const web = (await listMachines("system")).find(m => m.name == "web");
+            assert.equal(stub.spawns.filter(s => s.argv[4]?.endsWith(".Describe")).length, 1);
+            return web;
+        };
+        // a write found no space on the host
+        assert.equal((await list("io-error")).state, "io-error");
+        assert.equal((await list("running")).state, "running");
+        assert.equal((await list("unknown")).state, "running");
+    });
+
     test("only the system's own VM gets the consoles that this page adds, the others spawnah's", async () => {
         // both say --console=headless, only "web" runs in the unit of this page
         stub.files["/proc/10/cmdline"] = new TextEncoder().encode([...TEMPLATE, "--console=headless"].join("\0"));

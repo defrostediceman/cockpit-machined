@@ -14,7 +14,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, test } from 'node:test';
 
 import {
-    IN_USE, MISSING, NOT_LARGER, NO_SPACE, OTHER_KEYS, SCRIPT, snapshotId, vmGrowDisk, vmSnapshotCreate, vmSnapshotDelete,
+    IN_USE, MISSING, NOT_LARGER, NO_SPACE, OTHER_KEYS, SCRIPT, getFreeSpace, snapshotId, vmGrowDisk, vmSnapshotCreate, vmSnapshotDelete,
     vmSnapshotRestore, vmSnapshots, vmSnapshotsForget,
 } from '../../src/machinedApi/vmstorage.ts';
 
@@ -214,5 +214,43 @@ describe("the requests", () => {
     test("errors are explained", async () => {
         stub.onSpawn(() => stub.fail({ exit_status: NO_SPACE, message: "exited" }));
         await assert.rejects(vmSnapshotCreate("web", "", []), /not enough free space/);
+    });
+});
+
+describe("free space", () => {
+    let dir;
+    beforeEach(() => {
+        dir = fs.mkdtempSync(path.join(os.tmpdir(), "vmstorage-"));
+        stub.reset();
+    });
+    afterEach(() => fs.rmSync(dir, { recursive: true }));
+    // the command runs for real, with a stand-in for df when there is one
+    const real = () => stub.onSpawn(argv => {
+        const { status, stdout, stderr } = spawnSync(argv[0], argv.slice(1),
+                                                     { encoding: "utf8", env: { ...process.env, DIR: dir, PATH: dir + ":" + process.env.PATH } });
+        return status == 0 ? stdout : stub.fail({ exit_status: status, message: stderr });
+    });
+
+    test("is that of the closest directory that is there", async () => {
+        fs.writeFileSync(path.join(dir, "df"), '#!/bin/sh\nprintf "%s\\n" "$@" > "$DIR/args"\necho "      Avail"; echo "5368709120"\n', { mode: 0o755 });
+        real();
+        const asked = () => fs.readFileSync(path.join(dir, "args"), "utf8").trim()
+                .split("\n")
+                .pop();
+        assert.equal(await getFreeSpace(path.join(dir, "disks/a b/disk1.raw")), 5 * 1024 ** 3);
+        assert.equal(asked(), dir);
+        fs.writeFileSync(path.join(dir, "web.raw"), "");
+        await getFreeSpace(path.join(dir, "web.raw"));
+        assert.equal(asked(), path.join(dir, "web.raw"));
+        await getFreeSpace("/nonexistent/web");
+        assert.equal(asked(), "/");
+    });
+
+    test("is a number of bytes", async () => {
+        real();
+        const { bavail, bsize } = fs.statfsSync(dir);
+        const free = await getFreeSpace(dir);
+        // others write to it as well
+        assert.ok(Math.abs(free - bavail * bsize) < 1024 ** 3, String(free));
     });
 });

@@ -19,14 +19,14 @@ import { useDialogs } from 'dialogs.jsx';
 
 import type { Machine } from '../../types';
 import { appState } from '../../state';
-import { errorMessage, isVm, validDisk } from '../../helpers';
+import { errorMessage, isVm, logDebug, validDisk } from '../../helpers';
 import {
     type ExtraDisk, type VmCards, type VmNetwork,
     getVmSettings, listVlanBridges, listVmBridges, networkdActive, validMachineName, vmAddDisk, vmConfigure, vmOwnsDisk, vmRemoveDisk,
 } from '../../machinedApi/engine';
 import { type VmVlan, freeCardId, normalizeMac, randomMac, validMac, validVlan } from '../../machinedApi/vmcards';
 import { MAX_DELAY, type StartOrder, validDelay } from '../../machinedApi/vmorder';
-import { vmGrowDisk } from '../../machinedApi/vmstorage';
+import { DISKS, getFreeSpace, vmGrowDisk } from '../../machinedApi/vmstorage';
 
 const _ = cockpit.gettext;
 
@@ -34,6 +34,30 @@ export const AfterShutdown = ({ machine, bridge } : { machine: Machine, bridge?:
     <Alert variant="warning" isInline title={_("Changes will take effect after shutting down the VM")}>
         {bridge && _("The bridge and the VLAN change at once, which can interrupt the connections of the virtual machine.")}
     </Alert>;
+
+/* What is free where a disk goes.  Images are sparse, so one that can grow
+ * by more bytes than that is allowed all the same.
+ */
+export const FreeSpace = ({ path, growth } : { path: string, growth: number }) => {
+    const [free, setFree] = useState<number | null>(null);
+
+    useEffect(() => {
+        getFreeSpace(path).then(setFree, ex => logDebug("no free space for", path, ex));
+    }, [path]);
+
+    if (free === null)
+        return null;
+    const size = cockpit.format_bytes(free, { base2: true });
+    return (
+        <HelperText>
+            <HelperTextItem id="vm-free-space" variant={growth > free ? "warning" : "default"}>
+                {growth > free
+                    ? cockpit.format(_("Only $0 is free on this file system of the host, and the disk may need more. If the file system is full, the virtual machine stops until there is space."), size)
+                    : cockpit.format(_("$0 is free on this file system of the host."), size)}
+            </HelperTextItem>
+        </HelperText>
+    );
+};
 
 export const secureBootLabel = () => _("Only start systems signed for Microsoft's keys");
 export const secureBootHelp = () => _("Fedora, Debian, Ubuntu, Windows and others are signed. Images that are not, such as those of Alpine, do not start.");
@@ -178,6 +202,7 @@ export const AddDiskDialog = ({ machine, onDone } : { machine: Machine, onDone: 
                     <TextInput id="vm-disk-size" type="number" value={size}
                                validated={problem ? "error" : "default"} onChange={(_ev, v) => setSize(v)} />
                     {problem && <HelperText><HelperTextItem variant="error">{problem}</HelperTextItem></HelperText>}
+                    <FreeSpace path={`${DISKS}/${machine.name}`} growth={+size * 1024 ** 3} />
                 </FormGroup>
                 : <FormGroup label={_("Disk image")} fieldId="vm-disk-path">
                     <FileAutoComplete id="vm-disk-path" superuser="try" onlyDirectories={false}
@@ -188,8 +213,14 @@ export const AddDiskDialog = ({ machine, onDone } : { machine: Machine, onDone: 
     );
 };
 
-/* "size" is in bytes */
-export const GrowDiskDialog = ({ machine, path, size, onDone } : { machine: Machine, path: string, size: number, onDone: () => void }) => {
+/* "size" and "used" are in bytes */
+export const GrowDiskDialog = ({ machine, path, size, used, onDone } : {
+    machine: Machine,
+    path: string,
+    size: number,
+    used: number,
+    onDone: () => void,
+}) => {
     const current = size / 1024 ** 3;
     const [value, setValue] = useState(String(Math.ceil(current) + 10));
     const problem = Number.isFinite(+value) && +value > current ? null : _("Enter a size larger than the current one");
@@ -208,6 +239,7 @@ export const GrowDiskDialog = ({ machine, path, size, onDone } : { machine: Mach
                         {problem ?? _("A disk cannot be made smaller again. Many cloud images use the new space at the next start; otherwise, extend the partition and file system in the virtual machine.")}
                     </HelperTextItem>
                 </HelperText>
+                <FreeSpace path={path} growth={+value * 1024 ** 3 - used} />
             </FormGroup>
         </ActionDialog>
     );

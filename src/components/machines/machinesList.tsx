@@ -138,7 +138,7 @@ export const MachinesList = ({ machines } : { machines: Machine[] }) => {
     const [stateFilter, setStateFilter] = useState<MachineState | null>(null);
     const [stateIsExpanded, setStateIsExpanded] = useState(false);
 
-    const states = (["running", "shut off", "paused", "opening", "closing"] as MachineState[])
+    const states = (["running", "shut off", "paused", "io-error", "opening", "closing"] as MachineState[])
             .filter(state => machines.some(m => m.state == state));
     // Never hide everything because of a state that is not in the menu anymore
     const activeState = stateFilter && states.includes(stateFilter) ? stateFilter : null;

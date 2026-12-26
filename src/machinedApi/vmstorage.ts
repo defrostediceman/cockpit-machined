@@ -17,8 +17,8 @@ import type { Machine } from '../types';
 
 const _ = cockpit.gettext;
 
-const IMAGES = "/var/lib/machines";
-const DISKS = "/var/lib/cockpit-machined/disks";
+export const IMAGES = "/var/lib/machines";
+export const DISKS = "/var/lib/cockpit-machined/disks";
 const SNAPSHOTS = "/var/lib/cockpit-machined/snapshots";
 const UNITS = "/run/systemd/system";
 const NAME = /^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*$/;
@@ -252,6 +252,16 @@ export async function vmSnapshots(name: string): Promise<VmSnapshot[]> {
         return [{ id, size: +size * 1024, description, created: Date.UTC(year, month - 1, day, hour, minute, second) }];
     })
             .reverse();
+}
+
+/* The bytes that are free on the file system where a file is, or would be made:
+ * its directory may not be there yet
+ */
+export async function getFreeSpace(path: string): Promise<number> {
+    const out = await cockpit.spawn(["sh", "-ec", 'p=$1; until [ -e "$p" ]; do p=$(dirname -- "$p"); done; df --output=avail -B1 -- "$p"', "sh", path],
+                                    { err: "message", superuser: "try" });
+    return Number(out.trim().split("\n")
+            .pop());
 }
 
 /* Make a raw disk image larger, to that many bytes */

@@ -57,7 +57,7 @@ const settingsOf = (container: Machine): ContainerSettings | undefined =>
 const STATES = ["Running", "Starting", "Stopping", "Exited"];
 
 function stateOf(container: Machine): string {
-    return { running: "Running", paused: "Running", opening: "Starting", closing: "Stopping", "shut off": "Exited" }[container.state];
+    return { running: "Running", paused: "Running", "io-error": "Running", opening: "Starting", closing: "Stopping", "shut off": "Exited" }[container.state];
 }
 
 /* In the language of the page, which is only known once it shows something */

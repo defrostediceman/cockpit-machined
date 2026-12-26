@@ -21,6 +21,7 @@ const transform = (): Record<string, Record<string, string>> => ({
     resourceStates: {
         running: _("Running"),
         paused: _("Paused"),
+        'io-error': _("Stopped by disk error"),
         opening: _("Starting"),
         closing: _("Shutting down"),
         'shut off': _("Shut off"),

@@ -10,9 +10,10 @@
 export type ConnectionName = "system" | "session";
 
 /* machined reports "opening", "running" and "closing" for registered
- * machines.  An image without a registered machine is "shut off".
+ * machines.  An image without a registered machine is "shut off".  QEMU says
+ * whether a VM is "paused", or was stopped when a write to a disk failed.
  */
-export type MachineState = "opening" | "running" | "paused" | "closing" | "shut off";
+export type MachineState = "opening" | "running" | "paused" | "io-error" | "closing" | "shut off";
 
 /* Which systemd tool starts an image */
 export type Runner = "nspawn" | "vmspawn";

@@ -37,7 +37,8 @@ import {
     machinePowerOff, machineReboot, machineStart, machineTerminate,
     validMachineName, vmPause, vmResume, vmVersionProblem,
 } from '../../machinedApi/engine';
-import { ownsImage, vmSnapshots } from '../../machinedApi/vmstorage';
+import { IMAGES, ownsImage, vmSnapshots } from '../../machinedApi/vmstorage';
+import { FreeSpace } from './vmDeviceDialogs.jsx';
 
 const _ = cockpit.gettext;
 
@@ -150,6 +151,8 @@ const ConfirmDialog = ({
 };
 
 const CloneDialog = ({ machine } : { machine: Machine }) => {
+    // machined puts the copy there
+    const target = machine.connectionName == "system" ? IMAGES : machine.image?.fsPath;
     const Dialogs = useDialogs();
     const [name, setName] = useState(machine.name + "-clone");
     const [inProgress, setInProgress] = useState(false);
@@ -196,6 +199,7 @@ const CloneDialog = ({ machine } : { machine: Machine }) => {
                             <HelperText>
                                 <HelperTextItem variant="error">{problem}</HelperTextItem>
                             </HelperText>}
+                        {target && <FreeSpace path={target} growth={machine.image?.capacity ?? 0} />}
                     </FormGroup>
                 </Form>
                 {machine.connectionName == "system" && isVm(machine) && vmConfigProblem() === null &&
@@ -352,6 +356,8 @@ export const MachineActions = ({
         <ConfirmDialog idPrefix={id} machine={machine} title={fmt_to_fragments(title, name)} titleIcon={icon} actionsList={actionsList} />
     );
 
+    const onResume = () => runOperation(machine, _("$0 failed to resume"), () => vmResume(machine));
+
     let primary = null;
 
     if (isActive(machine)) {
@@ -359,9 +365,17 @@ export const MachineActions = ({
             if (machine.state == "running") {
                 item("pause", _("Pause"), () => runOperation(machine, _("$0 failed to pause"), () => vmPause(machine)));
                 divider("pause");
-            } else if (machine.state == "paused") {
-                item("resume", _("Resume"), () => runOperation(machine, _("$0 failed to resume"), () => vmResume(machine)));
+            } else if (machine.state == "paused" || machine.state == "io-error") {
+                item("resume", _("Resume"), onResume);
                 divider("resume");
+            }
+            if (machine.state == "io-error") {
+                // also while a shutdown waits for the guest, which cannot go on without it
+                primary = (
+                    <Button id={`${id}-resume-button`} size="sm" variant="secondary" onClick={onResume}>
+                        {_("Resume")}
+                    </Button>
+                );
             }
         }
 

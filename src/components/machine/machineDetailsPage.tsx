@@ -7,6 +7,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import cockpit from 'cockpit';
 
+import { Alert } from "@patternfly/react-core/dist/esm/components/Alert";
 import { Breadcrumb, BreadcrumbItem } from "@patternfly/react-core/dist/esm/components/Breadcrumb";
 import { Button } from "@patternfly/react-core/dist/esm/components/Button";
 import { Card, CardBody, CardHeader, CardTitle } from '@patternfly/react-core/dist/esm/components/Card';
@@ -377,7 +378,7 @@ const GraphicalConsole = ({ machine } : { machine: Machine }) => {
 const ConsoleCard = ({ machine } : { machine: Machine }) => {
     const [terminal, setTerminal] = useState<TerminalState | null>(null);
     const vm = isVm(machine);
-    const isUp = machine.state == "running" || machine.state == "paused";
+    const isUp = ["running", "paused", "io-error"].includes(machine.state);
     const supported = vm ? machine.running?.service == "systemd-vmspawn" : true;
     const id = machineId(machine) + "-consoles";
     const [type, setType] = useState<"graphical" | "serial">("graphical");
@@ -530,7 +531,7 @@ const DisksCard = ({ machine } : { machine: Machine }) => {
 
     const growButton = (buttonId: string, path: string, size: number) =>
         <Button id={buttonId} variant="secondary" size="sm" isDisabled={!!machine.running}
-                onClick={() => Dialogs.show(<GrowDiskDialog machine={machine} path={path} size={size} onDone={load} />)}>
+                onClick={() => Dialogs.show(<GrowDiskDialog machine={machine} path={path} size={size} used={sizes[path]?.usage ?? 0} onDone={load} />)}>
             {_("Grow")}
         </Button>;
 
@@ -788,6 +789,11 @@ export const MachineDetailsPage = ({ machine } : { machine: Machine }) => {
                             <MachineActions machine={machine} isDetailsPage />
                         </div>
                         <ProblemAlert problem={machine.connectionName == "system" ? vmConfigProblem() : null} />
+                        {machine.state == "io-error" &&
+                            <Alert id="vm-disk-error" className="vm-problem" variant="danger" isInline
+                                   title={_("A disk error stopped this virtual machine")}>
+                                {_("The file system of the host that holds one of its disks, or the disk itself, is full or has failed. The virtual machine waits. Once there is space again, it goes on with Resume.")}
+                            </Alert>}
                     </PageSection>
                 </PageGroup>
                 <PageSection hasBodyWrapper={false}>
