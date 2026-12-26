@@ -21,7 +21,7 @@ import type { Machine } from '../../types';
 import { errorMessage, validDisk } from '../../helpers';
 import {
     type ExtraDisk, type VmCards, type VmNetwork,
-    getVmSettings, listBridges, listVlanBridges, networkdActive, vmAddDisk, vmConfigure, vmOwnsDisk, vmRemoveDisk,
+    getVmSettings, listVlanBridges, listVmBridges, networkdActive, vmAddDisk, vmConfigure, vmOwnsDisk, vmRemoveDisk,
 } from '../../machinedApi/engine';
 import { type VmVlan, freeCardId, normalizeMac, randomMac, validMac, validVlan } from '../../machinedApi/vmcards';
 import { vmGrowDisk } from '../../machinedApi/vmstorage';
@@ -210,7 +210,7 @@ export const bridgeLabel = (bridge: string, vlan?: VmVlan) =>
 export const bridgeHelp = () =>
     _("The VM is connected to a bridge of the host. If a physical interface is a port of the bridge, the VM is on that network. Bridges are created on the Networking page.");
 
-export const noBridges = () => _("This host has no bridges. Create one on the Networking page.");
+export const noBridges = () => _("There is no bridge that systemd-networkd made. Create one on the Networking page.");
 
 /* A tap interface is only of use when systemd-networkd sets it up */
 export const networkdWarning = () =>
@@ -239,8 +239,8 @@ export const VmNetworkDialog = ({ machine, settings, id, onDone } : VmCardDialog
 
     useEffect(() => {
         networkdActive().then(setNetworkd);
-        listBridges().then(found => setBridges(found.includes(current.bridge ?? "") || !current.bridge ? found : [current.bridge, ...found]),
-                           () => null);
+        listVmBridges().then(found => setBridges(!current.bridge || found.includes(current.bridge) ? found : [current.bridge, ...found]),
+                             () => null);
         listVlanBridges().then(setVlanBridges, () => null);
     }, [current]);
 

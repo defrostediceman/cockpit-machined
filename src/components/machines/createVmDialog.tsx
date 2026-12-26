@@ -23,7 +23,7 @@ import { appState } from '../../state';
 import { errorMessage, machineHref, validCpus, validDisk, validMemory } from '../../helpers';
 import {
     type ImageVerification, type VmNetwork,
-    canSecureBoot, downloadWarning, hashPassword, listBridges, networkdActive, validLoginName, validMachineName, vmAddFirstLogin, vmConfigure,
+    canSecureBoot, downloadWarning, hashPassword, listVmBridges, networkdActive, validLoginName, validMachineName, vmAddFirstLogin, vmConfigure,
     vmConfigureAhead, vmCreateDisk, vmDiscard, vmImageInstall,
 } from '../../machinedApi/engine';
 import { startMachine, vmConfigProblem } from '../machine/machineActions.jsx';
@@ -81,7 +81,7 @@ export const CreateVmDialog = ({ mode } : { mode: CreateMode }) => {
 
     useEffect(() => {
         networkdActive().then(setNetworkd);
-        listBridges().then(setBridges, () => null);
+        listVmBridges().then(setBridges, () => null);
         canSecureBoot().then(setHasSecureBoot);
     }, []);
 

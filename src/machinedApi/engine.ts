@@ -111,6 +111,17 @@ export async function listBridges(): Promise<string[]> {
     return (JSON.parse(output) as { ifname: string }[]).map(l => l.ifname).filter(validBridgeName);
 }
 
+/* Those that a VM can get into: systemd-networkd puts an interface into a
+ * bridge only when a .netdev file made it, and else just notes in its journal
+ * that it did not.
+ */
+export async function listVmBridges(): Promise<string[]> {
+    const output = await cockpit.spawn(["networkctl", "list", "--json=short"], { err: "message" });
+    return ((JSON.parse(output).Interfaces ?? []) as { Name: string, Kind?: string, NetDevFile?: string }[])
+            .filter(l => l.Kind == "bridge" && l.NetDevFile && validBridgeName(l.Name))
+            .map(l => l.Name);
+}
+
 /* Those that keep VLANs apart */
 export async function listVlanBridges(): Promise<string[]> {
     const output = await cockpit.spawn(["ip", "-j", "-d", "link", "show", "type", "bridge"], { err: "message" });
