@@ -20,6 +20,9 @@ install: install-machined install-image install-nftables
 [group('install')]
 install-machined: (_install "machined" "dist" metainfo_machined)
     install -D -m 755 packaging/cockpit-machined-backup {{ quote(destdir + prefix) }}/libexec/cockpit-machined-backup
+    install -D -m 755 packaging/cockpit-machined-vm-stop {{ quote(destdir + prefix) }}/libexec/cockpit-machined-vm-stop
+    install -d {{ quote(destdir + unitdir) }}/systemd-vmspawn@.service.d
+    sed 's|/usr/libexec|{{ prefix }}/libexec|' packaging/systemd-vmspawn@-cockpit-machined.conf > {{ quote(destdir + unitdir) }}/systemd-vmspawn@.service.d/50-cockpit-machined.conf
     install -D -m 755 packaging/cockpit-machined-notify {{ quote(destdir + prefix) }}/libexec/cockpit-machined-notify
     install -D -m 644 packaging/cockpit-machined-notify@.service {{ quote(destdir + unitdir) }}/cockpit-machined-notify@.service
     sed -i {{ quote("s|/usr/libexec|" + prefix + "/libexec|") }} {{ quote(destdir + unitdir) }}/cockpit-machined-notify@.service

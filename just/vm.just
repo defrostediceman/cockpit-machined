@@ -81,7 +81,7 @@ vm-ci rpmdir workdir *groups:
     mkdir -p "$2"
     work=$(realpath "$2")
     shift 2
-    groups=${*:-firewall network containers vms extensions units sysimage sysupdate guests limited}
+    groups=${*:-firewall network containers vms extensions units sysimage sysupdate guests limited reboot}
     cd {{ quote(root) }}
     [ -w /dev/kvm ] || { echo "/dev/kvm is not there, or not for $(id -un)" >&2; exit 2; }
     sudo -n true 2>/dev/null || { echo "sudo has to work without asking for a password" >&2; exit 2; }
@@ -175,7 +175,7 @@ vm-check *args:
         cat >&2 <<'USAGE'
     usage: just vm-check [-n] KEY [GROUP...]
       KEY    the private key for root on the test host, as given to vm-build
-      GROUP  firewall, network (both when none is named), containers, vms, extensions, units, sysimage, sysupdate, guests, limited, foreign, or clean to
+      GROUP  firewall, network (both when none is named), containers, vms, extensions, units, sysimage, sysupdate, guests, limited, reboot, foreign, or clean to
              only remove what tests left behind.  containers needs the test host to reach docker.io.  vms serves a disk
              image to the test host from here: CMTEST_IMAGE_FILE, by default alpine-cloud.qcow2 next to KEY, an
              Alpine cloud image with cloud-init (see vm-ci).  limited looks at every page as "viewer", who has no
@@ -310,6 +310,7 @@ vm-check *args:
         rm -rf /etc/extensions/cmtest-* /run/extensions/cmtest-* /var/lib/extensions/cmtest-* /var/lib/extensions.d/cmtest-* /etc/sysupdate.cmtest.d
         systemd-sysext refresh 2>/dev/null
     fi
+    systemctl kill -s KILL 'systemd-vmspawn@cmtest-*' 2>/dev/null
     for m in $(machinectl list --no-legend 2>/dev/null | awk '$1 ~ /^cmtest-/ {print $1}'); do machinectl terminate "$m" 2>/dev/null; done
     systemctl stop 'systemd-nspawn@cmtest-*' 'systemd-vmspawn@cmtest-*' 2>/dev/null
     systemctl disable 'systemd-nspawn@cmtest-*' 'systemd-vmspawn@cmtest-*' 2>/dev/null
@@ -887,14 +888,18 @@ vm-check *args:
         echo "ok        cmtest-alp is backed up while it is $1, and restored"
     }
 
-    vms() {
-        set -e
+    serve() {
         [ -r "$image_file" ] || die "no disk image to serve: $image_file (CMTEST_IMAGE_FILE)"
         python3 -m http.server "$image_port" --bind 127.0.0.1 --directory "$(dirname "$image_file")" >/dev/null 2>&1 &
         echo $! > "$image_pid"
         export CMTEST_IMAGE_URL="http://10.0.2.2:$image_port/$(basename "$image_file")"
         for i in $(seq 40); do vm "curl -fsI -o /dev/null $CMTEST_IMAGE_URL" < /dev/null && break; sleep 0.25; done
         host "the test host can download the image" "curl -fsI -o /dev/null $CMTEST_IMAGE_URL"
+    }
+
+    vms() {
+        set -e
+        serve
 
         page talp.mjs "create look"
         host "cmtest-alp runs from its own disk" 'machinectl show cmtest-alp -p State --value | grep -qx running && test -f /var/lib/machines/cmtest-alp.raw'
@@ -917,6 +922,8 @@ vm-check *args:
         page talp2.mjs "serial reboot"
         host "the reboot stopped and started cmtest-alp, and its guest had shut down by itself" \
             "test \"\$(systemctl show -P InvocationID systemd-vmspawn@cmtest-alp)\" != $first && ! journalctl -a -u systemd-vmspawn@cmtest-alp -o cat --no-pager | grep -q 'Trying to halt qemu'"
+        host "cmtest-alp shuts down when its unit is stopped" \
+            'u=systemd-vmspawn@cmtest-alp; systemctl stop $u && test "$(systemctl show -P Result $u)" = success && ! journalctl -a -u $u -o cat --no-pager | grep -q "Trying to halt qemu" && systemctl start $u'
         page talp2.mjs shut-down
         page tdev.mjs adddisk
         vm 'echo snapshot-1 | dd of=/var/lib/cockpit-machined/disks/cmtest-alp/disk1.raw conv=notrunc status=none' < /dev/null
@@ -1098,17 +1105,22 @@ vm-check *args:
     systemctl daemon-reload
     EOF
         page torder.mjs "set circle autostart"
-        vm 'systemctl stop machines.target && systemctl start machines.target' < /dev/null
+        cut() { vm 'systemctl kill -s KILL "systemd-vmspawn@cmtest-ord*"; systemctl stop machines.target "systemd-vmspawn@cmtest-ord*"' < /dev/null; }
+        cut
+        vm 'systemctl start machines.target' < /dev/null
         host "as at boot, cmtest-ord2 starts 20 seconds after cmtest-ord1" \
             't() { systemctl show -P $2TimestampMonotonic systemd-vmspawn@cmtest-$1; }; up=$(t ord1 ActiveEnter) && test $((up - $(t ord1 ExecMainStart))) -ge 20000000 && test "$(t ord2 ExecMainStart)" -ge "$up" && systemctl is-active systemd-vmspawn@cmtest-ord1 systemd-vmspawn@cmtest-ord2'
+        cut
         host "the delay ends when cmtest-ord1 is off" \
-            'systemctl stop machines.target systemd-vmspawn@cmtest-ord1 systemd-vmspawn@cmtest-ord2 && systemctl start --no-block machines.target && sleep 6 && test "$(systemctl show -P SubState systemd-vmspawn@cmtest-ord1)" = start-post && kill -9 $(machinectl show cmtest-ord1 -p Leader --value) && timeout 10 sh -c "while systemctl show -P Job machines.target | grep -q .; do sleep 0.5; done"'
+            'systemctl start --no-block machines.target && sleep 6 && test "$(systemctl show -P SubState systemd-vmspawn@cmtest-ord1)" = start-post && kill -9 $(machinectl show cmtest-ord1 -p Leader --value) && timeout 10 sh -c "while systemctl show -P Job machines.target | grep -q .; do sleep 0.5; done"'
         host "by hand, cmtest-ord1 starts without the delay" \
             'u=systemd-vmspawn@cmtest-ord1; systemctl restart $u && test $(($(systemctl show -P ActiveEnterTimestampMonotonic $u) - $(systemctl show -P ExecMainStartTimestampMonotonic $u))) -lt 20000000'
+        cut
         host "by hand, cmtest-ord2 starts without cmtest-ord1" \
-            'systemctl stop systemd-vmspawn@cmtest-ord1 systemd-vmspawn@cmtest-ord2 && systemctl start systemd-vmspawn@cmtest-ord2 && ! systemctl -q is-active systemd-vmspawn@cmtest-ord1'
+            'systemctl start systemd-vmspawn@cmtest-ord2 && ! systemctl -q is-active systemd-vmspawn@cmtest-ord1'
         page torder.mjs first
-        host "cmtest-ord2 starts although cmtest-ord1 is gone" 'systemctl stop systemd-vmspawn@cmtest-ord2 && systemctl start systemd-vmspawn@cmtest-ord2'
+        cut
+        host "cmtest-ord2 starts although cmtest-ord1 is gone" 'systemctl start systemd-vmspawn@cmtest-ord2'
         page torder.mjs "none second"
         vm 'rm -rf /etc/systemd/system/systemd-vmspawn@cmtest-ord[12].service.d && systemctl daemon-reload' < /dev/null
 
@@ -1452,6 +1464,54 @@ vm-check *args:
         host "nothing is left that would start it again" '! systemctl -q is-active cockpit-machined-power-cmtest-gsc.service'
     }
 
+    reboot() {
+        cleanup || die "the test host could not be cleaned up"
+        set -e
+        serve
+        page tfwr.mjs presetkeep
+        vm sh -s "$CMTEST_IMAGE_URL" <<'EOF' || die "the test host could not be prepared"
+    set -e
+    curl -fsS -o /var/tmp/cmtest-image.qcow2 "$1"
+    /usr/lib/systemd/systemd-import --class=machine raw /var/tmp/cmtest-image.qcow2 cmtest-rb1
+    cp --reflink=auto /var/lib/machines/cmtest-rb1.raw /var/lib/machines/cmtest-rb2.raw
+    for n in 1 2; do
+        mkdir -p /etc/systemd/system/systemd-vmspawn@cmtest-rb$n.service.d
+        printf '[Service]\nRuntimeDirectory=cockpit-vm-%%i\nRuntimeDirectoryMode=0700\nEnvironment="SYSTEMD_VMSPAWN_QEMU_EXTRA=-qmp unix:/run/cockpit-vm-%%i/qmp,server=on,wait=off"\nDeviceAllow=/dev/fuse rw\nExecStart=\nExecStart=systemd-vmspawn --quiet --register=yes --keep-unit --machine=%%i --ram=256M --console=headless --notify-ready=no\n' > /etc/systemd/system/systemd-vmspawn@cmtest-rb$n.service.d/10-cmtest.conf
+    done
+    printf '[Unit]\nAfter=systemd-vmspawn@cmtest-rb1.service\n' > /etc/systemd/system/systemd-vmspawn@cmtest-rb2.service.d/20-cmtest.conf
+    printf '[NetDev]\nName=cmtest-rbbr\nKind=bridge\n' > /etc/systemd/network/10-cmtest-rbbr.netdev
+    systemctl daemon-reload
+    systemctl start systemd-vmspawn@cmtest-rb1 systemd-vmspawn@cmtest-rb2
+    EOF
+        CMTEST_MACHINES="cmtest-rb1 cmtest-rb2" page tauto.mjs on
+        vm bash -s <<'EOF' || die "the backup could not be set up"
+    mkdir /var/tmp/cmtest-backup
+    /usr/libexec/cockpit-machined-backup setup <<< '{"repository":"/var/tmp/cmtest-backup","host":"cmtest","env":[],"exclude":[],"schedule":{"time":"'"$(date -d '+6 minutes' +%H:%M)"'","days":["Mon","Tue","Wed","Thu","Fri","Sat","Sun"]},"keep":{"last":3,"daily":0,"weekly":0,"monthly":0},"password":"cmtest-pw","create":true}'
+    EOF
+
+        note "restarting the test host"
+        boot=$(vm 'cat /proc/sys/kernel/random/boot_id' < /dev/null)
+        vm 'systemctl reboot' < /dev/null || true
+        for i in $(seq 180); do
+            now=$(vm 'cat /proc/sys/kernel/random/boot_id' < /dev/null 2>/dev/null) && [ "$now" != "$boot" ] && break
+            sleep 3
+        done
+        [ -n "$now" ] && [ "$now" != "$boot" ] || die "the test host did not come back"
+        echo "ok        the test host is back"
+        host "both guests had shut down by themselves, cmtest-rb2 first" \
+            'j() { journalctl -b -1 -o short-monotonic --no-pager -u "systemd-vmspawn@cmtest-rb*"; }; ! j | grep -E "Trying to halt qemu|did not shut down" && j | grep "Deactivated successfully" | grep -o "cmtest-rb[12]" | uniq | tr "\n" " " | grep -qx "cmtest-rb2 cmtest-rb1 "'
+        host "the firewall is loaded" 'nft list chain inet cockpit_nftables input | grep -q "policy drop"'
+        web
+        host "the bridge is there" 'ip link show cmtest-rbbr'
+        soon "both guests run again, cmtest-rb1 first" \
+            't() { systemctl show -P $2TimestampMonotonic systemd-vmspawn@cmtest-$1; }; systemctl -q is-active systemd-vmspawn@cmtest-rb1 && systemctl -q is-active systemd-vmspawn@cmtest-rb2 && test "$(t rb2 ExecMainStart)" -ge "$(t rb1 ActiveEnter)"'
+        for i in $(seq 200); do
+            vm 'jq -e ".problem == null and ([.guests[\"vm-cmtest-rb1\", \"vm-cmtest-rb2\"].good] | all)" /var/lib/cockpit-machined/backup/state.json' < /dev/null >/dev/null 2>&1 && break
+            sleep 3
+        done
+        host "the backup that was due after the restart was made" 'jq -e ".problem == null and ([.guests[\"vm-cmtest-rb1\", \"vm-cmtest-rb2\"].good] | all)" /var/lib/cockpit-machined/backup/state.json || { cat /var/lib/cockpit-machined/backup/state.json; false; }'
+    }
+
     limited() {
         set -e
         if ! vm id viewer < /dev/null >/dev/null 2>&1; then
@@ -1549,7 +1609,7 @@ vm-check *args:
     failed=
     for group in $groups; do
         case "$group" in
-        firewall|network|containers|vms|extensions|units|sysimage|sysupdate|guests|limited|foreign)
+        firewall|network|containers|vms|extensions|units|sysimage|sysupdate|guests|limited|reboot|foreign)
             since=$(vm 'date +%s' < /dev/null 2>/dev/null)
             ($group)
             if [ $? -ne 0 ]; then

@@ -399,6 +399,9 @@ export function formatSettings(settings: ContainerSettings, layered: boolean): s
         }
     }
     lines.push(...settings.extra.filter(l => !boot || !l.startsWith("KillSignal=")));
+    // without a signal systemd-nspawn kills the program at once, also when the host shuts down
+    if (!boot && !settings.extra.some(l => l.startsWith("KillSignal=")))
+        lines.push("KillSignal=SIGTERM");
     lines.push(...settings.env.map(e => "Environment=" + quoteWord(e)));
     if (!boot)
         lines.push("Parameters=" + quoteWords(settings.command));

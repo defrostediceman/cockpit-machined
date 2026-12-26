@@ -23,7 +23,11 @@ writable layer. Containers from other images get a full copy.
 - Without a command, the container boots the image's OS, on a private
   network that gets an address from the host when systemd-networkd runs on
   both sides.
-- Starts, stops, restarts, renames and deletes containers.
+- Starts, stops, restarts, renames and deletes containers. A program gets the
+  stop signal of its image, or `SIGTERM`, and ten seconds to end. Containers
+  that an earlier version made from an image without a stop signal are ended at
+  once: add `KillSignal=SIGTERM` below `[Exec]` in
+  `/etc/systemd/nspawn/NAME.nspawn`, or create them again.
 - Changes the network of a container, from its next start: a private link to
   the host, a link to a bridge of the host, or the host's own network. Only
   `[Network]` of its `.nspawn` file changes. Published ports stay on a

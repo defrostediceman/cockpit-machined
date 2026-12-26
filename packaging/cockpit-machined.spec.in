@@ -120,6 +120,8 @@ for page in machined nftables image; do
     fi
 done
 install -D -m 755 packaging/cockpit-machined-backup %{buildroot}%{_libexecdir}/cockpit-machined-backup
+install -D -m 755 packaging/cockpit-machined-vm-stop %{buildroot}%{_libexecdir}/cockpit-machined-vm-stop
+install -D -m 644 packaging/systemd-vmspawn@-cockpit-machined.conf %{buildroot}%{_unitdir}/systemd-vmspawn@.service.d/50-cockpit-machined.conf
 install -D -m 755 packaging/cockpit-machined-notify %{buildroot}%{_libexecdir}/cockpit-machined-notify
 install -D -m 644 packaging/cockpit-machined-notify@.service %{buildroot}%{_unitdir}/cockpit-machined-notify@.service
 for unit in cockpit-machined-backup bootc-fetch-apply-updates systemd-sysupdate podman-auto-update; do
@@ -155,6 +157,9 @@ fi
 %license LICENSE dist/*.LEGAL.txt
 %{_datadir}/cockpit/machined
 %{_libexecdir}/cockpit-machined-backup
+%{_libexecdir}/cockpit-machined-vm-stop
+%dir %{_unitdir}/systemd-vmspawn@.service.d
+%{_unitdir}/systemd-vmspawn@.service.d/50-cockpit-machined.conf
 %{_libexecdir}/cockpit-machined-notify
 %{_unitdir}/cockpit-machined-notify@.service
 %dir %{_unitdir}/cockpit-machined-backup.service.d

@@ -1283,16 +1283,18 @@ describe("forcing a machine off", () => {
     test("QEMU of a VM in its own unit is killed, and the unit waited for", async () => {
         onBusCall = () => [];
         await machineTerminate(machine({ running: running() }));
-        assert.deepEqual(busCalls.map(c => [c.method, c.args]), [["KillMachine", ["web", "leader", 9]]]);
+        assert.deepEqual(busCalls, []);
         assert.deepEqual(stub.spawns.map(s => s.argv), [
-            ["systemctl", "--system", "stop", "cockpit-machined-power-web.service"], ["systemctl", "stop", UNIT], ["systemctl", "reset-failed", UNIT]]);
+            ["systemctl", "--system", "stop", "cockpit-machined-power-web.service"], ["kill", "-KILL", "4242"],
+            ["systemctl", "stop", UNIT], ["systemctl", "reset-failed", UNIT]]);
     });
 
     test("a VM that cannot be killed is terminated as before", async () => {
-        onBusCall = call => call.method == "KillMachine" ? new Error("not now") : [];
+        onBusCall = () => [];
+        stub.onSpawn(argv => argv[0] == "kill" ? stub.fail({ exit_status: 1, message: "no such process" }) : "");
         await machineTerminate(machine({ running: running() }));
-        assert.deepEqual(busCalls.map(c => c.method), ["KillMachine", "TerminateMachine"]);
-        assert.deepEqual(stub.spawns.map(s => s.argv[1]), ["--system", "stop", "reset-failed"]);
+        assert.deepEqual(busCalls.map(c => c.method), ["TerminateMachine"]);
+        assert.deepEqual(stub.spawns.map(s => s.argv[1]), ["--system", "-KILL", "stop", "reset-failed"]);
     });
 
     test("other machines are terminated by machined", async () => {

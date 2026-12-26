@@ -1,22 +1,24 @@
 // The preset, the order of rules, chains of one's own, and the zones of an earlier version, with the
 // namespaces of fwnet2.sh (in just vm-check).
-// Steps (CMTEST_STEPS): preset open order restlock own clean, and convert with a file of zones on the host
+// Steps (CMTEST_STEPS): preset (presetkeep: also after a restart) open order restlock own clean, and convert with a file of zones on the host
 // What the rules do to traffic is checked from the host, by just vm-check.
 import { start, steps } from './lib.mjs';
 import { addChain, addRule, clean, finish, gone, ready, rows, wizard } from './fwlib.mjs';
 const t = await start('nftables');
 const { f, shot } = t;
+const preset = keep => async () => {
+    await ready(f);
+    await f.click('#firewall-preset');
+    await f.check('#firewall-preset-dialog-keep-' + keep);
+    await shot('fwr-preset');
+    await finish(f, '#firewall-preset-dialog');
+    await rows(f, 'input').first()
+            .waitFor({ timeout: 15000 });
+    return await rows(f, 'input').allInnerTexts();
+};
 await steps(t, 'fwr', {
-    preset: async () => {
-        await ready(f);
-        await f.click('#firewall-preset');
-        await f.check('#firewall-preset-dialog-keep-transient');
-        await shot('fwr-preset');
-        await finish(f, '#firewall-preset-dialog');
-        await rows(f, 'input').first()
-                .waitFor({ timeout: 15000 });
-        return await rows(f, 'input').allInnerTexts();
-    },
+    preset: preset('transient'),
+    presetkeep: preset('permanent'),
     open: async () => await wizard(f, { from: ['address', '172.31.248.2'], services: '8080/tcp' }),
     // a rule that drops it comes last, and counts once it is moved in front
     order: async () => {
