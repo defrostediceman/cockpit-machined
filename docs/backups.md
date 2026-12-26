@@ -110,9 +110,10 @@ all that this host cannot give it, before anything is restored.
   is off at first while the original is on this host, or when the backup is of
   another host, as two VMs with the same system and addresses could run. It is
   turned on once the disks are there, also when the page is closed by then.
-- ISO files and disks from elsewhere are not attached again. Drop-ins that you
-  wrote and other options of `systemd-vmspawn` are not taken over, except for a
-  MAC address in a drop-in. They are in the output of `show ID`, see below.
+- ISO files, USB devices and disks from elsewhere are not attached again.
+  Drop-ins that you wrote and other options of `systemd-vmspawn` are not taken
+  over, except for a MAC address in a drop-in. They are in the output of
+  `show ID`, see below.
 - The page also lists what other hosts have in the same place, so a new host can
   take over the virtual machines of a lost one.
 

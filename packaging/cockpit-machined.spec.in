@@ -34,6 +34,7 @@ Requires: systemd-networkd
 Requires: iproute
 Requires: qemu-kvm-core
 Requires: qemu-device-display-virtio-vga
+Requires: qemu-device-usb-host
 Requires: (edk2-ovmf if qemu-system-x86-core)
 Requires: (edk2-aarch64 if qemu-system-aarch64-core)
 Recommends: swtpm

@@ -36,7 +36,7 @@ const DETAILS = {
     config: {
         "50-cockpit.conf": "[Unit]\nAfter=systemd-vmspawn@router.service\nAfter=systemd-vmspawn@db.service\n[Service]\n" +
             "ExecStartPost=-sh -c 'test -z \"$$(systemctl show -P Job machines.target)\" || waitpid -t 30 $$MAINPID'\nEnvironment=SYSTEMD_VMSPAWN_NETWORK_MAC=52:54:00:aa:00:01\n" +
-            "Environment=\"X= -device virtio-net-pci,netdev=cockpit-net2,mac=52:54:00:aa:00:02,bus=x\"\n",
+            "Environment=\"X= -device virtio-net-pci,netdev=cockpit-net2,mac=52:54:00:aa:00:02,bus=x -device usb-host,bus=cockpit-usb.0,vendorid=0x46f4,productid=0x0001\"\n",
         "cockpit-authorized-keys": "ssh-ed25519 AAAA anna\n",
         "50-cockpit-vm-web.network": NETWORK("br0"),
         "50-cockpit-vm-web@2.network": NETWORK("br1"),
@@ -174,6 +174,7 @@ describe("a restored VM", () => {
         assert.deepEqual(leftOut, [
             "Not in this backup: /srv/a.iso",
             "MAC addresses, which are replaced with new ones: 52:54:00:aa:00:01, 52:54:00:aa:00:02",
+            "USB devices, which you can add again on its page: 46f4:0001",
             "Options of systemd-vmspawn that Cockpit does not set: --evil=/etc/shadow",
         ]);
         assert.equal(config.cards.length, 1);
@@ -236,6 +237,7 @@ describe("a restored VM", () => {
         assert.deepEqual(leftOut.slice(1, -1), [
             "Network interfaces on bridges that virtual machines cannot join on this host: br0, br1",
             "Shared directories that this host does not have or cannot share: /srv/files, /srv/iso",
+            "USB devices, which you can add again on its page: 46f4:0001",
             "Start after virtual machines that are not on this host: router",
             "Start after virtual machines that already start after this one: db",
             "Settings of its unit that Cockpit did not write: override.conf",

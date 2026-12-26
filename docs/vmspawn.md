@@ -29,7 +29,9 @@ The "Virtual machines" page runs disk images with
 - Starts VMs again after a [crash](#crashes).
 - Turns on [Secure Boot](#secure-boot) with the keys of Microsoft.
 - Shares [directories of the host](#shared-directories) with VMs.
-- Opens VNC and serial consoles, and ejects the CD.
+- Passes [USB devices of the host](#usb-devices) to VMs.
+- Inserts, changes and ejects a CD image, from the next start on.
+- Opens VNC and serial consoles.
 - Opens the consoles of VMs that
   [spawnah](https://github.com/defrostediceman/spawnah) runs, from
   `/run/spawnah/NAME/console` and `/run/spawnah/NAME/vnc`, and the display of
@@ -252,6 +254,27 @@ takes effect when the VM is started again, and needs `virtiofsd` on the host.
   is mounted, and does not start without the directory.
 - Snapshots, clones and deleting a VM leave the files alone.
 
+## USB devices
+
+A USB device of the host can be passed to a VM, from its next start on. Then it
+can be unplugged and plugged in at any time, and may be missing when the VM
+starts. A device is only for one VM.
+
+- The host loses the device whenever the VM starts, with autostart at each boot.
+  It gets it back when the VM shuts down, but after **Force shut down** only when
+  it is plugged in again.
+- The VM gets any device with the same vendor and product number, in any port,
+  also one that the host uses. If two of a kind are plugged in when you add one,
+  it only gets the one in that port. To change to that, add it again while both
+  are plugged in.
+- Other USB controllers in the host, or a USB 2 port instead of a USB 3 one,
+  change the name of a port. Then remove the device and add it again.
+- Hubs are not passed on; choose the devices behind them.
+- Clones and restored VMs have no USB devices. Data on a USB disk is not in
+  snapshots or backups.
+- It needs the package `qemu-device-usb-host`. A VM with a USB device does not
+  start without it.
+
 ## Networks
 
 - **Tap interface on the host:** systemd-vmspawn makes `vt-NAME`, and
@@ -288,7 +311,7 @@ takes effect when the VM is started again, and needs `virtiofsd` on the host.
 ## Not done yet
 
 - The send key menu, storage pools, networks, and migration.
-- Consoles and additional network interfaces rely on
+- Consoles, additional network interfaces and USB devices rely on
   `SYSTEMD_VMSPAWN_QEMU_EXTRA`, an environment variable for developers. A
   systemd update may break them.
 - Importing a disk runs `systemd-import` as root directly, because Fedora's

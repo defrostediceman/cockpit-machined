@@ -15,6 +15,7 @@ import {
 import { normalizeMac, parseCards, randomMac, validMac } from './vmcards';
 import { parseOrder, validDelay } from './vmorder';
 import { parseRestart } from './vmpower';
+import { parseUsb } from './vmusb';
 
 const _ = cockpit.gettext;
 
@@ -363,6 +364,7 @@ export function restoredConfig(name: string, backup: BackupDetails, host: Host, 
         ...note(_("Network interfaces on bridges that virtual machines cannot join on this host: $0"), [...missing]),
         ...note(_("MAC addresses, which are replaced with new ones: $0"), replaced),
         ...note(_("Shared directories that this host does not have or cannot share: $0"), notShared),
+        ...note(_("USB devices, which you can add again on its page: $0"), parseUsb(backup.config["50-cockpit.conf"] ?? null).map(usb => usb.id)),
         ...note(_("Start after virtual machines that are not on this host: $0"), after.filter(vm => !host.before.has(vm))),
         ...note(_("Start after virtual machines that already start after this one: $0"),
                 after.filter(vm => host.before.get(vm)?.has(name))),

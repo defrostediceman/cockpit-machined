@@ -1,11 +1,21 @@
 // Disks and network of the virtual machine cmtest-alp that talp.mjs makes.
-// Steps (CMTEST_STEPS): off adddisk addbad rmdisk netuser nettap run shot
+// just vm-check makes the two images for the CD.
+// Steps (CMTEST_STEPS): off adddisk addbad rmdisk netuser nettap netbridge insertcd changecd run ejectcd lease shot
 import { start, steps } from './lib.mjs';
 import { GUEST } from './vmlib.mjs';
 const t = await start();
 const { page, f, shot } = t;
 const n = 'cmtest-alp'; const K = `#machine-${n}-system`;
 const gone = d => f.locator(d).waitFor({ state: 'detached', timeout: 30000 });
+const insert = async (label, path) => {
+    await f.locator(K + '-insert-cd', { hasText: label }).click();
+    await f.locator('#vm-cd-dialog .pf-v6-c-text-input-group__text-input, #vm-cd-dialog [role=combobox]').first().fill(path);
+    await f.locator('[role=option]:not([disabled])', { hasText: new RegExp(`^${path}$`) }).click({ timeout: 15000 });
+    await shot('dev-cd');
+    await f.click('#vm-cd-dialog-apply');
+    await gone('#vm-cd-dialog');
+    await f.locator(K + '-cdrom-path', { hasText: path }).waitFor({ timeout: 15000 });
+};
 await f.click(K + '-name');
 await steps(t, 'dev', {
     off: async () => { await f.click(K + '-shutdown-button'); await f.click(K + '-off-confirm'); await f.locator(K + '-run:not([disabled])').waitFor({ timeout: GUEST }); await page.waitForTimeout(2000) },
@@ -19,5 +29,8 @@ await steps(t, 'dev', {
     netbridge: async () => { await f.click(K + '-network-edit'); await f.click('#vm-network-bridge'); await f.selectOption('#vm-network-bridge-name', 'cmtest-vmbr'); await f.click('#vm-network-dialog-apply'); await gone('#vm-network-dialog'); await f.locator(K + '-network-type', { hasText: 'Bridge cmtest-vmbr' }).waitFor({ timeout: 10000 }) },
     // the IPv4 address that the DHCP server on the host gave the guest shows, once it has one
     lease: async () => { const nets = f.locator(K + '-networks'); await nets.scrollIntoViewIfNeeded(); await f.locator(K + '-networks', { hasText: /\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}/ }).waitFor({ timeout: GUEST }); await shot('dev'); return await nets.innerText() },
+    insertcd: () => insert('Insert CD', '/var/tmp/cmtest-1.iso'),
+    changecd: () => insert('Change CD', '/var/tmp/cmtest-2.iso'),
+    ejectcd: async () => { await f.click(K + '-eject'); await f.locator(K + '-cdrom-path').waitFor({ state: 'detached', timeout: 15000 }) },
     shot: async () => { await f.locator(K + '-networks').scrollIntoViewIfNeeded(); await shot('dev'); return await f.locator(K + '-networks').innerText() },
 }, 'off adddisk addbad rmdisk netuser nettap netbridge run lease');
