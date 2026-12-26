@@ -4,7 +4,7 @@
 
 | Package | Pages | Source |
 | --- | --- | --- |
-| `cockpit-machined` | Virtual machines, Containers, Networking, Customised units | `src/` except the directories below |
+| `cockpit-machined` | Virtual machines, Containers, Networking, Backups, Customised units | `src/` except the directories below |
 | `cockpit-image` | Extensions, System image | `src/extensions`, `src/system-image`, `src/shared` |
 | `cockpit-nftables` | Firewall | `src/nftables`, `src/shared` |
 
@@ -45,6 +45,8 @@ ESLint enforces that.
   transient unit, so that they outlive the page. That of systemd-sysupdate
   starts through `env`, which leaves it unconfined.
 - `nft` for the firewall.
+- `cockpit-machined-backup`, a program of this repository, for backups. It also
+  runs without the page, from a systemd timer.
 
 ## System and session
 

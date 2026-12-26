@@ -2,13 +2,18 @@
 
 ## What runs as root
 
-The pages run nothing of their own. They act through the Cockpit session of
-whoever is logged in, which runs as root once they turn on administrative
-access.
+The pages act through the Cockpit session of whoever is logged in, which runs
+as root once they turn on administrative access. One program runs on its own:
+once backups are set up, `cockpit-machined-backup.service` starts
+`/usr/libexec/cockpit-machined-backup` as root, on the schedule or on request.
+
+The password of the backups is in `/var/lib/cockpit-machined/backup`, readable
+by root only. Root on the host can read and delete the backups that it makes,
+unless the server that keeps them refuses to delete.
 
 | Page | Writes |
 | --- | --- |
-| Virtual machines | Images in `/var/lib/machines`, disks in `/var/lib/cockpit-machined`, unit drop-ins in `/etc/systemd/system` |
+| Virtual machines | Images in `/var/lib/machines`, disks in `/var/lib/cockpit-machined`, unit drop-ins and the units for backups in `/etc/systemd/system` |
 | Containers | Images in `/var/lib/machines`, settings in `/etc/systemd/nspawn`, unit drop-ins |
 | Networking | systemd-networkd files in `/etc/systemd/network` and `/run/systemd/network` |
 | Firewall | `/etc/nftables/cockpit-nftables.nft`, and enables its unit |

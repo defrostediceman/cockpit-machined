@@ -206,7 +206,7 @@ describe("the command line in the unit", () => {
             'ExecStart=systemd-vmspawn --quiet --register=yes --keep-unit --network-tap --machine=web "--extra-drive=raw:/srv/my disk.raw"',
             "",
         ]);
-        assert.ok(!text.includes("DeviceAllow"));
+        assert.deepEqual(lines.filter(l => l.startsWith("DeviceAllow=")), ["DeviceAllow=/dev/fuse rw"]);
         assert.ok(text.endsWith("\n"));
     });
 
@@ -215,7 +215,7 @@ describe("the command line in the unit", () => {
             "--extra-drive=raw:/dev/vg0/data", "--extra-drive=raw:/srv/a.raw", "--extra-drive=raw:scsi-cd:/dev/sr0",
             "--extra-drive=raw:/dev/vg0/data", "--extra-drive=raw:/dev/mapper/a $b"]);
         assert.deepEqual(text.split("\n").filter(l => l.startsWith("DeviceAllow=")),
-                         ["DeviceAllow=/dev/sr0 rw", "DeviceAllow=/dev/vg0/data rw", 'DeviceAllow="/dev/mapper/a $b" rw']);
+                         ["DeviceAllow=/dev/fuse rw", "DeviceAllow=/dev/sr0 rw", "DeviceAllow=/dev/vg0/data rw", 'DeviceAllow="/dev/mapper/a $b" rw']);
         // and it comes before the command line that needs it
         assert.ok(text.indexOf("DeviceAllow=") < text.indexOf("ExecStart="));
     });
