@@ -18,6 +18,7 @@ import ipaddr from 'ipaddr.js';
 import type { ConnectionInfo, ConnectionName, Consoles, GuestUnit, ImageInfo, Machine, MachineState, Runner, RunningInfo } from '../types';
 import { errorMessage, errorName, isVm, logDebug } from '../helpers';
 import { call, get, getAll, known, machined, num, str, systemd } from './client';
+import { isFedoraImage } from './fedoraimage';
 import { forceStopUnit, guestRank, guestUnitOf, guestUsesImage, isMachineScope, listGuestUnits, restartUnit, stopUnit } from './guestunits';
 import { type VmCard, type VmVlan, cardArgs, macSetting, parseCards, randomMac, validMac, validVlan } from './vmcards';
 import { GONE, NO_REACTION, STILL_ACTIVE, cancelVmPower, runVmPower } from './vmpower';
@@ -1100,19 +1101,27 @@ export type ImageVerification = "signature" | "checksum" | "no";
  * ponytail: local files skip systemd-importd and run its helper directly, as
  * the SELinux policy of Fedora 45 does not let importd execute that; use
  * "importctl import-raw" when it does.
+ *
+ * importd does not take a checksum either, only its helper does.  That one
+ * uses an earlier download again without checking it when the server says that
+ * it is the same.  It finds those by the address, so the checksum is part of
+ * that; the server does not get to see it.
  */
 export function vmImageInstall(
     name: string,
-    source: { url: string, verify: ImageVerification } | { path: string },
+    source: { url: string, verify: ImageVerification } | { url: string, sha256: string } | { path: string },
     onProgress: (line: string) => void
 ): { done: Promise<void>, cancel: () => Promise<void> } {
     let output = "";
     // The helper says who it is first, to be stopped by that: closing the
     // channel does not stop it, and it would go on to finish the image.
-    const proc = cockpit.spawn("url" in source
+    const proc = cockpit.spawn("verify" in source
         ? ["importctl", "--class=machine", "--no-ask-password", "--keep-download=no", "--verify=" + source.verify,
             "pull-raw", "--", source.url, name]
-        : ["sh", "-c", 'echo "pid $$"; exec "$0" "$@"', "/usr/lib/systemd/systemd-import", "--class=machine", "raw", "--", source.path, name],
+        : ["sh", "-c", 'echo "pid $$"; exec "$0" "$@"', ..."url" in source
+            ? ["/usr/lib/systemd/systemd-pull", "--class=machine", "--keep-download=no", "--verify=" + source.sha256,
+                "raw", "--", source.url + "#" + source.sha256, name]
+            : ["/usr/lib/systemd/systemd-import", "--class=machine", "raw", "--", source.path, name]],
                                { err: "out", superuser: "require" });
     let pid: string | null = null;
     let saidPid = () => {};
@@ -1145,7 +1154,7 @@ export function vmImageInstall(
         // Resolves once nothing works on the image anymore.  importd carries
         // on without its client, so it has to be told.
         cancel: async () => {
-            if ("url" in source) {
+            if ("verify" in source) {
                 const json = await cockpit.spawn(["importctl", "list-transfers", "--json=short"],
                                                  { err: "message", superuser: "require" });
                 const transfers: { id: number, local: string }[] = JSON.parse(json.trim() || "[]");
@@ -2090,6 +2099,8 @@ export async function networkdActive(): Promise<boolean> {
 export function downloadWarning(url: string, verify: ImageVerification): string | null {
     if (verify == "no")
         return _("The download is not checked");
+    if (verify == "checksum" && isFedoraImage(url))
+        return _("Fedora has no SHA256SUMS file next to its images. Choose \"Signature\" to verify this one.");
     if (verify == "checksum" && /^http:/i.test(url))
         return _("This address is not encrypted, so the image and its checksum can both be replaced in transit. Use an https address, or verify the signature.");
     return null;

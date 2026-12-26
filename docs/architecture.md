@@ -35,6 +35,8 @@ ESLint enforces that.
   channel cannot carry the file descriptors that systemd-machined hands out.
 - Files under `/etc/systemd` and `/run/systemd`, written through
   `cockpit.file`, for settings, drop-ins and networkd configuration.
+- `systemd-pull`, as a command, for cloud images of Fedora: systemd-importd does
+  not take the SHA-256 that the page has verified.
 - `systemd-sysext`, `systemd-confext` and `systemd-sysupdate`, as commands, for
   system extensions. They run in the user's administrative session: as a
   unit, SELinux keeps `systemd-pull` from the images.

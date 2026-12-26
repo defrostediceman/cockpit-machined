@@ -40,6 +40,8 @@ Recommends: virtiofsd
 Recommends: cockpit-image
 Requires: python3
 Requires: openssl
+Requires: curl
+Requires: gnupg2
 Requires: dosfstools
 Requires: procps-ng
 Requires: e2fsprogs
