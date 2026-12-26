@@ -37,10 +37,11 @@ import {
     type DiskSize, type ExtraDisk, type VmLink, type VmNetwork,
 } from '../../machinedApi/engine';
 import { type VmVlan, freeCardId } from '../../machinedApi/vmcards';
+import type { StartOrder } from '../../machinedApi/vmorder';
 import { ownsImage } from '../../machinedApi/vmstorage';
 import { MachineStateLabel } from '../common/stateIcon.jsx';
 import {
-    AddDiskDialog, GrowDiskDialog, RemoveCardDialog, RemoveDiskDialog, SecureBootDialog, VmNetworkDialog, bridgeLabel, networkLabels,
+    AddDiskDialog, GrowDiskDialog, RemoveCardDialog, RemoveDiskDialog, SecureBootDialog, StartOrderDialog, VmNetworkDialog, bridgeLabel, networkLabels,
 } from './vmDeviceDialogs.jsx';
 import { VmResourceDialog } from './vmResourceDialog.jsx';
 import { VncConsole } from './VncConsole.jsx';
@@ -100,6 +101,39 @@ const Autostart = ({ machine } : { machine: Machine }) => {
                     isDisabled={accessProblem(connectionName) !== null}
                     onChange={onChange}
                     label={_("Run when host boots")} />
+        </Field>
+    );
+};
+
+/* Which virtual machines this one starts after at boot */
+const VmStartOrder = ({ machine } : { machine: Machine }) => {
+    const Dialogs = useDialogs();
+    const id = machineId(machine);
+    const [order, setOrder] = useState<StartOrder | null>(null);
+
+    const load = () => {
+        getVmSettings(machine).then(s => setOrder(s.order), ex => console.warn("Failed to get VM settings:", errorMessage(ex)));
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    useEffect(load, [machine.name]);
+
+    if (!order)
+        return null;
+
+    const parts = [
+        ...(order.after.length > 0 ? [cockpit.format(_("After $0"), order.after.join(", "))] : []),
+        ...(order.delay ? [cockpit.format(cockpit.ngettext("Delay of $0 second", "Delay of $0 seconds", order.delay), order.delay)] : []),
+    ];
+    return (
+        <Field id={`${id}-start-order`} term={_("Start order")}>
+            <Flex spaceItems={{ default: 'spaceItemsSm' }}>
+                <FlexItem>{parts.join("; ") || _("None")}</FlexItem>
+                <Button id={`${id}-start-order-edit`} variant="link" isInline
+                        isDisabled={vmConfigProblem() !== null}
+                        onClick={() => Dialogs.show(<StartOrderDialog machine={machine} current={order} onDone={load} />)}>
+                    {_("edit")}
+                </Button>
+            </Flex>
         </Field>
     );
 };
@@ -212,6 +246,7 @@ const OverviewCard = ({ machine } : { machine: Machine }) => {
                             </Field>
                             {vm && <VmResources machine={machine} />}
                             {machine.image && <Autostart machine={machine} />}
+                            {vm && machine.image && machine.connectionName == "system" && <VmStartOrder machine={machine} />}
                             {machine.guest &&
                                 <Field id={`${id}-autostart`} term={_("Autostart")}>
                                     {machine.guest.enabled ? _("Runs when host boots") : _("Does not run when host boots")}
