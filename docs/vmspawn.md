@@ -19,12 +19,14 @@ The "Virtual machines" page runs disk images with
   starts the VM again.
 - Edits vCPUs and memory.
 - Adds and removes disks: new empty disks, existing images or block devices.
+  Refuses a disk that is [in use](#disks-in-use).
 - Makes raw disks larger, and takes and restores
   [snapshots](#snapshots) while the VM is shut off.
 - Switches networking between a tap interface on the host, a bridge of the
   host, QEMU user networking, and none. Sets the MAC address, and adds more
   [interfaces](#networks).
 - Starts VMs when the host boots, in an [order](#start-order).
+- Starts VMs again after a [crash](#crashes).
 - Turns on [Secure Boot](#secure-boot) with the keys of Microsoft.
 - Shares [directories of the host](#shared-directories) with VMs.
 - Opens VNC and serial consoles, and ejects the CD.
@@ -98,6 +100,18 @@ systemd it cannot reach. The package does this with a drop-in for
 VM without a system that hears the button, such as one at a boot menu, holds the
 host up for these three minutes.
 
+## Crashes
+
+With **Start again** at "After a crash", systemd starts a VM again 10 seconds
+after QEMU has crashed or was killed, such as when the host ran out of memory.
+After five starts in ten minutes it gives up, and the VM shows **Failed**. This
+also holds for a VM that cannot start.
+
+- A guest that shuts down, and a VM that you shut down or force off, stay off.
+- A guest that hangs or whose kernel panics still runs for the host. On Linux,
+  `kernel.panic=10` in the guest makes it reboot.
+- It is `Restart=on-failure` in the drop-in of the VM. A clone does not get it.
+
 ## Snapshots
 
 A snapshot is a copy of the image of a VM, its EFI variables, the state of its
@@ -136,6 +150,14 @@ it, so the disks of a host can have more capacity than there is space.
 - With systemd before 261, without administrative access, or with more than 20
   VMs and containers running, the page does not ask for the state and shows such
   a VM as running.
+
+## Disks in use
+
+**Add disk** refuses an existing image or block device that this host uses, or a
+part of it: for a mounted file system, swap, LVM, LUKS, RAID or a loop device.
+It also refuses a disk that was added to another VM of this page, but not the
+image of that VM in `/var/lib/machines`: the two cannot run at the same time.
+This is only checked when the disk is added, so do not mount it later.
 
 ## Files
 

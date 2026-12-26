@@ -106,36 +106,59 @@ const Autostart = ({ machine } : { machine: Machine }) => {
     );
 };
 
-/* Which virtual machines this one starts after at boot */
-const VmStartOrder = ({ machine } : { machine: Machine }) => {
+/* When a virtual machine starts by itself: the order at boot, and after a crash */
+const VmStartSettings = ({ machine } : { machine: Machine }) => {
     const Dialogs = useDialogs();
     const id = machineId(machine);
-    const [order, setOrder] = useState<StartOrder | null>(null);
+    const [settings, setSettings] = useState<{ order: StartOrder, restart: boolean } | null>(null);
 
     const load = () => {
-        getVmSettings(machine).then(s => setOrder(s.order), ex => console.warn("Failed to get VM settings:", errorMessage(ex)));
+        getVmSettings(machine).then(setSettings, ex => console.warn("Failed to get VM settings:", errorMessage(ex)));
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
     useEffect(load, [machine.name]);
 
-    if (!order)
+    if (!settings)
         return null;
+    const { order, restart } = settings;
+
+    async function onRestart() {
+        try {
+            await vmConfigure(machine.name, { restart: !restart });
+        } catch (ex) {
+            appState.addNotification({
+                text: cockpit.format(_("Failed to change what $0 does after a crash"), machine.name),
+                detail: errorMessage(ex),
+                resourceId: machineResourceId(machine),
+            });
+        }
+        load();
+    }
 
     const parts = [
         ...(order.after.length > 0 ? [cockpit.format(_("After $0"), order.after.join(", "))] : []),
         ...(order.delay ? [cockpit.format(cockpit.ngettext("Delay of $0 second", "Delay of $0 seconds", order.delay), order.delay)] : []),
     ];
     return (
-        <Field id={`${id}-start-order`} term={_("Start order")}>
-            <Flex spaceItems={{ default: 'spaceItemsSm' }}>
-                <FlexItem>{parts.join("; ") || _("None")}</FlexItem>
-                <Button id={`${id}-start-order-edit`} variant="link" isInline
+        <>
+            <Field id={`${id}-start-order`} term={_("Start order")}>
+                <Flex spaceItems={{ default: 'spaceItemsSm' }}>
+                    <FlexItem>{parts.join("; ") || _("None")}</FlexItem>
+                    <Button id={`${id}-start-order-edit`} variant="link" isInline
+                            isDisabled={vmConfigProblem() !== null}
+                            onClick={() => Dialogs.show(<StartOrderDialog machine={machine} current={order} onDone={load} />)}>
+                        {_("edit")}
+                    </Button>
+                </Flex>
+            </Field>
+            <Field id={`${id}-restart`} term={_("After a crash")}>
+                <Switch id={`${id}-restart-switch`}
+                        isChecked={restart}
                         isDisabled={vmConfigProblem() !== null}
-                        onClick={() => Dialogs.show(<StartOrderDialog machine={machine} current={order} onDone={load} />)}>
-                    {_("edit")}
-                </Button>
-            </Flex>
-        </Field>
+                        onChange={onRestart}
+                        label={_("Start again")} />
+            </Field>
+        </>
     );
 };
 
@@ -247,7 +270,7 @@ const OverviewCard = ({ machine } : { machine: Machine }) => {
                             </Field>
                             {vm && <VmResources machine={machine} />}
                             {machine.image && <Autostart machine={machine} />}
-                            {vm && machine.image && machine.connectionName == "system" && <VmStartOrder machine={machine} />}
+                            {vm && machine.image && machine.connectionName == "system" && <VmStartSettings machine={machine} />}
                             {machine.guest &&
                                 <Field id={`${id}-autostart`} term={_("Autostart")}>
                                     {machine.guest.enabled ? _("Runs when host boots") : _("Does not run when host boots")}

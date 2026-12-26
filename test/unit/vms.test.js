@@ -1237,7 +1237,7 @@ describe("the list of machines", () => {
         assert.equal((await listMachines("system"))[0].failed, undefined);
         failed = [UNIT];
         assert.equal((await listMachines("system"))[0].failed, true);
-        assert.deepEqual(busCalls.find(c => c.method == "ListUnitsByPatterns").args, [["failed"], ["systemd-vmspawn@*.service"]]);
+        assert.deepEqual(busCalls.find(c => c.method == "ListUnitsByPatterns").args, [["failed", "auto-restart"], ["systemd-vmspawn@*.service"]]);
 
         onBusCall = listBus;
         assert.equal((await listMachines("system")).find(m => m.name == "web").failed, false);
@@ -1284,9 +1284,16 @@ describe("forcing a machine off", () => {
         onBusCall = () => [];
         await machineTerminate(machine({ running: running() }));
         assert.deepEqual(busCalls, []);
-        assert.deepEqual(stub.spawns.map(s => s.argv), [
+        const [cancel, kill, stop, reset] = stub.spawns.map(s => s.argv);
+        assert.deepEqual([cancel, kill, reset], [
             ["systemctl", "--system", "stop", "cockpit-machined-power-web.service"], ["kill", "-KILL", "4242"],
-            ["systemctl", "stop", UNIT], ["systemctl", "reset-failed", UNIT]]);
+            ["systemctl", "reset-failed", UNIT]]);
+        assert.deepEqual(stop.slice(3), [UNIT, "systemctl"]);
+        // a stop that takes too long, and one that does not
+        const run = timeout => spawnSync("sh", ["-c", `timeout() { shift; "$@"; return ${timeout}; }; systemctl() { echo "$@"; }; ${stop[2]}`, ...stop.slice(3)],
+                                         { encoding: "utf8" }).stdout;
+        assert.equal(run(124), `stop ${UNIT}\nkill -s KILL ${UNIT}\nstop ${UNIT}\n`);
+        assert.equal(run(0), `stop ${UNIT}\n`);
     });
 
     test("a VM that cannot be killed is terminated as before", async () => {
@@ -1294,7 +1301,7 @@ describe("forcing a machine off", () => {
         stub.onSpawn(argv => argv[0] == "kill" ? stub.fail({ exit_status: 1, message: "no such process" }) : "");
         await machineTerminate(machine({ running: running() }));
         assert.deepEqual(busCalls.map(c => c.method), ["TerminateMachine"]);
-        assert.deepEqual(stub.spawns.map(s => s.argv[1]), ["--system", "-KILL", "stop", "reset-failed"]);
+        assert.deepEqual(stub.spawns.map(s => s.argv[1]), ["--system", "-KILL", "-c", "reset-failed"]);
     });
 
     test("other machines are terminated by machined", async () => {
@@ -1594,5 +1601,48 @@ describe("the consoles of spawnah", () => {
         } finally {
             fs.rmSync(dir, { recursive: true, force: true });
         }
+    });
+});
+
+describe("starting again after a crash", () => {
+    test("is a setting that other changes keep", async () => {
+        await vmConfigure("web", { restart: true });
+        const dropin = stub.replaced[DROPIN];
+        assert.match(dropin, /\[Unit\]\nStartLimitIntervalSec=10min\n\[Service\]\n(.*\n)*Restart=on-failure\nRestartSec=10\n(.*\n)*ExecStopPost=.* UnregisterMachine s %i'\n/);
+        stub.files[DROPIN] = dropin;
+        assert.equal((await getVmSettings(machine())).restart, true);
+        await vmConfigure("web", { cpus: 2 });
+        assert.match(stub.replaced[DROPIN], /\nRestart=on-failure\n/);
+        await vmConfigure("web", { restart: false });
+        assert.doesNotMatch(stub.replaced[DROPIN], /Restart|StartLimit|Watchdog|ExecStopPost|\[Unit\]/);
+    });
+});
+
+describe("an existing disk that is in use", () => {
+    const other = argv => write("/etc/systemd/system/systemd-vmspawn@db.service.d/50-cockpit.conf", vmDropin("db", [...TEMPLATE, ...argv]));
+
+    test("is refused when another VM has it, also by another path to it", async () => {
+        runScripts();
+        write("/var/images/a b.raw");
+        write("/var/images/a,b.raw");
+        write("/var/images/c.raw");
+        write("/var/images/c.raw.old");
+        fs.symlinkSync("a b.raw", tmp + "/var/images/link.raw");
+        other([`--extra-drive=raw:${tmp}/var/images/a b.raw`, `--extra-drive=raw:${tmp}/var/images/a,b.raw`,
+            `--extra-drive=raw:${tmp}/var/images/c.raw.old`]);
+        for (const file of ["a b.raw", "a,b.raw", "link.raw", "../images/c.raw.old"])
+            await assert.rejects(vmAddDisk("web", { path: "/var/images/" + file }), /virtual machine db already uses/);
+        assert.deepEqual(stub.replaced, {});
+        await vmAddDisk("web", { path: "/var/images/c.raw" });
+        assert.match(stub.replaced[DROPIN], /c\.raw\n/);
+    });
+
+    test("is refused when the host uses it", async () => {
+        runScripts();
+        write("/var/images/a.raw");
+        write("/bin/losetup", "#!/bin/sh\necho /dev/loop0\n");
+        fs.chmodSync(tmp + "/bin/losetup", 0o755);
+        await assert.rejects(vmAddDisk("web", { path: "/var/images/a.raw" }), /This host uses/);
+        assert.deepEqual(stub.replaced, {});
     });
 });

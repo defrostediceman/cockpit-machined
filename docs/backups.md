@@ -85,8 +85,8 @@ Not in a backup:
 
 **Restore** makes a new virtual machine from a backup and never replaces one.
 It gets the CPUs, memory, disks, Secure Boot setting, network, SSH keys, start
-order and shared directories of the backup. The dialog names all that this host
-cannot give it, before anything is restored.
+order, start after a crash and shared directories of the backup. The dialog names
+all that this host cannot give it, before anything is restored.
 
 - **MAC addresses:** While the original is on this host, the new one has another
   name and other MAC addresses. Without the original it keeps them, also one

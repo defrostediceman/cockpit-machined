@@ -23,6 +23,28 @@ import { logDebug } from '../helpers';
 const DELAYS = [10, 10, 10, 15, 15, 20, 30];
 const TIME_LIMIT = 300;
 
+/* Starting a VM again after a crash.  systemd-vmspawn exits with 1 when QEMU was
+ * killed or has crashed, and with 0 after a shutdown.  Forcing a VM off kills
+ * QEMU as well, and stops the unit within the delay.
+ *
+ * After a crash systemd-vmspawn leaves the machine registered.  Machined keeps
+ * it for as long as the unit waits to be started again, and the start fails
+ * because there is a machine of that name.  And systemd-vmspawn waits without a
+ * limit for its swtpm to end, which the watchdog cuts short.
+ */
+export const RESTART = [
+    "Restart=on-failure",
+    "RestartSec=10",
+    "WatchdogSec=30",
+    "WatchdogSignal=SIGKILL",
+    `ExecStopPost=-sh -c 'test "$$SERVICE_RESULT" = success || ` +
+        "busctl -q call org.freedesktop.machine1 /org/freedesktop/machine1 org.freedesktop.machine1.Manager UnregisterMachine s %i'",
+];
+/* without this systemd would try forever: five starts, its limit, take longer than 10 seconds */
+export const RESTART_LIMIT = "StartLimitIntervalSec=10min";
+
+export const parseRestart = (dropin: string | null): boolean => (dropin ?? "").split("\n").includes(RESTART[0]);
+
 /* What the script exits with; systemctl does not use these */
 export const NO_REACTION = 93;
 export const STILL_ACTIVE = 94;

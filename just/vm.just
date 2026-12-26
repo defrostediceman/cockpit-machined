@@ -316,6 +316,7 @@ vm-check *args:
     systemctl stop 'systemd-nspawn@cmtest-*' 'systemd-vmspawn@cmtest-*' 2>/dev/null
     systemctl disable 'systemd-nspawn@cmtest-*' 'systemd-vmspawn@cmtest-*' 2>/dev/null
     ! mountpoint -q /var/lib/cockpit-machined/disks/cmtest-full || umount -l /var/lib/cockpit-machined/disks/cmtest-full
+    ! mountpoint -q /var/tmp/cmtest-used || umount -l /var/tmp/cmtest-used
     for f in /var/lib/machines/cmtest-* /var/lib/machines/.#cmtest-*; do [ ! -e "$f" ] || { chattr -i "$f" 2>/dev/null; rm -rf -- "$f"; }; done
     rm -rf /etc/systemd/nspawn/cmtest-*.nspawn /etc/systemd/system/systemd-nspawn@cmtest-*.service.d /etc/systemd/system/systemd-vmspawn@cmtest-*.service.d \
         /var/lib/cockpit-machined/images/cmtest-* /var/lib/cockpit-machined/creating/cmtest-* /var/lib/cockpit-machined/disks/cmtest-* /var/lib/cockpit-machined/snapshots/cmtest-*
@@ -1233,11 +1234,25 @@ vm-check *args:
         cut
         host "by hand, cmtest-ord2 starts without cmtest-ord1" \
             'systemctl start systemd-vmspawn@cmtest-ord2 && ! systemctl -q is-active systemd-vmspawn@cmtest-ord1'
+        vm 'systemctl start systemd-vmspawn@cmtest-ord1' < /dev/null
+        page tcrash.mjs on
+        vm 'kill -9 $(machinectl show cmtest-ord1 -p Leader --value)' < /dev/null
+        soon "cmtest-ord1 starts again after a crash" \
+            'u=systemd-vmspawn@cmtest-ord1; test "$(systemctl show -P NRestarts $u)" = 1 && systemctl -q is-active $u'
+        vm 'pkill -STOP -P $(systemctl show -P MainPID systemd-vmspawn@cmtest-ord1) swtpm' < /dev/null || die "swtpm of cmtest-ord1 could not be halted"
+        page tcrash.mjs force
+        host "cmtest-ord1 stays off after it was forced off" 'sleep 15; test "$(systemctl is-active systemd-vmspawn@cmtest-ord1)" = inactive'
+        vm 'cd /var/tmp && truncate -s 64M cmtest-used.img && mkfs.ext4 -q cmtest-used.img && mkdir cmtest-used && mount -o loop cmtest-used.img cmtest-used' < /dev/null ||
+            die "the disk that is in use could not be made"
+        page tcrash.mjs used
+        vm 'umount /var/tmp/cmtest-used' < /dev/null
+        soon "the host does not use the disk any more" 'test -z "$(losetup -j /var/tmp/cmtest-used.img)"'
+        page tcrash.mjs disk
         page torder.mjs first
         cut
         host "cmtest-ord2 starts although cmtest-ord1 is gone" 'systemctl start systemd-vmspawn@cmtest-ord2'
         page torder.mjs "none second"
-        vm 'rm -rf /etc/systemd/system/systemd-vmspawn@cmtest-ord[12].service.d && systemctl daemon-reload' < /dev/null
+        vm 'rm -rf /etc/systemd/system/systemd-vmspawn@cmtest-ord[12].service.d /var/tmp/cmtest-used* && systemctl daemon-reload' < /dev/null
 
         vm 'curl -fsS -o /var/tmp/cmtest-image.qcow2 '"$CMTEST_IMAGE_URL" < /dev/null
         vm sh -s <<'EOF' || die "cmtest-full could not be started"
@@ -1730,7 +1745,7 @@ vm-check *args:
             if [ $? -ne 0 ]; then
                 failed="$failed $group"
                 echo "--- the journal of the test host during $group"
-                vm "journalctl -q --no-pager -o short-precise --since=@${since:-0} | grep -v ' audit' | grep -v gnutls_handshake | tail -n 150" < /dev/null
+                vm "journalctl -q --no-pager -o short-precise --since=@${since:-0} | grep -vE ' audit|gnutls_handshake|sshd-session|systemd-logind|session-[0-9]+' | tail -n 200" < /dev/null
                 echo "---"
                 cleanup
                 trap cleanup EXIT
