@@ -2,7 +2,7 @@
  * SPDX-License-Identifier: LGPL-2.1-or-later
  */
 
-/* Backups of virtual machines.  All of the work is done by a program on the
+/* Backups of virtual machines and containers.  All of the work is done by a program on the
  * host, packaging/cockpit-machined-backup, which also runs without this page.
  */
 
@@ -28,8 +28,10 @@ export interface Settings {
     repository: string;
     /* what the backups of this host are filed under */
     host: string;
-    /* guests to leave out, as "vm-NAME" */
+    /* guests to leave out, as "vm-NAME", and directories of containers, as "ct-NAME:PATH" */
     exclude: string[];
+    /* missing on a host that was set up before there was a choice, where they are not backed up */
+    containers?: boolean;
     schedule: { time: string, days: string[] } | null;
     keep: { last: number, daily: number, weekly: number, monthly: number };
     /* the backups are on the file system of the images */
@@ -53,10 +55,18 @@ export interface Result {
     leftOut?: string[];
 }
 
+export interface Container {
+    name: string;
+    /* who runs it with podman, or nothing for root */
+    user: string;
+    /* a layer is a part of its image.  The size is null when it took too long to find out. */
+    paths: { path: string, kind: "data" | "layer", size?: number | null }[];
+}
+
 export interface Status {
     restic: boolean;
     config: Settings | null;
-    state: { started?: number, ended?: number | null, problem?: Problem | null, guests?: Record<string, Result> };
+    state: { started?: number, ended?: number | null, problem?: Problem | null, guests?: Record<string, Result>, seen?: Record<string, Container> };
     /* "still" is for how many seconds nothing has moved */
     progress: { still?: number, guest?: string, index?: number, count?: number, percent?: number } | null;
     running: boolean;
@@ -70,7 +80,8 @@ export interface Backup {
     time: Date;
     host: string;
     guest: string;
-    how: "off" | "running";
+    /* "live" has files from different moments */
+    how: "off" | "running" | "paused" | "live";
     size: number | null;
 }
 
@@ -88,7 +99,14 @@ export interface BackupDetails {
     config: Record<string, string>;
 }
 
-export const guestName = (guest: string) => guest.replace(/^vm-/, "");
+export interface ContainerDetails {
+    /* the target is the same path, another one beside it, or null for a layer or a file with settings that is there */
+    paths: { path: string, kind: "data" | "layer" | "settings", target: string | null }[];
+    leftOut: string[];
+}
+
+export const isVm = (guest: string) => guest.startsWith("vm-");
+export const guestName = (guest: string) => guest.replace(/^(vm|ct|podman)-/, "");
 
 export function problemText({ code, detail }: Problem, name: string = ""): string {
     const texts: Record<string, string> = {
@@ -101,7 +119,7 @@ export function problemText({ code, detail }: Problem, name: string = ""): strin
         PASSWORD: _("The password does not open the backups."),
         LOCKED: _("Another program is using the backups. Try again later."),
         RESTORING: _("Another backup is being restored. Try again when that is done."),
-        CLOCK: cockpit.format(_("Old backups of $0 were not deleted, as some have a date in the future. Check the clock of this host and delete those backups."), name || (detail ?? "")),
+        CLOCK: cockpit.format(_("Old backups of $0 were not deleted, as some have a date in the future. Check the clock of this host and delete those backups."), guestName(detail ?? "")),
         OTHER_UNIT: cockpit.format(_("$0 was started by other software, which has to back it up."), name),
         OTHER_IMAGE: cockpit.format(_("$0 does not start from its own image, so its backup would be of the wrong disk."), name),
         RESTART_NEEDED: cockpit.format(_("Shut $0 down and start it once. After that it can be backed up while it runs."), name),
@@ -111,9 +129,13 @@ export function problemText({ code, detail }: Problem, name: string = ""): strin
         FORMAT: _("This backup was made by another version, or is damaged."),
         EXISTS: cockpit.format(_("A virtual machine or disks with the name $0 already exist."), name),
         AUTOSTART: cockpit.format(_("$0 was restored, but could not be set to start at boot. Turn that on for the virtual machine itself."), name),
-        RESTORE_SPACE: _("This host has too little free space for the disks of this backup."),
+        RESTORE_SPACE: _("This host has too little free space for this backup."),
+        PAUSED: cockpit.format(_("$0 is still paused. Restart it, or resume it with podman unpause."), guestName(detail ?? "")),
+        LINK: cockpit.format(_("$0 or a directory above it is a link on this host."), detail),
+        THERE: cockpit.format(_("$0 is there already. Move it away first."), detail),
+        USER: cockpit.format(_("The user $0 is missing on this host, or has another ID."), detail),
     };
-    // what restic or QEMU says is in English, as in all programs
+    // what restic, QEMU or podman says is in English, as in all programs
     return texts[code] ?? detail;
 }
 
@@ -140,6 +162,12 @@ export const listBackups = async (): Promise<Backup[]> =>
     (await run(program("list")) as (Omit<Backup, "time"> & { time: string })[]).map(backup => ({ ...backup, time: new Date(backup.time) }))
             .sort((a, b) => b.time.getTime() - a.time.getTime());
 export const readBackup = (id: string) => run(program("show", id)) as Promise<BackupDetails>;
+export const readContainerBackup = (id: string) => run(program("show", id)) as Promise<ContainerDetails>;
+/* All containers, by their names in backups, and what podman says when it does not answer */
+export async function findContainers(): Promise<{ containers: Record<string, Container>, problem: string | null }> {
+    const { containers, problem } = await run(program("look")) as { containers: Record<string, Container>, problem: Problem | null };
+    return { containers, problem: problem && problemText(problem) };
+}
 export const deleteBackup = (id: string) => run(program("forget", id));
 export const startBackup = (guests: string[]) => run(program("start", ...guests));
 export const stopBackup = () => cockpit.spawn(["systemctl", "stop", SERVICE], { err: "message", superuser: "require" });
@@ -171,12 +199,12 @@ export const newPassword = (): string =>
 
 /* What to keep elsewhere: with it the backups can be read without this host */
 export const recoverySheet = (settings: Settings, password: string): string => [
-    "Backups of the virtual machines of " + settings.host,
+    "Backups of the virtual machines and containers of " + settings.host,
     "",
     "Address:  " + settings.repository,
     "Password: " + password,
     "",
-    "They were made with restic, https://restic.net. To list them, and to get the disks of one:",
+    "They were made with restic, https://restic.net. To list them, and to get the files of one:",
     "",
     `    restic -r '${settings.repository.replaceAll("'", "'\\''")}' snapshots`,
     `    restic -r '${settings.repository.replaceAll("'", "'\\''")}' restore ID --target DIRECTORY --sparse`,
@@ -343,6 +371,12 @@ export function restoredConfig(name: string, backup: BackupDetails, host: Host, 
 export const restoreUnit = (name: string) => `cockpit-machined-restore-${name}`;
 export const restoreProgress = (name: string) => `/run/cockpit-machined/backup/restore-${name}.json`;
 
+const runRestore = (id: string, name: string, ...args: string[]) =>
+    run(["systemd-run", "--quiet", "--wait", "--pipe", "--collect", "--service-type=exec", "--expand-environment=no",
+        "--unit=" + restoreUnit(name), "--", ...program("restore", id, ...args)], name);
+
+export const restoreContainer = (id: string) => runRestore(id, id);
+
 /* Make a new VM from a backup.  Its settings come first, so that it is
  * complete once its image is there, also when this page is closed meanwhile.
  */
@@ -355,8 +389,7 @@ export async function restoreBackup(backup: Backup, { config, disks, shares }: R
             await vmConfigure(name, { addDisk: { path, format: "raw" } });
         for (const share of shares)
             await vmAddShare({ name, image: null }, share);
-        await run(["systemd-run", "--quiet", "--wait", "--pipe", "--collect", "--service-type=exec", "--expand-environment=no",
-            "--unit=" + restoreUnit(name), "--", ...program("restore", backup.id, name, ...(autostart ? ["autostart"] : []))], name);
+        await runRestore(backup.id, name, name, ...(autostart ? ["autostart"] : []));
     } finally {
         await done(false);
     }

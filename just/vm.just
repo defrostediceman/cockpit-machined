@@ -262,6 +262,7 @@ vm-check *args:
     systemctl stop 'cockpit-*-rollback.timer' 'cockpit-*-rollback.service' 2>/dev/null
     rm -rf /run/cockpit-nftables/zones-rollback* /run/cockpit-machined/net-rollback*
     [ ! -e /run/cmtest/fwnet2.sh ] || sh /run/cmtest/fwnet2.sh down
+    [ ! -e /run/cmtest/forget.sh ] || sh /run/cmtest/forget.sh < /dev/null
     nft delete table inet cockpit_nftables 2>/dev/null
     systemctl stop cockpit-nftables.service 2>/dev/null
     systemctl disable cockpit-nftables.service 2>/dev/null
@@ -346,6 +347,7 @@ vm-check *args:
             /var/lib/machines/cmtest-* /var/lib/machines/.#cmtest-* /etc/systemd/nspawn/cmtest-* /etc/systemd/system/systemd-nspawn@cmtest-* \
             /etc/systemd/system/systemd-vmspawn@cmtest-* /var/lib/cockpit-machined/images/cmtest-* /var/lib/cockpit-machined/disks/cmtest-* \
             /var/lib/cockpit-machined/snapshots/cmtest-* /var/lib/cockpit-machined/backup /var/tmp/cmtest-* /run/cockpit-machined/downloads/cmtest-* /etc/extensions/cmtest-* /run/extensions/cmtest-* \
+            /etc/containers/systemd/cmtest-* /var/home/admin/cmtest-* /var/home/admin/.config/containers/systemd/cmtest-* \
             /var/lib/extensions/cmtest-* /var/lib/extensions.d/cmtest-* /etc/sysupdate.cmtest.d /etc/sysupdate.d/cmtest-* /usr/share/cmtest \
             /var/lib/confexts/cmtest-* /run/confexts/cmtest-* /etc/systemd/confext.conf.d/cmtest.conf /var/lib/extensions.mutable/cmtest /etc/cmtest \
             /etc/systemd/system/cmtest-* /etc/systemd/system/systemd-timedated.service.d/cmtest.conf \
@@ -779,6 +781,118 @@ vm-check *args:
         page tnet.mjs look
     }
 
+    backup_containers() {
+        note "backup: containers"
+        vm 'mkdir -p /run/cmtest && cat > /run/cmtest/backup.sh && bash /run/cmtest/backup.sh' <<'EOF' || die "the containers for the backup do not run"
+    set -euo pipefail
+    cat > /run/cmtest/forget.sh <<'SH'
+    admin() { systemd-run --user -M admin@ --pipe --wait --collect --quiet "$@"; }
+    systemctl stop systemd-nspawn@cmtest-bkn cmtest-bkp
+    systemctl --user -M admin@ stop cmtest-bku
+    rm -rf /etc/containers/systemd/cmtest-* /var/home/admin/.config/containers/systemd/cmtest-* /var/home/admin/cmtest-* /var/tmp/cmtest-* \
+        /var/lib/machines/cmtest-bkn.* /etc/systemd/nspawn/cmtest-bkn.nspawn* /etc/systemd/system/systemd-nspawn@cmtest-bkn.service.d
+    systemctl daemon-reload
+    systemctl --user -M admin@ daemon-reload
+    podman rmi -f localhost/cmtest-bk
+    admin podman rmi -f localhost/cmtest-bk
+    loginctl disable-linger admin
+    rm /run/cmtest/forget.sh
+    SH
+    LC_ALL=C date '+%x %T' > /run/cmtest/since
+    admin() { systemd-run --user -M admin@ --pipe --wait --collect --quiet "$@"; }
+    loginctl enable-linger admin
+    systemctl start user@$(id -u admin)
+    machines=/var/lib/machines home=/var/home/admin
+
+    tar -C /proc/$(machinectl show cmtest-c1 -p Leader --value)/root --one-file-system -cf /var/tmp/cmtest-bk.tar .
+    podman import -q /var/tmp/cmtest-bk.tar localhost/cmtest-bk
+    admin podman import -q /var/tmp/cmtest-bk.tar localhost/cmtest-bk
+
+    admin mkdir -p $home/cmtest-bku $home/.config/containers/systemd
+    mkdir -p /var/tmp/cmtest-bkn /var/tmp/cmtest-bkp /var/tmp/cmtest-out /etc/containers/systemd /etc/systemd/nspawn /etc/systemd/system/systemd-nspawn@cmtest-bkn.service.d
+    chcon -t container_file_t /var/tmp/cmtest-bkn
+    for d in /var/tmp/cmtest-bkn /var/tmp/cmtest-bkp $home/cmtest-bku; do
+        cat > $d/count <<'SH'
+    trap 'exit 0' TERM
+    cd /data
+    touch owned; chown 5:6 owned; chmod 4750 owned
+    i=0
+    while :; do
+        i=$((i + 1))
+        for f in a b; do echo $i > $f.new; mv $f.new $f; done
+        sleep 0.01
+    done
+    SH
+    done
+    chown admin: $home/cmtest-bku/count
+
+    mkdir $machines/cmtest-bkn.mstack
+    cp -a $machines/cmtest-alpine.mstack/layer@* $machines/cmtest-bkn.mstack/
+    mkdir $machines/cmtest-bkn.mstack/rw
+    printf '# Written by cockpit-machined\n# cockpit-machined-image=cmtest-alpine\n\n[Exec]\nBoot=no\nPrivateUsers=no\nKillSignal=SIGTERM\nParameters=/bin/sh /data/count\n\n[Files]\nBind=/var/tmp/cmtest-bkn:/data\n\n[Network]\nVirtualEthernet=yes\n' > /etc/systemd/nspawn/cmtest-bkn.nspawn
+    chmod 600 /etc/systemd/nspawn/cmtest-bkn.nspawn
+    printf '# Written by cockpit-machined\n[Service]\nTimeoutStopSec=10s\n' > /etc/systemd/system/systemd-nspawn@cmtest-bkn.service.d/50-cockpit.conf
+    quadlet='[Container]\nImage=localhost/cmtest-bk\nPull=never\nNetwork=none\nExec=sh /data/count\n'
+    printf "${quadlet}Volume=/var/tmp/cmtest-bkp:/data:Z\nVolume=/var/tmp/cmtest-out:/out:Z\n" > /etc/containers/systemd/cmtest-bkp.container
+    printf "${quadlet}Volume=$home/cmtest-bku:/data:Z\n" | admin tee $home/.config/containers/systemd/cmtest-bku.container
+    systemctl daemon-reload
+    systemctl --user -M admin@ daemon-reload
+    systemctl start systemd-nspawn@cmtest-bkn cmtest-bkp
+    systemctl --user -M admin@ start cmtest-bku
+    for d in /var/tmp/cmtest-bkn /var/tmp/cmtest-bkp $home/cmtest-bku; do timeout 30 sh -c "until [ -s $d/b ]; do sleep 0.5; done"; done
+
+    mkdir /var/tmp/cmtest-backup
+    b=/usr/libexec/cockpit-machined-backup
+    $b setup <<< '{"repository":"/var/tmp/cmtest-backup","host":"cmtest","env":[],"exclude":[],"schedule":null,"keep":{"last":3,"daily":0,"weekly":0,"monthly":0},"password":"cmtest-pw","create":true}'
+    $b status | jq -e '(.config | has("containers") | not) and .guests == []'
+    EOF
+        page tbackups.mjs "containers beside"
+        vm 'cat > /run/cmtest/backup.sh && bash /run/cmtest/backup.sh' <<'EOF' || die "containers are not backed up and restored as they should be"
+    set -euo pipefail
+    b=/usr/libexec/cockpit-machined-backup state=/var/lib/cockpit-machined/backup/state.json
+    fail() { echo "backup: $*" >&2; jq 'del(.seen)' $state >&2; exit 1; }
+    jq -e '.problem == null and (.guests | length == 4 and all(.code == null and .how == "paused" and .leftOut == []))' $state || fail "not backed up"
+    ! ls /run/cockpit-machined/backup/held-* 2>/dev/null && [ ! -e /run/cockpit-machined/backup/stage ] || fail "something is left"
+    ! grep cockpit-machined/backup /proc/self/mounts || fail "something is left mounted"
+
+    same_moment() { a=$(cat $1/a) z=$(cat $1/b); echo "$1: $a $z"; [ $a -eq $z ] || [ $a -eq $((z + 1)) ] || fail "$1 is not of one moment"; }
+    files() { find $1 ! -name '*.new' -printf '%P %y %U:%G %m %Z\n' | sort; }
+    counts() { n=$(cat $1/b); for i in $(seq 40); do [ "$(cat $1/b)" = "$n" ] || return 0; sleep 0.25; done; fail "$1 does not count"; }
+    check() {
+        tag=$1 unit=$2 dir=$3 settings=$4; shift 4
+        counts $dir
+        id=$($b list | jq -r --arg tag $tag 'map(select(.guest == $tag)) | max_by(.time).id')
+        beside=$dir.restored-${id:0:8}
+        [ -d $beside ] || $b restore $id
+        same_moment $beside
+        diff <(files $dir) <(files $beside) || fail "$beside has other owners, modes or labels"
+        ls -Z $dir
+
+        "$@" stop $unit
+        rm -rf $beside /var/lib/machines/cmtest-bkn.mstack.restored-*
+        mv $dir $dir.old
+        mv $settings $settings.old
+        [ $tag != ct-cmtest-bkn ] || mv /var/lib/machines/cmtest-bkn.mstack /var/tmp/cmtest-bkn.tree
+        $b show $id | jq -e --arg dir $dir --arg settings $settings '(.paths | any(.path == $dir and .target == $dir)) and [.paths[] | select(.kind == "settings" and .target).path] == [$settings]'
+        $b restore $id
+        same_moment $dir
+        diff <(files $dir.old) <(files $dir) || fail "$dir has other owners, modes or labels"
+        cmp $settings $settings.old && [ "$(stat -c '%u:%g %a %C' $settings)" = "$(stat -c '%u:%g %a %C' $settings.old)" ] || fail "$settings is another"
+        [ "$("$@" show -P ActiveState $unit)" != active ] || fail "$unit was started"
+        "$@" start $unit
+        counts $dir
+    }
+    check ct-cmtest-bkn systemd-nspawn@cmtest-bkn.service /var/tmp/cmtest-bkn /etc/systemd/nspawn/cmtest-bkn.nspawn systemctl
+    check podman-cmtest-bkp cmtest-bkp.service /var/tmp/cmtest-bkp /etc/containers/systemd/cmtest-bkp.container systemctl
+    check podman-cmtest-bku@admin cmtest-bku.service /var/home/admin/cmtest-bku /var/home/admin/.config/containers/systemd/cmtest-bku.container systemctl --user -M admin@
+    ! ls -d /var/tmp/cmtest-out.restored-* 2>/dev/null | grep . || fail "a directory that was left out is restored"
+    ! LC_ALL=C ausearch -m avc -ts $(cat /run/cmtest/since) 2>/dev/null | grep denied || fail "SELinux refused something"
+    $b off
+    sh /run/cmtest/forget.sh
+    EOF
+        echo "ok        containers are backed up while they run, each at one moment, and restored"
+    }
+
     containers() {
         set -e
         page tcont.mjs "pull create details"
@@ -786,6 +900,7 @@ vm-check *args:
         host "its settings are only for root" '[ "$(stat -c %a /etc/systemd/nspawn/cmtest-c1.nspawn)" = 600 ]'
         host "the shell of the console has the system call filters of the container" \
             'l=$(machinectl show cmtest-c1 -p Leader --value); grep -q "^Seccomp:[[:space:]]*2" /proc/$l/status && [ "$(grep ^Seccomp /proc/$l/status)" = "$(cat /proc/$l/root/cmtest-seccomp)" ]'
+        backup_containers
         vm sh -s <<'EOF' || die "cmtest-ctbr could not be made"
     set -e
     mkdir -p /run/systemd/network

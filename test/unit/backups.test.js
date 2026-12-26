@@ -10,7 +10,8 @@ import { beforeEach, describe, test } from 'node:test';
 import cockpit from 'cockpit';
 
 import {
-    DAYS, backupHealth, listBackups, newPassword, problemText, readHost, recoverySheet, restoreBackup, restoredConfig, saveNotifications, saveSettings,
+    DAYS, backupHealth, findContainers, guestName, listBackups, newPassword, problemText, readContainerBackup, readHost, recoverySheet, restoreBackup,
+    restoreContainer, restoreProgress, restoredConfig, saveNotifications, saveSettings,
 } from '../../src/machinedApi/backups';
 
 const { cockpitStub } = globalThis;
@@ -79,6 +80,8 @@ describe("backupHealth", () => {
         assert.equal(backupHealth(status({ state: {} })), "never");
         assert.equal(backupHealth(status({ guests: ["vm-a", "vm-b"] })), "some");
         assert.equal(backupHealth(status({ guests: ["vm-a", "vm-b"], config: { exclude: ["vm-b"] } })), "good");
+        // a container that was added to the others
+        assert.equal(backupHealth(status({ guests: ["vm-a", "podman-app@alice"] })), "some");
         assert.equal(backupHealth(status({ overdue: true })), "overdue");
         assert.equal(backupHealth(status({ overdue: true, state: failed })), "failed");
         assert.equal(backupHealth(status({ state: { ...failed, problem: { code: "MISSING", detail: "" } } })), "problem");
@@ -91,10 +94,14 @@ describe("problems", () => {
         const codes = new Set([...PROGRAM.matchAll(/Problem\("([A-Z_]+)"/g), ...PROGRAM.matchAll(/\d+: "([A-Z_]+)"/g)].map(match => match[1]));
         assert.ok(codes.size > 12);
         for (const code of codes) {
-            if (!["RESTIC", "QEMU", "ERROR"].includes(code))
+            if (!["RESTIC", "QEMU", "PODMAN", "ERROR"].includes(code))
                 assert.notEqual(problemText({ code, detail: "" }, "web"), "", code);
         }
         assert.equal(problemText({ code: "RESTIC", detail: "Fatal: x" }), "Fatal: x");
+        assert.equal(problemText({ code: "THERE", detail: "/srv/app.restored-abc12345" }), "/srv/app.restored-abc12345 is there already. Move it away first.");
+        // as the problem of a whole run it has no name but the one in its detail
+        assert.match(problemText({ code: "PAUSED", detail: "podman-app@alice" }), /^app@alice is still paused/);
+        assert.match(problemText({ code: "CLOCK", detail: "ct-web" }), /^Old backups of web were not deleted/);
     });
 
     test("an answer of the program with a problem is an error with that sentence", async () => {
@@ -132,6 +139,26 @@ describe("set-up", () => {
 
     test("the days are those of the program", () => {
         assert.ok(PROGRAM.includes(`DAYS = [${DAYS.map(day => `"${day}"`).join(", ")}]`));
+    });
+});
+
+describe("containers", () => {
+    test("have the names of their services", () => {
+        assert.deepEqual(["vm-ct-a", "ct-web", "podman-app@alice", "podman-vm-b"].map(guestName), ["ct-a", "web", "app@alice", "vm-b"]);
+    });
+
+    test("are looked for, shown and restored by the program, under no other name", async () => {
+        cockpitStub.onSpawn(argv => argv.at(-1) == "look" ? '{"containers": {"ct-web": {"name": "web"}}, "problem": {"code": "PODMAN", "detail": "podman of root: no"}}' : argv.at(-2) == "show" ? '{"leftOut": ["/srv/a"]}' : "null");
+        assert.deepEqual(await findContainers(), { containers: { "ct-web": { name: "web" } }, problem: "podman of root: no" });
+        assert.deepEqual((await readContainerBackup("abc12345")).leftOut, ["/srv/a"]);
+        await restoreContainer("abc12345");
+        const { argv } = cockpitStub.spawns.at(-1);
+        assert.deepEqual([argv[0], argv.slice(-3)], ["systemd-run", ["cockpit-machined-backup", "restore", "abc12345"]]);
+        assert.ok(argv.includes("--unit=cockpit-machined-restore-abc12345"));
+        assert.equal(restoreProgress("abc12345"), "/run/cockpit-machined/backup/restore-abc12345.json");
+
+        cockpitStub.onSpawn(() => cockpitStub.fail({ exit_status: 1, output: '{"code": "USER", "detail": "alice"}' }));
+        await assert.rejects(restoreContainer("abc12345"), /The user alice is missing/);
     });
 });
 

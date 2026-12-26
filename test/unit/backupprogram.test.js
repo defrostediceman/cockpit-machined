@@ -2,13 +2,13 @@
  * SPDX-License-Identifier: LGPL-2.1-or-later
  */
 
-/* The program that backs virtual machines up and restores them.  It runs here
- * for real in a temporary directory, with stand-ins for restic, systemd,
- * the mount namespace and QEMU.
+/* The program that backs virtual machines and containers up and restores them.
+ * It runs here for real in a temporary directory, with stand-ins for restic,
+ * systemd, podman, the mount namespace and QEMU.
  */
 
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
@@ -32,9 +32,9 @@ const SETTINGS = {
 };
 
 /* "answers" holds exit codes by command, "less" how many bytes a backup lacks,
- * and "during" what happens while a backup runs */
+ * and "during" what happens while a backup runs, or a restore of a container */
 const RESTIC = `
-DIR=\${0%/bin/restic}
+export DIR=\${0%/bin/restic}
 [ "$1 $2 $3" = "--json --retry-lock 10m" ] || exit 99
 shift 3
 echo "$*" >> "$DIR/restic"
@@ -47,8 +47,16 @@ backup)
     echo '{"message_type":"status","percent_done":0.5}'
     [ ! -e "$DIR/during" ] || . "$DIR/during"
     size=$(find . -type f -printf '%s\\n' | awk '{ s += $1 } END { print s }')
-    rm -rf "$DIR/store"; cp -r . "$DIR/store"
-    echo "{\\"message_type\\":\\"summary\\",\\"snapshot_id\\":\\"0123456789abcdef\\",\\"data_added_packed\\":5,\\"total_bytes_processed\\":$((size - $(cat "$DIR/less")))}"
+    rm -rf "$DIR/store"; cp -a . "$DIR/store"
+    id=0123456789abcdef
+    case "$*" in *"--tag live"*) id=1111111111111111;; esac
+    echo "{\\"message_type\\":\\"summary\\",\\"snapshot_id\\":\\"$id\\",\\"data_added_packed\\":5,\\"total_bytes_processed\\":$((size - $(cat "$DIR/less")))}"
+    if [ "$(cat "$DIR/unread")" = "$id" ]; then
+        echo '{"message_type":"error","error":{"message":"/srv/a: '"$(cat "$DIR/reason")"'"},"during":"archival","item":"/srv/a"}' >&2
+        echo '{"message_type":"error","error":{"message":"/srv/b: no such file or directory"},"during":"archival","item":"/srv/b"}' >&2
+        echo '{"message_type":"exit_error","code":3,"message":"Warning: at least one source file could not be read"}' >&2
+        exit 3
+    fi
     ;;
 snapshots)
     other=',{"id":"1","time":"","hostname":"h","tags":["mine"]}'
@@ -56,18 +64,30 @@ snapshots)
     echo '[{"id":"'"$(cat "$DIR/newest")"'","time":"2026-01-02T03:04:05Z","hostname":"host1","tags":["vm-web","off"]}'"$other]"
     ;;
 dump) cat "$DIR/store$3";;
-restore) cp -r "$DIR/store/\${2#*:/}/." "$4"; echo '{"message_type":"summary"}';;
+restore)
+    if [ "$5" = --include ]; then
+        [ ! -e "$DIR/during" ] || sh "$DIR/during" "$@"
+        mkdir "$4"; cp -a "$DIR/store/\${2#*:/}$6" "$4/"; exit
+    fi
+    cp -r "$DIR/store/\${2#*:/}/." "$4"; echo '{"message_type":"summary"}';;
 esac
 `;
 /* Each disk is copied onto its place */
 const UNSHARE = `
 while [ "$1" != sh ]; do shift; done; shift
-while [ "$1" != -- ]; do cp "$1" "$2"; shift 2; done; shift
+while [ "$1" != -- ]; do [ "$1" -ef "$3" ] || exit 99; if [ -d "$1" ]; then cp -a "$1/." "$2"; else cp -a "$1" "$2"; fi; shift 3; done; shift
 exec "$@"
 `;
 const SYSTEMCTL = `
 echo "$*" >> "$DIR/systemctl"
 case "$*" in
+*InvocationID*)
+    for unit; do
+        case $unit in
+        systemd-nspawn@*) printf 'ActiveState=%s\nInvocationID=1\nControlGroup=/web\n\n' "$(cat "$DIR/state")";;
+        *.service) printf 'LoadState=%s\nActiveState=active\nInvocationID=%s\n' "$(cat "$DIR/loaded")" "$(cat "$DIR/started")"; printf 'SourcePath=%s\n\n' "$DIR/root/etc/containers/systemd/app.kube";;
+        esac
+    done;;
 *ActiveState*backup.service) cat "$DIR/service";;
 *ActiveState*) cat "$DIR/state";;
 *MainPID*) cat "$DIR/pid";;
@@ -78,6 +98,33 @@ case "$*" in
 *LoadUnit*) echo '{"type":"o","data":["/unit"]}';;
 *) echo "{\\"type\\":\\"\\",\\"data\\":[[\\"systemd-vmspawn\\",$(cat "$DIR/argv"),false,0,0,0,0,0,0,0]]}";;
 esac
+`;
+/* "containers" is what podman inspect prints.  Without --format, that has the environment as well. */
+const PODMAN = `
+echo "$*" >> "$DIR/podman"
+if [ -e "$DIR/answers/podman-$1" ]; then exit "$(cat "$DIR/answers/podman-$1")"; fi
+case "$*" in
+*status=paused*) [ ! -e "$DIR/paused" ] || echo c1;;
+ps*) [ ! -s "$DIR/containers" ] || echo c1;;
+"inspect --format "*Env*|"inspect c1"*) echo '{"Env":["PASSWORD=secret"]}';;
+inspect*) cat "$DIR/containers";;
+pause*) touch "$DIR/paused";;
+unpause*) rm -f "$DIR/paused";;
+"volume create"*) mkdir -p "$DIR/root/volumes/$5/_data";;
+esac
+`;
+/* Root has one container at most, "of-root" */
+const SYSTEMD_RUN = `
+echo "$*" >> "$DIR/systemd-run"
+if [ "$1" != --user ]; then
+    case "$*" in */podman" ps"*) [ ! -e "$DIR/of-root" ] || echo r1;; *) cat "$DIR/of-root";; esac
+    exit 0
+fi
+while [ "\${1##*/}" != podman ]; do shift; done
+exec "$@"
+`;
+const FINDMNT = `
+case "$*" in *TARGET*/disk*) echo /disk;; *TARGET*) echo /;; */share*) echo "192.0.2.7:/srv nfs4";; *) echo "/dev/sda1 ext4";; esac
 `;
 
 describe("the program for backups", () => {
@@ -121,6 +168,8 @@ describe("the program for backups", () => {
         write("state", "inactive\n");
         write("service", "inactive\n");
         write("less", "0");
+        write("unread", "");
+        write("reason", "no such file or directory");
         write("newest", "0123456789abcdef");
         write("root/etc/machine-id", "00112233445566778899aabbccddeeff\n");
         write(IMAGE, "the image");
@@ -202,7 +251,7 @@ describe("the program for backups", () => {
         await setup();
         await start();
         const script = read("bin/restic");
-        write("bin/restic", script.replace("restore) ", `restore) echo new > "$DIR/root/var/lib/machines/web2.raw"; `));
+        write("bin/restic", script.replace("restore)", `restore) echo new > "$DIR/root/var/lib/machines/web2.raw"; `));
         assert.equal((await run("restore", { args: ["0123456789abcdef", "web2"] })).answer.code, "EXISTS");
         assert.equal(read("root/var/lib/machines/web2.raw"), "new\n");
         assert.equal(exists("root/var/lib/machines/web2.raw.efinvramstate"), false);
@@ -463,6 +512,453 @@ describe("the program for backups", () => {
             fs.rmSync(file("root/run/cockpit-vm-web/qmp"));
             assert.equal(await start(), 1);
             assert.equal(guest().code, "RESTART_NEEDED");
+        });
+    });
+
+    describe("a container", () => {
+        const RUN = "root/run/cockpit-machined/backup";
+        const FREEZE = "root/sys/fs/cgroup/web/payload/cgroup.freeze";
+        const ID = "0123456789abcdef";
+        const TAG = "podman-app@" + os.userInfo().username;
+        const APP = "root/srv/app";
+        const VOLUME = "root/volumes/data/_data";
+        const layer = "root/var/lib/machines/.oci-sha256:aaa";
+        const result = tag => json(DATA + "/state.json").guests[tag];
+        const how = tag => (({ code, how, snapshot }) => [code, how, snapshot])(result(tag));
+        const contents = () => json("store/guest.json");
+        const data = () => contents().paths.filter(({ kind }) => kind == "data")
+                .map(({ path }) => path);
+        const backups = () => restic().filter(line => line.startsWith("backup"));
+        const HELD = `${RUN}/held-${process.getuid()}.json`;
+        const inspected = lines => lines.map(line => JSON.stringify({
+            id: "c1", unit: "app.service", status: "running", cgroup: "/app", image: "registry.example.com/app:1", digest: "sha256:1", mounts: [], ...line,
+        }) + "\n").join("");
+        const podman = (...lines) => write("containers", inspected(lines));
+        const mount = (source, more = {}) => ({ Type: "bind", Source: file(source), RW: true, ...more });
+        const begin = async () => {
+            await setup({ exclude: ["vm-web"], containers: true });
+            return (await run("look")).answer.containers;
+        };
+        const isPaused = () => exists("paused") || read(FREEZE).trim() == "1";
+        const restore = () => run("restore", { args: [ID] });
+
+        beforeEach(async () => {
+            for (const [name, script] of Object.entries({ podman: PODMAN, "systemd-run": SYSTEMD_RUN, findmnt: FINDMNT }))
+                fs.writeFileSync(file("bin/" + name), "#!/bin/sh\n" + script, { mode: 0o755 });
+            write("loaded", "loaded");
+            write("started", "1");
+            write("containers", "");
+            write(FREEZE, "0\n");
+            write(FREEZE.replace("freeze", "events"), "populated 1\nfrozen 1\n");
+            write("root/sys/fs/cgroup/app/cgroup.procs", "42\n");
+            write("root/etc/systemd/nspawn/web.nspawn",
+                  `# Written by cockpit-machined\n# cockpit-machined-image=alpine\n\n[Files]\nBind=${file("root/srv/web")}:/data\nBindReadOnly=${file("root/srv/media")}:/media\n`);
+            write("root/etc/systemd/system/systemd-nspawn@web.service.d/50-cockpit.conf", "[Service]\n");
+            write("root/var/lib/cockpit-machined/images/alpine", "registry.example.com/alpine\nno\n");
+            write("root/var/lib/machines/web.mstack/rw/etc/motd", "hello");
+            write(layer + "/bin/sh", "a shell");
+            fs.symlinkSync("../.oci-sha256:aaa", file("root/var/lib/machines/web.mstack/layer@0"));
+            write("root/srv/web/index.html", "a page");
+            write("root/srv/media/film", "a film");
+            // of another tool
+            write("root/etc/systemd/nspawn/other.nspawn", "[Exec]\n");
+            fs.mkdirSync(file("root/var/lib/machines/other"));
+
+            write("root/etc/containers/systemd/app.kube", `[Kube]\nYaml="app.yaml" \\\n  more.yaml\nConfigMap=map.yaml\nEnvironmentFile=%h/not-there\nEnvironmentFile=${file(APP)}/db\n`);
+            write("root/etc/containers/systemd/app.yaml", "kind: Pod\r\n");
+            fs.chmodSync(file("root/etc/containers/systemd/app.yaml"), 0o640);
+            fs.mkdirSync(file(`root/run/user/${process.getuid()}/libpod`), { recursive: true });
+            write("root/etc/containers/systemd/more.yaml", "");
+            write("root/etc/containers/systemd/map.yaml", "");
+            write(APP + "/db", "some rows");
+            write(VOLUME + "/file", "in a volume");
+        });
+
+        test("without a word on them in an old configuration, no container is touched or listed", async () => {
+            podman({ mounts: [mount(APP)] });
+            await setup();
+            assert.equal("containers" in json(DATA + "/config.json"), false);
+            assert.equal(await start(), 0);
+            assert.deepEqual((await run("status")).answer.guests, ["vm-web"]);
+            assert.deepEqual(Object.keys(json(DATA + "/state.json").guests), ["vm-web"]);
+            assert.deepEqual([exists("podman"), exists("systemd-run"), read(FREEZE)], [false, false, "0\n"]);
+            assert.equal((await run("start", { args: ["ct-web"] })).answer.code, "SETTINGS");
+            assert.equal((await setup({ containers: "yes" })).answer.code, "SETTINGS");
+        });
+
+        test("one of systemd-nspawn that is off is saved with its layers, directories and settings, and restored", async () => {
+            await begin();
+            assert.equal(await start("ct-web"), 0);
+            assert.deepEqual(how("ct-web"), [null, "off", ID]);
+            assert.deepEqual(result("ct-web").leftOut, [file("root/srv/media")]);
+            assert.deepEqual(backups(), [`backup --host host1 --tag ct-web --tag off --group-by host,tags --parent ${ID} .`]);
+            assert.deepEqual((await run("status")).answer.guests, ["vm-web", "ct-web"]);
+
+            const { answer } = await run("show", { args: [ID] });
+            assert.deepEqual(answer.paths.map(({ path, volume, kind, target }) => [path, volume, kind, target]), [
+                [file("root/var/lib/machines/web.mstack"), null, "data", file("root/var/lib/machines/web.mstack.restored-01234567")],
+                [file(layer), null, "layer", null],
+                [file("root/srv/web"), null, "data", file("root/srv/web.restored-01234567")],
+                [file("root/etc/systemd/nspawn/web.nspawn"), null, "settings", null],
+                [file("root/etc/systemd/system/systemd-nspawn@web.service.d/50-cockpit.conf"), null, "settings", null],
+                [file("root/var/lib/cockpit-machined/images/alpine"), null, "settings", null],
+            ]);
+
+            // beside what is there
+            write("root/srv/web/index.html", "a newer page");
+            assert.equal((await restore()).status, 0);
+            assert.deepEqual([read("root/srv/web/index.html"), read("root/srv/web.restored-01234567/index.html")], ["a newer page", "a page"]);
+            assert.equal(restic().filter(line => line.startsWith("restore")).length, 2);
+            assert.deepEqual((await restore()).answer, { code: "THERE", detail: file("root/var/lib/machines/web.mstack.restored-01234567") });
+
+            // on a host that has nothing
+            for (const name of ["root/var/lib/machines", "root/srv", "root/etc/systemd/nspawn", "root/etc/systemd/system/systemd-nspawn@web.service.d"])
+                fs.rmSync(file(name), { recursive: true });
+            fs.mkdirSync(file("root/srv/web"), { recursive: true });
+            assert.equal((await restore()).status, 0);
+            assert.equal(read("root/srv/web/index.html"), "a page");
+            assert.equal(read(layer + "/bin/sh"), "a shell");
+            assert.equal(fs.readlinkSync(file("root/var/lib/machines/web.mstack/layer@0")), "../.oci-sha256:aaa");
+            assert.match(read("root/etc/systemd/nspawn/web.nspawn"), /^# Written by cockpit-machined\n/);
+            assert.equal(read("root/etc/systemd/system/systemd-nspawn@web.service.d/50-cockpit.conf"), "[Service]\n");
+            assert.equal(fs.statSync(file("root/etc/systemd/nspawn")).mode & 0o777, 0o755);
+            assert.match(read("systemctl"), /^daemon-reload$/m);
+            assert.deepEqual(fs.readdirSync(file("root/var/lib/machines")).sort(), [".oci-sha256:aaa", "web.mstack"]);
+            assert.deepEqual(fs.readdirSync(file("root/srv")), ["web"]);
+            assert.doesNotMatch(read("systemctl"), /^(start|stop|restart|enable) .*nspawn/m);
+        });
+
+        test("one of systemd-nspawn that runs is frozen for the second pass only", async () => {
+            await begin();
+            write("state", "active\n");
+            write("during", `echo "$* $(cat '${file(FREEZE)}')" >> "$DIR/passes"`);
+            assert.equal(await start("ct-web"), 0);
+            assert.deepEqual(how("ct-web"), [null, "paused", ID]);
+            assert.deepEqual(read("passes").trim()
+                    .split("\n")
+                    .map(line => line.replace(/^.*ct-web --tag (\w+).*--parent (\w+) \. /, "$1 $2 ")), [`live ${ID} 0`, "paused 1111111111111111 1"]);
+            assert.equal(read(FREEZE), "0");
+            assert.equal(exists(RUN + "/held-0.json"), false);
+            // the first pass is of no more use
+            assert.ok(restic().includes("forget 1111111111111111"));
+            // a file that was deleted during the first pass does no harm, and one that cannot be read in the second does
+            write("unread", "1111111111111111");
+            assert.equal(await start("ct-web"), 0);
+            write("unread", ID);
+            assert.equal(await start("ct-web"), 1);
+            assert.deepEqual([result("ct-web").code, read(FREEZE)], ["INCOMPLETE", "0"]);
+            // nor is a backup kept that lacks a file which is there
+            write("unread", "1111111111111111");
+            write("reason", "input/output error");
+            assert.equal(await start("ct-web"), 1);
+            assert.deepEqual([result("ct-web").code, result("ct-web").detail], ["INCOMPLETE", "/srv/a: input/output error"]);
+        });
+
+        test("a service of podman is found by its unit, paused, and remembered when it is stopped", async () => {
+            podman({ mounts: [mount(APP), mount(VOLUME, { Type: "volume", Name: "data" }), mount("root/srv/media", { RW: false }), { Type: "tmpfs", Source: "", RW: true }] },
+                   { id: "c2", status: "exited", mounts: [mount(APP + "/db"), mount("root/srv/key")] });
+            write("root/srv/key", "a file");
+            fs.chmodSync(file("root/srv/key"), 0o640);
+            const answer = await begin();
+            assert.deepEqual(Object.keys(answer), ["ct-web", TAG]);
+            assert.deepEqual(answer[TAG].paths.map(({ path, volume, size }) => [path, volume, size > 0]), [[file(APP), null, true], [file(VOLUME), "data", true], [file("root/srv/key"), null, true]]);
+            assert.deepEqual(answer[TAG].leftOut, [file("root/srv/media")]);
+            assert.deepEqual((await run("status")).answer.state.seen[TAG].paths[0], { path: file(APP), volume: null, kind: "data" });
+            assert.match(read("systemd-run"), new RegExp(`^--user -M ${os.userInfo().username}@ --pipe --wait --collect --quiet /.*/podman ps`, "m"));
+
+            assert.equal(await start(TAG), 0);
+            assert.deepEqual(how(TAG), [null, "paused", ID]);
+            assert.match(read("podman"), /^pause c1\nunpause c1\n/m);
+            assert.equal(isPaused(), false);
+            assert.deepEqual(contents().images, [{ name: "registry.example.com/app:1", digest: "sha256:1" }]);
+            const text = "root/etc/containers/systemd/app.yaml";
+            assert.deepEqual(contents().paths.filter(({ kind }) => kind == "settings").map(({ path }) => path), ["app.kube", "app.yaml", "more.yaml", "map.yaml"].map(name => file("root/etc/containers/systemd/" + name)));
+            assert.doesNotMatch(JSON.stringify((await run("show", { args: [ID] })).answer), /kind: Pod/);
+
+            // its containers are gone when it is stopped
+            write("containers", "");
+            assert.equal(await start(TAG), 0);
+            assert.deepEqual([...how(TAG), contents().paths.length], [null, "off", ID, 7]);
+            fs.rmSync(file("root/run/user"), { recursive: true });
+            fs.rmSync(file("podman"));
+            fs.rmSync(file(text));
+            fs.rmSync(file("root/srv/key"));
+            fs.rmSync(file("root/volumes"), { recursive: true });
+            assert.equal((await restore()).status, 0);
+            assert.deepEqual([read(text), fs.statSync(file(text)).mode & 0o777], ["kind: Pod\r\n", 0o640]);
+            assert.equal(read(VOLUME + "/file"), "in a volume");
+            assert.match(read("podman"), /^volume create --ignore -- data$/m);
+            assert.equal(read("root/srv/key"), "a file");
+            assert.deepEqual([fs.statSync(file("root/srv/key")).mode & 0o777, fs.statSync(file(VOLUME)).nlink > 1], [0o640, true]);
+            assert.equal(read(APP + ".restored-01234567/db"), "some rows");
+            // and it is forgotten with its unit
+            fs.mkdirSync(file(`root/run/user/${process.getuid()}/libpod`), { recursive: true });
+            write("loaded", "not-found");
+            assert.deepEqual(Object.keys((await run("look")).answer.containers), ["ct-web"]);
+        });
+
+        test("the environment of a container is in no file and no output", async () => {
+            podman({ mounts: [mount(APP)] });
+            const shown = [await begin(), await start(), (await run("status")).answer, (await run("show", { args: [ID] })).answer];
+            assert.doesNotMatch(JSON.stringify(shown), /secret/);
+            for (const name of fs.readdirSync(dir, { recursive: true })) {
+                if (!name.startsWith("bin/") && fs.lstatSync(file(name)).isFile())
+                    assert.doesNotMatch(read(name), /PASSWORD=secret/, name);
+            }
+        });
+
+        test("one directory can be left out, and those of the system never are data", async () => {
+            fs.symlinkSync(file(APP), file("root/srv/link"));
+            fs.symlinkSync("srv", file("root/mnt"));
+            fs.mkdirSync(file("root/srv/share"));
+            const system = ["root/etc", "root/var/lib", "root/mnt", "root/srv", "root", "root/var/lib/cockpit-machined", "root/srv/share"];
+            fs.mkdirSync(file("root/usr/share/app"), { recursive: true });
+            podman({ mounts: [...system, "root/srv/link", "root/usr/share/app", "root/run/user"].map(name => mount(name)) },
+                   { mounts: [mount("root/srv/web"), mount(VOLUME, { Type: "volume", Name: "a".repeat(64) })] });
+            await setup({ containers: true, exclude: ["vm-web", "ct-web", `${TAG}:${file("root/srv/web")}`] });
+            assert.equal(await start(), 0);
+            const left = [...new Set(system.map(name => fs.realpathSync(file(name)))), file(VOLUME)].sort();
+            assert.deepEqual(data(), [file(APP)]);
+            assert.deepEqual(contents().leftOut, [...left, file("root/srv/web")]);
+            // what the user has chosen is no news
+            assert.deepEqual(result(TAG).leftOut, left);
+            assert.deepEqual(Object.keys(json(DATA + "/state.json").guests), [TAG]);
+        });
+
+        test("one that cannot be paused, or not for long enough, keeps the first pass", async () => {
+            podman({ mounts: [mount(APP)] });
+            await begin();
+            write("answers/podman-pause", "125");
+            write("newest", "1111111111111111");
+            assert.equal(await start(TAG), 0);
+            assert.deepEqual(how(TAG), [null, "live", "1111111111111111"]);
+            assert.equal(backups().length, 1);
+            assert.ok(!restic().includes("forget 1111111111111111"));
+            fs.rmSync(file("answers/podman-pause"));
+            write("during", `case "$*" in *"--tag paused"*) sleep 8; ls "$DIR/paused" > "$DIR/late" 2>&1;; esac`);
+            assert.equal(await start(TAG), 0);
+            assert.deepEqual(how(TAG), [null, "live", "1111111111111111"]);
+            assert.match(read("podman"), /^pause c1\nunpause c1\n/m);
+            assert.equal(isPaused(), false);
+            assert.equal(exists(HELD), false);
+        });
+
+        test("no container stays paused after an error, a stop or a kill", async () => {
+            podman({ mounts: [mount(APP)] });
+            await begin();
+            // its container ends meanwhile
+            write("during", `case "$*" in *"--tag paused"*) mv "$DIR/root/sys/fs/cgroup/app" "$DIR/root/sys/fs/cgroup/gone"; sleep 2;; esac`);
+            assert.equal(await start(TAG), 1);
+            fs.renameSync(file("root/sys/fs/cgroup/gone"), file("root/sys/fs/cgroup/app"));
+            assert.deepEqual([result(TAG).code, isPaused()], ["CHANGED", false]);
+
+            for (const signal of ["SIGTERM", "SIGKILL"]) {
+                fs.rmSync(file("ready"), { force: true });
+                write("during", `case "$*" in *"--tag paused"*) touch "$DIR/ready"; sleep 4;; esac`);
+                await run("start", { args: [TAG] });
+                const child = spawn("python3", ["-I", PROGRAM, "--root", file("root"), "run"], { env: { ...process.env, PATH: file("bin") + ":" + process.env.PATH, DIR: dir }, stdio: "ignore" });
+                const ended = new Promise(resolve => { child.on("close", resolve) });
+                while (!exists("ready")) {
+                    assert.equal(child.exitCode, null);
+                    await new Promise(resolve => { setTimeout(resolve, 20) });
+                }
+                assert.equal(isPaused(), true);
+                child.kill(signal);
+                await ended;
+                if (signal == "SIGKILL") {
+                    assert.equal(isPaused(), true);
+                    assert.equal((await run("cleanup")).status, 0);
+                }
+                assert.equal(isPaused(), false);
+                assert.equal(exists(HELD), false);
+                assert.equal(exists(RUN + "/stage"), false);
+            }
+            // podman that does not answer is asked again, and what is still paused is not forgotten
+            fs.rmSync(file("during"));
+            write("paused", "");
+            write(HELD, JSON.stringify({ tag: TAG, user: os.userInfo().username, uid: process.getuid(), containers: ["c1"], cgroup: null }));
+            write("answers/podman-unpause", "125");
+            assert.deepEqual((await run("cleanup")).answer, { code: "PAUSED", detail: TAG });
+            assert.equal(exists(HELD), true);
+            // which does not hold up the others
+            assert.equal(await start(), 1);
+            assert.deepEqual([result(TAG).code, result(TAG).detail, result("ct-web").code], ["PAUSED", TAG, null]);
+            assert.equal(json(DATA + "/state.json").problem.code, "PAUSED");
+            assert.equal(exists(HELD), true);
+            fs.rmSync(file("answers/podman-unpause"));
+            assert.equal(await start(), 0);
+            assert.deepEqual([result(TAG).code, isPaused(), exists(HELD)], [null, false, false]);
+        });
+
+        test("a service that is stopping still writes, and one that ran meanwhile has changed", async () => {
+            podman({ status: "stopping", mounts: [mount(APP)] });
+            await begin();
+            write("answers/podman-pause", "125");
+            write("newest", "1111111111111111");
+            assert.equal(await start(TAG), 0);
+            assert.equal(result(TAG).how, "live");
+            write("containers", "");
+            write("during", `echo "$$" > "$DIR/started"`);
+            assert.equal(await start(TAG), 1);
+            assert.equal(result(TAG).code, "CHANGED");
+        });
+
+        test("a volume that is not there, and a mount below a directory, are named", async () => {
+            write(APP + "/disk/db", "");
+            podman({ mounts: [mount(APP), mount(APP + "/disk"), mount(APP + "/db", { RW: false }), mount(VOLUME, { Type: "volume", Name: "data" })] });
+            await begin();
+            assert.equal(await start(TAG), 0);
+            assert.deepEqual([data(), result(TAG).leftOut], [[file(APP), file(VOLUME)], [file(APP + "/disk")]]);
+            write("containers", "");
+            fs.rmSync(file("root/volumes"), { recursive: true });
+            assert.equal(await start(TAG), 0);
+            assert.deepEqual(result(TAG).leftOut, [file(APP + "/disk"), file(VOLUME)]);
+            assert.deepEqual(contents().leftOut, result(TAG).leftOut);
+            await setup({ containers: true, exclude: ["vm-web", `${TAG}:${file(APP)}`] });
+            assert.equal(await start(TAG), 1);
+            assert.equal(result(TAG).code, "INCOMPLETE");
+        });
+
+        test("podman of one user cannot hold up the others, and what it says is reported", async () => {
+            const user = os.userInfo().username;
+            podman({ mounts: [mount(APP)] });
+            await begin();
+            const state = json(DATA + "/state.json");
+            write(DATA + "/state.json", JSON.stringify({ ...state, seen: { ...state.seen, "podman-old@bob": { ...state.seen[TAG], user: "no-such-user", unit: "old.service" } } }));
+            for (const bad of ['{"id":' + "[".repeat(200000), '{"unit":"app.service","mounts":1}', inspected([{ cgroup: "/../../home" }])]) {
+                write("containers", bad);
+                assert.equal(await start(), 1);
+                assert.deepEqual([result("ct-web").code, typeof result(TAG).code], [null, "string"]);
+                const { problem, ended } = json(DATA + "/state.json");
+                assert.deepEqual([problem.code, problem.detail.startsWith(`podman of ${user}: `), ended > 0], ["PODMAN", true, true]);
+            }
+            assert.deepEqual(Object.keys(json(DATA + "/state.json").seen), ["ct-web", TAG]);
+            assert.doesNotMatch(read("systemctl"), /cockpit-machined-notify@good/);
+        });
+
+        test("a service of root and one of a user never have one name", async () => {
+            const user = os.userInfo().username;
+            podman({ mounts: [mount(APP)] });
+            write("of-root", inspected([{ unit: `app@${user}.service`, mounts: [mount("root/srv/web")] }]));
+            assert.deepEqual(Object.entries(await begin()).map(([tag, { user, paths }]) => [tag, user, paths.at(-1).path]),
+                             [["ct-web", "", file("root/srv/web")], [TAG, user, file(APP)], [TAG + "@", "", file("root/srv/web")]]);
+        });
+
+        test("a backup follows no link that a user has put there, and does not wait for a pipe", async () => {
+            podman({ mounts: [mount(APP)] });
+            await begin();
+            write("containers", "");
+            const settings = "root/etc/containers/systemd/app.yaml";
+            fs.rmSync(file(settings));
+            spawnSync("mkfifo", [file(settings)]);
+            assert.equal(await start(TAG), 0);
+            assert.deepEqual([contents().leftOut, result(TAG).leftOut], [[file(settings)], [file(settings)]]);
+            const source = "root/etc/containers/systemd/app.kube";
+            fs.renameSync(file(source), file("app.kube"));
+            spawnSync("mkfifo", [file(source)]);
+            assert.equal(await start(TAG), 0);
+            assert.deepEqual(contents().leftOut, [file(source)]);
+            // what is shipped is read, but not saved
+            fs.rmSync(file(source));
+            fs.rmSync(file(settings));
+            write("root/usr/share/app.kube", `[Kube]\nYaml=${file("root/usr/share/app.yaml")}\nEnvironmentFile=${file("root/srv/web/index.html")}\n`);
+            write("root/usr/share/app.yaml", "kind: Pod\n");
+            fs.symlinkSync(file("root/usr/share/app.kube"), file(source));
+            assert.equal(await start(TAG), 0);
+            assert.deepEqual([contents().paths.map(({ path }) => path), contents().leftOut], [[file(APP), file("root/srv/web/index.html")], [file(source)]]);
+            write("root/secret/key", "a secret");
+            fs.renameSync(file(APP), file("root/srv/moved"));
+            fs.symlinkSync(file("root/secret"), file(APP));
+            assert.equal(await start(TAG), 1);
+            assert.deepEqual([result(TAG).code, result(TAG).detail], ["LINK", file(APP)]);
+            // or while it is backed up
+            fs.rmSync(file(APP));
+            fs.renameSync(file("root/srv/moved"), file(APP));
+            write("bin/unshare", `#!/bin/sh\nmv '${file(APP)}' '${file("root/srv/moved")}'; ln -s '${file("root/secret")}' '${file(APP)}'\n${UNSHARE}`);
+            assert.equal(await start(TAG), 1);
+            assert.equal(result(TAG).code, "LINK");
+        });
+
+        test("settings that change during a backup are read again, and those that cannot be reached make it fail", async () => {
+            podman({ mounts: [mount(APP)] });
+            await begin();
+            const folder = "root/etc/containers/systemd";
+            write("during", `[ -e "$DIR/edited" ] || { touch "$DIR/edited"; echo new > "$DIR/map"; mv "$DIR/map" '${file(folder)}/map.yaml'; }`);
+            assert.equal(await start(TAG), 0);
+            assert.deepEqual([...how(TAG), backups().length], [null, "paused", ID, 3]);
+            // root can read all of them here
+            if (process.getuid() != 0) {
+                fs.chmodSync(file(folder), 0);
+                const status = await start(TAG);
+                fs.chmodSync(file(folder), 0o755);
+                assert.deepEqual([status, result(TAG).code], [1, "ERROR"]);
+            }
+            // an empty directory in the place of a file is there as well
+            fs.rmSync(file(folder + "/map.yaml"));
+            fs.mkdirSync(file(folder + "/map.yaml"));
+            fs.rmSync(file(folder + "/more.yaml"));
+            assert.equal((await restore()).status, 0);
+            assert.deepEqual([exists(folder + "/more.yaml"), fs.readdirSync(file(folder + "/map.yaml"))], [true, []]);
+        });
+
+        test("a file that is written through memory is read again in the second pass", async () => {
+            podman({ mounts: [mount(APP)] });
+            write("root/proc/42/maps", "00400000-00401000 r-xp 0 0:0 1 /bin/app\n7f0000000000-7f0000001000 rw-s 0 0:0 2 /db\n");
+            fs.mkdirSync(file("root/proc/42/map_files"));
+            fs.symlinkSync(file(APP + "/db"), file("root/proc/42/map_files/7f0000000000-7f0000001000"));
+            fs.chmodSync(file(APP + "/db"), 0o640);
+            await begin();
+            const before = fs.statSync(file(APP + "/db"));
+            assert.equal(await start(TAG), 0);
+            const after = fs.statSync(file(APP + "/db"));
+            assert.ok(after.ctimeMs > before.ctimeMs);
+            assert.deepEqual([after.mode, after.mtimeMs], [before.mode, before.mtimeMs]);
+        });
+
+        test("a restore follows no link, and what is in its place by then stays", async () => {
+            podman({ mounts: [mount(APP)] });
+            await begin();
+            await start(TAG);
+            fs.rmSync(file(APP), { recursive: true });
+            fs.renameSync(file("root/srv"), file("root/moved"));
+            fs.mkdirSync(file("root/victim"));
+            fs.symlinkSync("victim", file("root/srv"));
+            assert.equal((await restore()).answer.code, "LINK");
+            assert.deepEqual(fs.readdirSync(file("root/victim")), []);
+            fs.rmSync(file("root/srv"));
+            // directories above it that are missing are for their owner only
+            assert.equal((await restore()).status, 0);
+            assert.equal(fs.statSync(file("root/srv")).mode & 0o777, 0o700);
+            fs.rmSync(file("root/srv"), { recursive: true });
+            // somebody else was faster
+            write("during", `mkdir -p "${file(APP)}"; echo new > "${file(APP)}/db"`);
+            assert.deepEqual((await restore()).answer, { code: "THERE", detail: file(APP) });
+            assert.equal(read(APP + "/db"), "new\n");
+            assert.deepEqual(fs.readdirSync(file("root/srv")), ["app"]);
+        });
+
+        test("a restore is refused for another user, and for paths of the system", async () => {
+            podman({ mounts: [mount(APP)] });
+            await begin();
+            await start(TAG);
+            const guest = contents();
+            const code = async change => {
+                write("store/guest.json", JSON.stringify({ ...guest, ...change }));
+                return (await restore()).answer.code;
+            };
+            assert.equal(await code({ uid: guest.uid + 1 }), "USER");
+            assert.equal(await code({ user: "no-such-user" }), "USER");
+            assert.equal(await code({ paths: [{ ...guest.paths[0], size: 2 ** 60 }] }), "RESTORE_SPACE");
+            for (const bad of ["/etc/passwd", file("root/etc"), file("root/usr/app"), file("root/srv") + "/../app", "app"])
+                assert.equal(await code({ paths: [{ ...guest.paths[0], path: bad }] }), "FORMAT", bad);
+            write("store/guest.json", JSON.stringify(guest));
+            assert.equal((await run("restore", { args: [ID, "web2"] })).answer.code, "SETTINGS");
+            assert.ok(!restic().some(line => line.startsWith("restore")));
+            // what a restore has left that was killed
+            write(APP + "/../.cockpit-restore-01234567/new/db", "");
+            write(DATA + "/download.json", JSON.stringify(file("root/srv/.cockpit-restore-01234567")));
+            assert.equal((await run("cleanup")).status, 0);
+            assert.deepEqual(fs.readdirSync(file("root/srv")).sort(), ["app", "media", "web"]);
         });
     });
 });

@@ -1,7 +1,7 @@
 #!/usr/bin/python3 -I
 # SPDX-License-Identifier: LGPL-2.1-or-later
 
-"""Backs up the virtual machines of cockpit-machined with restic, and restores them.
+"""Backs up virtual machines and containers with restic, and restores them.
 
 The Backups page and cockpit-machined-backup.service run this as root.  What
 it prints is JSON, and a problem is a code that the page has a sentence for.
@@ -14,6 +14,7 @@ import fcntl
 import glob
 import json
 import os
+import pwd
 import re
 import select
 import shutil
@@ -36,9 +37,15 @@ DATA = ROOT + "/var/lib/cockpit-machined/backup"
 RUN = ROOT + "/run/cockpit-machined/backup"
 UNITS = ROOT + "/etc/systemd/system"
 NETWORKS = ROOT + "/etc/systemd/network"
+NSPAWN = ROOT + "/etc/systemd/nspawn"
+# where the images of containers came from
+NOTES = ROOT + "/var/lib/cockpit-machined/images"
+CGROUPS = ROOT + "/sys/fs/cgroup"
 STAGE, EXPORT, COW = RUN + "/stage", RUN + "/export", DATA + "/cow"
 # backups that are no good, until they are deleted
 DISCARD = DATA + "/discard.json"
+# the hidden directory of a restore of a container
+DOWNLOAD = DATA + "/download.json"
 
 SERVICE = "cockpit-machined-backup.service"
 TIMER = "cockpit-machined-backup.timer"
@@ -49,11 +56,24 @@ SNAPSHOT = re.compile(r"[0-9a-f]{8,64}")
 PREFIX = "cockpit-backup-"
 WEEK = 7 * 24 * 3600
 SPARE = 1024 ** 3
-# of what is read into memory from a backup
+# of what is read into memory from a backup, or from a file of a user
 LIMIT = 16 * 1024 ** 2
+# the longest pause of a container, in seconds
+PAUSE = 5 if ROOT else 60
+UNIT = re.compile(r"[A-Za-z0-9_][A-Za-z0-9:_.\\@-]*\.service")
+# directories of the system: never data of a container, nor is anything below the second ones
+SHARED = [ROOT + path for path in ("/", "/etc", "/usr", "/var", "/var/lib", "/home", "/root", "/srv", "/mnt")]
+SYSTEM = [ROOT + path for path in ("/usr", "/proc", "/sys", "/dev", "/run")]
+# not all of it, as that has the environment, with its passwords
+INSPECT = """{"id":{{json .ID}},"unit":{{json (index .Config.Labels "PODMAN_SYSTEMD_UNIT")}},"status":{{json .State.Status}},\
+"cgroup":{{json .State.CgroupPath}},"mounts":{{json .Mounts}},"image":{{json .ImageName}},"digest":{{json .ImageDigest}}}"""
 
-# each disk goes read-only onto its place in the stage, where only restic sees it
-MOUNT = """while [ "$1" != -- ]; do mount --bind -o ro "$1" "$2" || exit; shift 2; done; shift; exec "$@" """
+# each disk or directory goes read-only onto its place in the stage, where only restic sees it.
+# The third one is what was opened: the first one can be gone meanwhile, or another one, also a link that a user has put there.
+MOUNT = """while [ "$1" != -- ]; do
+mount --bind -o ro "$1" "$2" || [ ! -e "$1" ] || exit; [ "$2" -ef "$3" ] || exit 99; shift 3; done; shift; exec "$@" """
+# how the message of restic ends for a file that was deleted meanwhile
+GONE = "no such file or directory"
 
 
 class Problem(Exception):
@@ -131,9 +151,13 @@ def objects(text):
 
 
 def restic_problem(status, errors):
-    codes = {3: "INCOMPLETE", 10: "MISSING", 11: "LOCKED", 12: "PASSWORD"}
+    codes = {3: "INCOMPLETE", 10: "MISSING", 11: "LOCKED", 12: "PASSWORD", 99: "CHANGED"}
     lines = [value.get("message") or (value.get("error") or {}).get("message") for value in objects(errors)]
     lines = [line for line in lines if line] or errors.strip().splitlines()
+    if status == 3:
+        # one line for each file, and last one that could not be read, if there is any, rather than one that is gone
+        lines = sorted(((value["error"] or {}).get("message", "") for value in objects(errors) if "error" in value),
+                       key=lambda line: not line.endswith(GONE))
     return Problem(codes.get(status, "RESTIC"), lines[-1] if lines else f"restic: {status}")
 
 
@@ -144,13 +168,14 @@ def restic(config, *args, secrets=DATA):
     return done.stdout
 
 
-def restic_watched(config, command, cwd, progress, summary, watch=lambda: None):
+def restic_watched(config, command, cwd, progress, summary, watch=lambda: None, release=lambda: None, fds=()):
     """Runs restic with its progress in a file, and calls "watch" every second.
 
     "summary" gets what restic says at its end, also when this fails.
+    "release" is called at once when it fails, before restic has ended.
     """
     with tempfile.TemporaryFile("w+") as errors, \
-            subprocess.Popen(command, cwd=cwd, env=restic_env(config), stdout=subprocess.PIPE, stderr=errors) as child:
+            subprocess.Popen(command, cwd=cwd, env=restic_env(config), stdout=subprocess.PIPE, stderr=errors, pass_fds=fds) as child:
         rest, percent = b"", None
 
         def read():
@@ -172,12 +197,15 @@ def restic_watched(config, command, cwd, progress, summary, watch=lambda: None):
             while read():
                 watch()
         except BaseException:
-            # it can have made the backup all the same, and then says so.  With a share that does not answer it never ends.
-            child.terminate()
-            end = time.monotonic() + 30
-            while time.monotonic() < end and read():
-                pass
-            child.kill()
+            try:
+                release()
+            finally:
+                # it can have made the backup all the same, and then says so.  With a share that does not answer it never ends.
+                child.terminate()
+                end = time.monotonic() + 30
+                while time.monotonic() < end and read():
+                    pass
+                child.kill()
             raise
         if child.wait() != 0:
             errors.seek(0)
@@ -189,6 +217,18 @@ def open_repository(config):
     if json.loads(restic(config, "cat", "config"))["id"] != config["id"]:
         raise Problem("OTHER")
     restic(config, "unlock")
+
+
+def restic_backup(config, tag, how, mounts, progress, summary, watch, release=lambda: None, parent=None, fds=()):
+    """Backs up the stage, with each source of "mounts" on its place there: source, place, what the source has to be, source, ..."""
+    restic_watched(config, ["unshare", "--mount", "--propagation", "slave", "/bin/sh", "-c", MOUNT, "sh", *mounts, "--", *restic_command(
+        "backup", "--host", config["host"], "--tag", tag, "--tag", how, "--group-by", "host,tags", *(["--parent", parent] if parent else []), ".")],
+                   STAGE, progress, summary, watch, release, fds)
+
+
+def discard_later(summary):
+    if "snapshot_id" in summary:
+        write_json(DISCARD, [*read_json(DISCARD, []), summary["snapshot_id"]])
 
 
 # virtual machines
@@ -435,9 +475,8 @@ def back_up(config, name, progress):
         watch()
         # the disk that systemd-vmspawn gives the number 0 is the image
         sources = qmp.freeze([(0, disks[0]), *((i, path) for i, path in enumerate(paths, 1) if path in disks)]) if qmp else disks
-        mounts = [path for pair in zip(sources, places) for path in pair]
-        restic_watched(config, ["unshare", "--mount", "--propagation", "slave", "/bin/sh", "-c", MOUNT, "sh", *mounts, "--", *restic_command(
-            "backup", "--host", config["host"], "--tag", tag_of(name), "--tag", how, "--group-by", "host,tags", ".")], STAGE, progress, summary, watch)
+        mounts = [path for source, place in zip(sources, places) for path in (source, place, source)]
+        restic_backup(config, tag_of(name), how, mounts, progress, summary, watch)
         watch()
         if off and [describe(path) for path in disks] != before:
             raise Problem("CHANGED", "the disks")
@@ -445,8 +484,7 @@ def back_up(config, name, progress):
         if summary.get("total_bytes_processed") != size:
             raise Problem("INCOMPLETE", f"{summary.get('total_bytes_processed')} of {size} bytes")
     except BaseException as ex:
-        if "snapshot_id" in summary:
-            write_json(DISCARD, [*read_json(DISCARD, []), summary["snapshot_id"]])
+        discard_later(summary)
         if qmp and isinstance(ex, Problem):
             qmp("query-status")  # CHANGED when QEMU has ended, which its unit says later
         raise
@@ -455,6 +493,377 @@ def back_up(config, name, progress):
             qmp.close()
     return {"snapshot": summary["snapshot_id"], "how": how, "added": summary.get("data_added_packed", 0),
             "leftOut": [path for path in left_out if not any(arg.endswith("scsi-cd:" + path) for arg in argv)]}
+
+
+# containers: a service, and the directories that it writes to
+
+def user_manager(user):
+    return ["--user", "-M", user + "@"] if user else []
+
+
+def podman(user, *args):
+    """In a unit of its own, so that it is not cut off half-way when this program is stopped"""
+    # what it says goes to files in /run, as SELinux does not let a service hand pipes to the system bus, nor files in /var/tmp to systemd
+    os.makedirs(RUN, exist_ok=True)
+    with tempfile.TemporaryFile("w+", dir=RUN) as out, tempfile.TemporaryFile("w+", dir=RUN) as err:
+        done = subprocess.run(["systemd-run", *user_manager(user), "--pipe", "--wait", "--collect", "--quiet", shutil.which("podman") or "podman", *args],
+                              stdin=subprocess.DEVNULL, stdout=out, stderr=err, timeout=60)
+        for file in (out, err):
+            file.seek(0)
+        if done.returncode != 0:
+            raise Problem("PODMAN", (err.read().strip().splitlines() or [f"podman: {done.returncode}"])[-1])
+        return out.read()
+
+
+def properties(user, *units):
+    if not units:
+        return {}
+    text = output("systemctl", *user_manager(user), "show", "-p", "LoadState,ActiveState,InvocationID,ControlGroup,SourcePath", *units)
+    return {unit: dict(line.split("=", 1) for line in block.splitlines()) for unit, block in zip(units, text.split("\n\n"))}
+
+
+def uid_of(user):
+    """None when there is no such user"""
+    with contextlib.suppress(KeyError):
+        return pwd.getpwnam(user or "root").pw_uid
+
+
+def below(path, *directories):
+    """Also the directory itself"""
+    return any((path + "/").startswith(directory + "/") for directory in directories)
+
+
+def is_shared(path):
+    return path in map(os.path.realpath, SHARED)
+
+
+def is_local(path):
+    found = subprocess.run(["findmnt", "-nvo", "SOURCE,FSTYPE", "-T", path], stdout=subprocess.PIPE, text=True).stdout
+    return found.startswith("/dev/") or found.split()[-1:] == ["zfs"]
+
+
+def mount_of(path):
+    return subprocess.run(["findmnt", "-nvo", "TARGET", "-T", path], stdout=subprocess.PIPE, text=True).stdout
+
+
+def disk_usage(path, limit=None):
+    """In bytes, or None when that takes too long"""
+    try:
+        done = subprocess.run(["du", "-sxB1", "--", path], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, timeout=limit)
+        return int(done.stdout.split()[0])
+    except (subprocess.TimeoutExpired, IndexError):
+        return None
+
+
+def sort_mounts(mounts, layers=()):
+    """What of these to save, and what of the rest could be missed.  "mounts" has a path, the name of its volume and if it can be written to."""
+    repository = (read_json(DATA + "/config.json") or {}).get("repository", "")
+    own = [os.path.realpath(path) for path in (DATA, repository) if path.startswith("/")]
+    data, read_only, left_out = {}, set(), set()
+    for path, volume, writable in mounts:
+        path = os.path.realpath(path)
+        if below(path, *SYSTEM) or (os.path.exists(path) and not os.path.isdir(path) and not os.path.isfile(path)):
+            continue
+        # the name of a volume without a name is a number, and podman deletes it with its container
+        if is_shared(path) or any(below(other, path) for other in own) or re.fullmatch(r"[0-9a-f]{64}", volume or "") or \
+                (os.path.exists(path) and not is_local(path)):
+            left_out.add(path)
+        elif writable:
+            data[path] = volume
+        else:
+            read_only.add(path)
+    top = [path for path in data if not any(path != other and below(path, other) for other in data)]
+    # what is below one of these is saved with it, but not when it is a mount of its own
+    left_out |= {path for path in [*data, *read_only] if not any(below(path, other) and mount_of(path) == mount_of(other) for other in top)}
+    return {"paths": [{"path": path, "volume": data[path], "kind": "layer" if path in layers else "data"} for path in top], "leftOut": sorted(left_out)}
+
+
+def state_of(known):
+    """Another one after each start"""
+    return known["ActiveState"] + known["InvocationID"]
+
+
+def nspawn_guests():
+    """Those of the "Containers" page"""
+    guests = {}
+    for file in sorted(glob.glob(glob.escape(NSPAWN) + "/*.nspawn")):
+        name = os.path.basename(file)[:-len(".nspawn")]
+        trees = [tree for tree in (f"{IMAGES}/{name}.mstack", f"{IMAGES}/{name}") if os.path.isdir(tree) and not os.path.islink(tree)]
+        text = text_of(file)
+        if not NAME.fullmatch(name) or not trees or not text.startswith("# Written by cockpit-machined\n"):
+            continue
+        # a container of an OCI image has links to the layers that it needs
+        layers = sorted(os.path.realpath(entry.path) for entry in os.scandir(trees[0]) if entry.is_symlink()) if trees[0].endswith(".mstack") else []
+        binds = re.findall(r"^\s*Bind(ReadOnly)?\s*=\s*(/[^:\n]*)", text, re.MULTILINE)
+        unit = f"systemd-nspawn@{name}.service"
+        known = properties("", unit)[unit]
+        off = known["ActiveState"] in ("inactive", "failed")
+        guests["ct-" + name] = {
+            "name": name, "user": "", "uid": 0, "unit": unit, "images": [], "source": file,
+            **sort_mounts([*((path, None, True) for path in (trees[0], *layers)), *((path.strip(), None, not only) for only, path in binds)], layers),
+            "state": state_of(known), "running": [] if off else [name], "cgroups": [] if off else [known["ControlGroup"] + "/payload"]}
+    return guests
+
+
+def podman_guests(user, uid, seen):
+    """The services of a user that have containers now, and those of "seen" that are stopped, as then there is nothing to look at"""
+    ids = podman(user, "ps", "-aq", "--no-trunc", "--filter", "label=PODMAN_SYSTEMD_UNIT").split()
+    services = {}
+    for container in objects(podman(user, "inspect", "--format", INSPECT, *ids) if ids else ""):
+        if UNIT.fullmatch(container["unit"]):
+            services.setdefault(container["unit"], []).append(container)
+    guests = {}
+    for unit, known in properties(user, *dict.fromkeys([*services, *(guest["unit"] for guest in seen.values())])).items():
+        name = unit[:-len(".service")]
+        # app@alice.service of root is not app.service of alice
+        tag = f"podman-{name}" + (f"@{user}" if user or "@" in name else "")
+        if unit in services:
+            containers = services[unit]
+            # one that is stopping still writes
+            running = [container for container in containers if container["status"] in ("running", "stopping")]
+            cgroups = [container["cgroup"] for container in running if container["cgroup"]]
+            # it comes from the user, and root opens files below it
+            if any(os.path.normpath(cgroup) != cgroup or not cgroup.startswith("/") for cgroup in cgroups):
+                raise Problem("PODMAN", "podman: a cgroup is not valid")
+            guests[tag] = {
+                "name": name, "user": user, "uid": uid, "unit": unit,
+                "images": [{"name": name, "digest": digest} for name, digest in sorted({(c["image"], c["digest"]) for c in containers if c["image"]})],
+                **sort_mounts([(mount["Source"], mount.get("Name"), mount["RW"]) for container in containers
+                               for mount in container["mounts"] if mount["Type"] in ("bind", "volume")]),
+                "running": sorted(container["id"] for container in running), "cgroups": cgroups}
+        elif known["LoadState"] == "not-found":
+            continue
+        else:
+            guests[tag] = {**seen[tag], "running": [], "cgroups": []}
+        guests[tag] |= {"source": known["SourcePath"], "state": state_of(known)}
+    return guests
+
+
+def find(seen):
+    """All containers, with those of podman that are stopped as they were "seen" the last time.  And a problem when podman does not answer."""
+    problem = None
+    found = {tag: guest for tag, guest in seen.items() if tag.startswith("podman-") and uid_of(guest["user"]) == guest["uid"]}
+    users = [("", 0)]
+    # only of those who have used podman since they logged in
+    for path in glob.glob(ROOT + "/run/user/*/libpod"):
+        with contextlib.suppress(KeyError, ValueError):
+            uid = int(path.split("/")[-2])
+            users.append((pwd.getpwuid(uid).pw_name, uid))
+    for user, uid in users if shutil.which("podman") else []:
+        old = {tag: guest for tag, guest in found.items() if guest["user"] == user}
+        try:
+            new = podman_guests(user, uid, old)
+        except Exception as ex:  # a user can put anything in the place of podman
+            problem = {"code": "PODMAN", "detail": f"podman of {user or 'root'}: {getattr(ex, 'detail', ex)}"}
+            print(problem["detail"], file=sys.stderr)
+            continue
+        found = {tag: guest for tag, guest in found.items() if tag not in old} | new
+    return {tag: {key: value for key, value in guest.items() if key not in ("state", "running", "cgroups")}
+            for tag, guest in sorted({**nspawn_guests(), **found}.items())}, problem
+
+
+def has_manager(guest):
+    """Asking a user who is not logged in would start all services of that user"""
+    return not guest["user"] or os.path.isdir(f"{ROOT}/run/user/{guest['uid']}")
+
+
+def find_again(tag, guest):
+    if tag.startswith("ct-"):
+        found = nspawn_guests().get(tag)
+        if found and not found["running"] and os.path.exists(f"{ROOT}/run/systemd/machines/{found['name']}"):
+            raise Problem("OTHER_UNIT")
+    elif has_manager(guest):
+        found = podman_guests(guest["user"], guest["uid"], {tag: guest}).get(tag)
+    else:
+        found = {**guest, "state": "", "running": [], "cgroups": []}
+    if not found:
+        raise Problem("CHANGED", "deleted")
+    return found
+
+
+def settings_of(tag, guest, paths):
+    """The files with its settings, and what of them cannot be saved, but for those below "paths".  A user can name anything here, also a device or a pipe."""
+    def mode_of(path):
+        """0 when it is not there.  When that cannot be told, the backup fails."""
+        with contextlib.suppress(FileNotFoundError, NotADirectoryError):
+            return os.lstat(path).st_mode
+        return 0
+
+    source, text = os.path.realpath(guest["source"]), ""
+    # one below /usr is read, but not saved
+    if stat.S_ISREG(mode_of(source)) and not below(source, *SYSTEM[1:]):
+        with open(open_at(source, os.O_RDONLY | os.O_NONBLOCK), errors="replace") as file:
+            text = file.read(LIMIT).replace("\\\n", " ")
+    if tag.startswith("ct-"):
+        files = [*sorted(glob.glob(f"{glob.escape(UNITS)}/{guest['unit']}.d/*")),
+                 *(f"{NOTES}/{name}" for name in re.findall(r"^# cockpit-machined-image=([A-Za-z0-9_.-]+)$", text, re.MULTILINE))]
+    else:
+        home = pwd.getpwnam(guest["user"] or "root").pw_dir
+        values = re.findall(r"^[ \t]*(?:Yaml|ConfigMap|EnvironmentFile)[ \t]*=(.*)", text, re.MULTILINE)
+        # several in a line, also in quotes
+        names = [re.sub("[\"']", "", name) for value in values for name in re.findall(r"""(?:"[^"]*"|'[^']*'|\S)+""", value)]
+        files = [os.path.join(os.path.dirname(guest["source"]), name.removeprefix("-").replace("%h", home)) for name in names]
+    # a link itself is not saved, only what it points to
+    found = {path: mode_of(path) for file in (guest["source"], *files) if file
+             for path in (os.path.join(os.path.realpath(os.path.dirname(file)), os.path.basename(file)), os.path.realpath(file))
+             if not below(path, *SYSTEM, *(saved["path"] for saved in paths))}
+    return ([{"path": path, "volume": None, "kind": "settings"} for path, mode in found.items() if stat.S_ISREG(mode)],
+            [path for path, mode in found.items() if not stat.S_ISREG(mode) and (mode or "%" in path)])
+
+
+def stage_container(tag, guest, paths, left_out, fds):
+    """An empty file or directory for each path, which stays open in "fds" """
+    remove(STAGE)
+    mounts = []
+    for path in paths:
+        place = f"{STAGE}/data{path['path']}"
+        fds.append(open_at(path["path"], os.O_PATH))
+        if stat.S_ISDIR(os.fstat(fds[-1]).st_mode):
+            os.makedirs(place)
+        else:
+            write(place, "")
+        mounts += [path["path"], place, f"/proc/self/fd/{fds[-1]}"]
+    write_json(STAGE + "/guest.json", {
+        "format": 1, "kind": "container", "tag": tag, **{key: guest[key] for key in ("name", "user", "uid", "unit", "images")},
+        "paths": [{**path, "size": disk_usage(path["path"])} for path in paths], "leftOut": left_out})
+    return mounts
+
+
+def text_of(path):
+    """Nothing when it is gone"""
+    with contextlib.suppress(FileNotFoundError, ProcessLookupError), open(path, errors="replace") as file:
+        return file.read()
+    return ""
+
+
+def touch_mapped(guest):
+    """A write through a shared memory map can leave all times of a file as they are.  Restic would miss it, but for a new change time."""
+    for cgroup in guest["cgroups"]:
+        lists = glob.glob(glob.escape(CGROUPS + cgroup) + "/**/cgroup.procs", recursive=True)
+        for process in (f"{ROOT}/proc/{pid}" for file in lists for pid in text_of(file).split()):
+            for start, end in re.findall(r"^([0-9a-f]+)-([0-9a-f]+) .w.s", text_of(process + "/maps"), re.MULTILINE):
+                with contextlib.suppress(FileNotFoundError):
+                    # opened once, as the process can put another file there, which must not get the mode of this one
+                    fd = os.open(f"{process}/map_files/{int(start, 16):x}-{int(end, 16):x}", os.O_PATH)
+                    try:
+                        mode = os.fstat(fd).st_mode
+                        if stat.S_ISREG(mode):
+                            os.chmod(f"/proc/self/fd/{fd}", stat.S_IMODE(mode))
+                    finally:
+                        os.close(fd)
+
+
+def pause(tag, guest, held):
+    """The file "held" says what is paused, until it no longer is"""
+    if os.path.exists(held):
+        raise Problem("PAUSED", read_json(held)["tag"])
+    cgroup = CGROUPS + guest["cgroups"][0] if tag.startswith("ct-") else None
+    write_json(held, {"tag": tag, "user": guest["user"], "uid": guest["uid"], "containers": guest["running"], "cgroup": cgroup})
+    if not cgroup:
+        podman(guest["user"], "pause", *guest["running"])
+        return
+    with open(cgroup + "/cgroup.freeze", "w") as file:
+        file.write("1")
+    for _ in range(100):
+        with open(cgroup + "/cgroup.events") as file:
+            if "frozen 1" in file.read():
+                return
+        time.sleep(0.1)
+    raise TimeoutError("it does not freeze")
+
+
+def resume(path):
+    held = read_json(path)
+    if held and held["cgroup"]:
+        with contextlib.suppress(FileNotFoundError), open(held["cgroup"] + "/cgroup.freeze", "w") as file:
+            file.write("0")
+    elif held and has_manager(held):
+        for _ in range(3):
+            with contextlib.suppress(Problem, subprocess.SubprocessError):
+                podman(held["user"], "unpause", *held["containers"])
+            # when this program was stopped, podman can still be about to pause them
+            time.sleep(1)
+            with contextlib.suppress(Problem, subprocess.SubprocessError):
+                paused = podman(held["user"], "ps", "-q", "--no-trunc", "--filter", "status=paused").split()
+                if not set(paused) & set(held["containers"]):
+                    break
+        else:
+            raise Problem("PAUSED", held["tag"])
+    remove(path)
+
+
+def back_up_container(config, tag, seen, progress):
+    guest = find_again(tag, seen)
+    chosen = [path for path in guest["paths"] if f"{tag}:{path['path']}" not in config["exclude"]]
+    # podman deletes some volumes when it stops, as those of emptyDir
+    paths = [path for path in chosen if not path["volume"] or os.path.exists(path["path"])]
+    if chosen and not paths:
+        raise Problem("INCOMPLETE", "no volume is there")
+    settings, no_files = settings_of(tag, guest, paths)
+    left_out = [*guest["leftOut"], *(path["path"] for path in chosen if path not in paths), *no_files]
+    paths += settings
+    # layers never change
+    live = bool(guest["running"]) and any(path["kind"] == "data" for path in paths)
+    how = "live" if live else "running" if guest["running"] else "off"
+    last = json.loads(restic(config, "snapshots", "--host", config["host"], "--tag", tag, "--latest", "1"))
+    first, second, fds = {}, {}, []
+
+    def watch():
+        # the systemd of a user is only asked at the end, as each question opens a session
+        if not all(os.path.isdir(CGROUPS + cgroup) for cgroup in guest["cgroups"]) or \
+                (not guest["user"] and state_of(properties("", guest["unit"])[guest["unit"]]) != guest["state"]):
+            raise Problem("CHANGED", "started or stopped")
+
+    try:
+        mounts = stage_container(tag, guest, paths, [*left_out, *(path["path"] for path in guest["paths"] if path not in chosen)], fds)
+        try:
+            restic_backup(config, tag, how, mounts, progress, first, watch, parent=last[0]["id"] if last else None, fds=fds)
+        except Problem as problem:
+            # a file that is deleted meanwhile
+            if not live or problem.code != "INCOMPLETE" or not problem.detail.endswith(GONE) or "snapshot_id" not in first:
+                raise
+        again = find_again(tag, guest)
+        if any(again[key] != guest[key] for key in ("state", "running")):
+            raise Problem("CHANGED", "started or stopped")
+        if live and back_up_paused(config, tag, guest, mounts, fds, progress, first["snapshot_id"], second, watch):
+            how = "paused"
+    except BaseException:
+        discard_later(first)
+        discard_later(second)
+        raise
+    finally:
+        for fd in fds:
+            os.close(fd)
+    discard_later(first if how == "paused" else second)
+    summary = second if how == "paused" else first
+    return {"snapshot": summary["snapshot_id"], "how": how, "leftOut": left_out,
+            "added": first.get("data_added_packed", 0) + second.get("data_added_packed", 0)}
+
+
+def back_up_paused(config, tag, guest, mounts, fds, progress, parent, summary, watch):
+    """What has changed since the first pass.  False when that takes too long, or the container cannot be paused."""
+    end, held = 0, f"{RUN}/held-{guest['uid']}.json"
+
+    def limit():
+        watch()
+        if time.monotonic() > end:
+            raise TimeoutError
+
+    try:
+        try:
+            touch_mapped(guest)
+            end = time.monotonic() + PAUSE
+            pause(tag, guest, held)
+        except (Problem, OSError, subprocess.SubprocessError) as ex:
+            print(f"{tag} was not paused: {ex}", file=sys.stderr)
+            return False
+        restic_backup(config, tag, "paused", mounts, progress, summary, limit, lambda: resume(held), parent, fds)
+        limit()
+    except TimeoutError:
+        return False
+    finally:
+        resume(held)
+    return True
 
 
 def lock_restore():
@@ -470,7 +879,20 @@ def lock_restore():
 
 
 def cleanup():
-    """After each guest, and what is left of a run or a restore that was cut short"""
+    """What is left of a run or a restore that was cut short"""
+    problem = None
+    for path in glob.glob(glob.escape(RUN) + "/held-*.json"):
+        try:
+            resume(path)
+        except Problem as ex:  # podman of one user must not hold up the rest
+            problem = ex
+    tidy()
+    if problem:
+        raise problem
+
+
+def tidy():
+    """Also after each guest"""
     for path in glob.glob(ROOT + "/run/cockpit-vm-*/qmp"):
         with contextlib.suppress(Problem), contextlib.closing(Qmp(path.split("/")[-2].removeprefix("cockpit-vm-"))) as qmp:
             qmp.thaw()
@@ -486,6 +908,7 @@ def cleanup():
             for left in (glob.escape(IMAGES) + "/.cockpit-restore-*", glob.escape(DISKS) + "/.cockpit-restore-*", RUN + "/restore-*.json"):
                 for path in glob.glob(left):
                     remove(path)
+            remove_download()
 
 
 # schedule
@@ -511,13 +934,13 @@ def discard(config):
                 raise
 
 
-def retention(config, name, snapshot):
+def retention(config, tag, snapshot):
     keep = [f"--keep-{key}={config['keep'][key]}" for key in KEEP if config["keep"][key] > 0]
     if keep:
-        which = ("--host", config["host"], "--tag", tag_of(name))
+        which = ("--host", config["host"], "--tag", tag)
         # after a clock that was wrong, the backup that was just made can be the oldest, and would be deleted
         if [found["id"] for found in json.loads(restic(config, "snapshots", *which, "--latest", "1"))] != [snapshot]:
-            raise Problem("CLOCK", name)
+            raise Problem("CLOCK", tag)
         restic(config, "forget", *which, "--group-by", "", *keep)
 
 
@@ -534,12 +957,20 @@ def maintenance(config, state):
     state.update(checked=int(now), part=part)
 
 
-def included(config):
-    return [name for name in names() if tag_of(name) not in config["exclude"]]
+def guest_tags(config, state):
+    return [*map(tag_of, names()), *(state.get("seen", {}) if config and config.get("containers") else [])]
+
+
+def included(config, state):
+    return [tag for tag in guest_tags(config, state) if tag not in config["exclude"]]
 
 
 def run():
-    cleanup()
+    problem = None
+    try:
+        cleanup()
+    except Problem as ex:
+        problem = {"code": ex.code, "detail": ex.detail}
     config = load_config()
     state = read_json(DATA + "/state.json", {})
     request = read_json(RUN + "/request.json")
@@ -548,9 +979,12 @@ def run():
     if request is None and slot in (None, state.get("slot")):
         return 0
 
-    present = included(config)
-    guests = {tag: value for tag, value in state.get("guests", {}).items() if tag in map(tag_of, present)}
-    state.update(guests=guests, started=int(time.time()), ended=None, problem=None)
+    if config.get("containers"):
+        state["seen"], failed = find(state.get("seen", {}))
+        problem = problem or failed
+    present = included(config, state)
+    guests = {tag: value for tag, value in state.get("guests", {}).items() if tag in present}
+    state.update(guests=guests, started=int(time.time()), ended=None, problem=problem)
 
     def save():
         # unless other backups were set up meanwhile
@@ -561,41 +995,45 @@ def run():
     try:
         write_json(RUN + "/progress.json", {})
         open_repository(config)
-        queue = [name for name in present
-                 if (tag_of(name) in (request["guests"] or [tag_of(name)]) if request else not slot <= guests.get(tag_of(name), {}).get("good", 0) <= time.time())]
+        queue = [tag for tag in present
+                 if (tag in (request["guests"] or [tag]) if request else not slot <= guests.get(tag, {}).get("good", 0) <= time.time())]
         total, again, done = len(queue), set(), []
         while queue:
-            name = queue.pop(0)
-            tag, began = tag_of(name), int(time.time())
-            if name not in names():  # deleted meanwhile
+            tag, began = queue.pop(0), int(time.time())
+            name, is_vm = tag.removeprefix("vm-"), tag.startswith("vm-")
+            if is_vm and name not in names():  # deleted meanwhile
                 guests.pop(tag, None)
                 continue
             place = {"guest": tag, "index": total - len(queue), "count": total}
             result = {"tried": began, "code": None, "detail": ""}
+
+            def progress(percent, place=place):
+                write_json(RUN + "/progress.json", {**place, "percent": percent})
+
             try:
-                result |= back_up(config, name, lambda percent: write_json(RUN + "/progress.json", {**place, "percent": percent}))
+                result |= back_up(config, name, progress) if is_vm else back_up_container(config, tag, state["seen"][tag], progress)
                 result |= {"good": began, "seconds": int(time.time()) - began}
-                done.append(name)
+                done.append(tag)
             except Problem as problem:
                 print(f"{name}: {problem.code} {problem.detail}", file=sys.stderr)
-                if problem.code == "CHANGED" and name not in again:
-                    again.add(name)
-                    queue.append(name)
+                if problem.code == "CHANGED" and tag not in again:
+                    again.add(tag)
+                    queue.append(tag)
                     time.sleep(3)  # until its unit has started or stopped
                     continue
                 result |= {"code": problem.code, "detail": problem.detail}
-            except (OSError, subprocess.CalledProcessError, ValueError) as ex:
+            except Exception as ex:  # the others still get their backups
                 result |= {"code": "ERROR", "detail": str(ex)}
             finally:
-                cleanup()
+                tidy()
             guests[tag] = {**guests.get(tag, {}), **result}
             save()
         if request is None:
             state["slot"] = slot
         discard(config)
-        for name in done:
+        for tag in done:
             try:
-                retention(config, name, guests[tag_of(name)]["snapshot"])
+                retention(config, tag, guests[tag]["snapshot"])
             except Problem as problem:
                 if problem.code != "CLOCK":
                     raise
@@ -622,6 +1060,7 @@ def check_settings(wish):
         re.match(r"/|(?!local:)[a-z0-9]+:", repository) and wish["host"] and not any(re.search(r"[\x00-\x1f\x7f]", line) for line in lines) and
         all(re.match(r"[A-Za-z_][A-Za-z0-9_]*=", line) for line in wish["env"]) and
         sorted(keep) == sorted(KEEP) and all(isinstance(n, int) and 0 <= n <= 9999 for n in keep.values()) and
+        isinstance(wish.get("containers", False), bool) and
         (schedule is None or (re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", schedule["time"]) and schedule["days"] and set(schedule["days"]) <= set(DAYS)))
     )
     # restic leaves out blanks at the ends of a password, and "off" deletes all in DATA
@@ -635,7 +1074,7 @@ def unit_text(repository):
     mounted = f'WantsMountsFor="{path}"\n' if repository.startswith("/") else ""
     return f"""# Written by Cockpit
 [Unit]
-Description=Backup of virtual machines
+Description=Backup of virtual machines and containers
 Wants=network-online.target
 After=network-online.target
 {mounted}
@@ -653,7 +1092,7 @@ IOSchedulingClass=idle
 def timer_text(schedule):
     return f"""# Written by Cockpit
 [Unit]
-Description=Backup of virtual machines
+Description=Backup of virtual machines and containers
 
 [Timer]
 OnCalendar={",".join(day for day in DAYS if day in schedule["days"])} *-*-* {schedule["time"]}:00
@@ -673,6 +1112,9 @@ def setup():
         raise Problem("RUNNING")
     old = read_json(DATA + "/config.json")
     config = {key: wish[key] for key in ("repository", "host", "exclude", "schedule", "keep")}
+    # without it an earlier version has set this up, and nobody was asked if containers may be paused
+    if "containers" in wish:
+        config["containers"] = wish["containers"]
     if wish["password"]:
         trial = DATA + "/new"
         remove(trial)
@@ -694,7 +1136,9 @@ def setup():
     else:
         raise Problem("PASSWORD")
     write_json(DATA + "/config.json", config)
-    state = read_json(DATA + "/state.json", {}) if old and old["id"] == config["id"] else {}
+    state = read_json(DATA + "/state.json", {})
+    if not old or old["id"] != config["id"]:
+        state = {"seen": state.get("seen", {})}
     if config["schedule"]:
         # or the first run would start at once
         state["slot"] = last_slot(config["schedule"], time.time())
@@ -727,7 +1171,7 @@ def turn_off():
 
 
 def start(*tags):
-    if not set(tags) <= set(map(tag_of, included(load_config()))):
+    if not set(tags) <= set(included(load_config(), read_json(DATA + "/state.json", {}))):
         raise Problem("SETTINGS")
     if is_running():
         raise Problem("RUNNING")
@@ -752,8 +1196,18 @@ def status():
         "progress": progress,
         "running": config is not None and is_running(),
         "overdue": bool(schedule) and state.get("slot", 0) < last_slot(schedule, time.time() - 3600),
-        "guests": [tag_of(name) for name in names()],
+        "guests": guest_tags(config, state),
     }
+
+
+def look():
+    """All containers, with the size of each path.  "status" has what this has found."""
+    found, problem = find(read_json(DATA + "/state.json", {}).get("seen", {}))
+    # a run finds them itself, and writes this file
+    if not is_running():
+        write_json(DATA + "/state.json", {**read_json(DATA + "/state.json", {}), "seen": found})
+    return {"problem": problem, "containers": {
+        tag: {**guest, "paths": [{**path, "size": disk_usage(path["path"], 20)} for path in guest["paths"]]} for tag, guest in found.items()}}
 
 
 def backups():
@@ -762,10 +1216,10 @@ def backups():
     found = []
     for snapshot in json.loads(restic(config, "snapshots")):
         tags = snapshot.get("tags") or []
-        guest = next((tag for tag in tags if tag.startswith("vm-")), None)
+        guest = next((tag for tag in tags if tag.startswith(("vm-", "ct-", "podman-"))), None)
         if guest and snapshot["id"] not in bad:
             found.append({"id": snapshot["id"], "time": snapshot["time"], "host": snapshot["hostname"], "guest": guest,
-                          "how": "running" if "running" in tags else "off",
+                          "how": next((tag for tag in tags if tag in ("running", "paused", "live")), "off"),
                           "size": (snapshot.get("summary") or {}).get("total_bytes_processed")})
     return found
 
@@ -776,7 +1230,7 @@ def check_snapshot(snapshot):
 
 
 def show(snapshot):
-    """What is known of a backup, with the settings of the guest as text.  All of it comes from outside."""
+    """What is known of a backup, with the settings of a VM as text.  All of it comes from outside."""
     check_snapshot(snapshot)
     with tempfile.TemporaryFile("w+") as errors:
         with subprocess.Popen(restic_command("dump", snapshot, "/guest.json"), env=restic_env(load_config()),
@@ -789,8 +1243,22 @@ def show(snapshot):
             errors.seek(0)
             raise restic_problem(child.returncode, errors.read())
     guest = json.loads(text)
+    if guest["format"] == 1 and guest.get("kind") == "container":
+        return add_targets(snapshot, guest)
     if guest["format"] != 1 or not all(re.fullmatch(r"image/disk\.raw|disks/(?!\.\.?$)[^/]+", file["file"]) for file in guest["files"]):
         raise Problem("FORMAT")
+    return guest
+
+
+def add_targets(snapshot, guest):
+    """Where a restore puts each path: never over anything, and nowhere (None) when it is a layer or a file with settings that is there"""
+    for path in guest["paths"]:
+        place = path["path"]
+        if os.path.normpath(place) != place or not place.startswith(ROOT + "/") or place.startswith("//") or is_shared(place) or below(place, *SYSTEM):
+            raise Problem("FORMAT")
+        is_free = not os.path.lexists(place) or (
+            path["kind"] != "settings" and os.path.isdir(place) and not os.path.islink(place) and not os.path.ismount(place) and not os.listdir(place))
+        path["target"] = place if is_free else f"{place}.restored-{snapshot[:8]}" if path["kind"] == "data" else None
     return guest
 
 
@@ -814,9 +1282,130 @@ def make_private(directory):
             os.chmod(path, 0o700 if stat.S_ISDIR(mode) else 0o600)
 
 
-def restore(snapshot, name, autostart=""):
-    """The disks of a backup, as those of a VM that is not there yet.  Its settings are for the page to write."""
+def open_parent(path, mode=None):
+    """The directory of a file, opened from the top: a user who owns one of them could put a link there.  With a mode, those that are missing are made."""
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    current = os.open(ROOT + "/", flags)
+    for name in os.path.dirname(path)[len(ROOT):].split("/")[1:]:
+        if not name:
+            continue
+        above = current
+        try:
+            current = os.open(name, flags, dir_fd=above)
+        except FileNotFoundError:
+            if mode is None:
+                raise
+            os.mkdir(name, 0o700, dir_fd=above)
+            current, s = os.open(name, flags, dir_fd=above), os.fstat(above)
+            os.fchown(current, s.st_uid, s.st_gid)
+            os.fchmod(current, mode)
+        except NotADirectoryError as ex:
+            raise Problem("LINK", path) from ex
+        finally:
+            os.close(above)
+    return current
+
+
+def open_at(path, flags):
+    parent = open_parent(path)
+    try:
+        fd = os.open(os.path.basename(path), flags | os.O_NOFOLLOW, dir_fd=parent)
+    finally:
+        os.close(parent)
+    if stat.S_ISLNK(os.fstat(fd).st_mode):
+        os.close(fd)
+        raise Problem("LINK", path)
+    return fd
+
+
+def remove_download():
+    """What a restore of a container has left that was cut short"""
+    path = read_json(DOWNLOAD)
+    if path:
+        with contextlib.suppress(Problem, FileNotFoundError):
+            parent = open_parent(path)
+            shutil.rmtree(os.path.basename(path), ignore_errors=True, dir_fd=parent)
+            os.close(parent)
+        remove(DOWNLOAD)
+
+
+def restore_path(config, snapshot, path, progress):
+    """Into a hidden directory beside the target, that only root can open, and from there to its name"""
+    target, hidden = path["target"], f".cockpit-restore-{snapshot[:8]}"
+    # systemd of a user has to read the settings
+    parent = open_parent(target, 0o755 if path["kind"] == "settings" else 0o700)
+    write_json(DOWNLOAD, f"{os.path.dirname(target)}/{hidden}")
+    try:
+        os.mkdir(hidden, 0o700, dir_fd=parent)
+        new = os.open(hidden, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
+        if os.fstat(new).st_uid != os.geteuid():
+            raise Problem("LINK", target)
+        directory, name = os.path.split(path["path"])
+        # of a directory that it is asked for itself, restic does not restore the owner
+        restic_watched(config, restic_command("restore", f"{snapshot}:/data{directory}", "--target", f"/proc/self/fd/{new}/new",
+                                              "--include", "/" + re.sub(r"[][*?\\]", r"\\\g<0>", name), "--sparse"),
+                       "/", progress, {}, fds=[new])
+        subprocess.run(["sync", "-f", f"/proc/self/fd/{new}"], check=True, pass_fds=[new])
+        try:
+            if stat.S_ISDIR(os.stat("new/" + name, dir_fd=new, follow_symlinks=False).st_mode):
+                os.rename("new/" + name, os.path.basename(target), src_dir_fd=new, dst_dir_fd=parent)
+            else:
+                os.link("new/" + name, os.path.basename(target), src_dir_fd=new, dst_dir_fd=parent, follow_symlinks=False)
+        except FileNotFoundError as ex:
+            raise Problem("INCOMPLETE", path["path"]) from ex
+        except OSError as ex:
+            raise Problem("THERE", target) from ex
+        os.close(new)
+    finally:
+        shutil.rmtree(hidden, ignore_errors=True, dir_fd=parent)
+        os.close(parent)
+
+
+def restore_container(config, snapshot, guest):
+    """Beside what is there, and in its place only when there is nothing.  It starts and stops nothing."""
+    user = guest["user"]
+    if uid_of(user) != guest["uid"]:
+        raise Problem("USER", user)
+    paths = [path for path in guest["paths"] if path["target"]]
+    lock = lock_restore()
+    if not lock:
+        raise Problem("RESTORING")
+    progress_file = f"{RUN}/restore-{snapshot}.json"
+    try:
+        remove_download()
+        needed = {}
+        for path in paths:
+            if path["target"] != path["path"] and os.path.lexists(path["target"]):
+                raise Problem("THERE", path["target"])
+            above = path["target"]
+            while not os.path.exists(above):
+                above = os.path.dirname(above)
+            device = os.stat(above).st_dev
+            needed[device] = needed.get(device, SPARE) + (path["size"] or 0)
+            if shutil.disk_usage(above).free < needed[device]:
+                raise Problem("RESTORE_SPACE")
+        for path in paths:
+            if path["volume"] and not os.path.lexists(path["path"]):
+                podman(user, "volume", "create", "--ignore", "--", path["volume"])
+        for index, path in enumerate(paths):
+            restore_path(config, snapshot, path,
+                         lambda percent, index=index: write_json(progress_file, {"percent": (index + percent) / len(paths)}))
+        # or systemd does not know its unit yet
+        if any(path["kind"] == "settings" for path in paths) and has_manager(guest):
+            subprocess.run(["systemctl", *user_manager(user), "daemon-reload"])
+    finally:
+        remove(DOWNLOAD)
+        remove(progress_file)
+        lock.close()
+
+
+def restore(snapshot, name="", autostart=""):
+    """The disks of a backup, as those of a VM that is not there yet.  Its settings are for the page to write.  A container has no other name."""
     config, guest = load_config(), show(snapshot)
+    if guest.get("kind") == "container":
+        if name:
+            raise Problem("SETTINGS")
+        return restore_container(config, snapshot, guest)
     if not NAME.fullmatch(name) or len(name) > 64 or autostart not in ("", "autostart"):
         raise Problem("SETTINGS")
     image, disks = f"{IMAGES}/{name}.raw", f"{DISKS}/{name}"
@@ -874,8 +1463,8 @@ def restore(snapshot, name, autostart=""):
         lock.close()
 
 
-COMMANDS = {"setup": setup, "off": turn_off, "start": start, "run": run, "cleanup": cleanup, "status": status, "list": backups,
-            "show": show, "forget": forget, "restore": restore}
+COMMANDS = {"setup": setup, "off": turn_off, "start": start, "run": run, "cleanup": cleanup, "status": status, "look": look,
+            "list": backups, "show": show, "forget": forget, "restore": restore}
 
 
 def main():

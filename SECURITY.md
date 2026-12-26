@@ -8,12 +8,17 @@ once backups are set up, `cockpit-machined-backup.service` starts
 `/usr/libexec/cockpit-machined-backup` as root, on the schedule or on request.
 
 The password of the backups is in `/var/lib/cockpit-machined/backup`, readable
-by root only. Root on the host can read and delete the backups that it makes,
-unless the server that keeps them refuses to delete.
+by root only. The backups have the files with the settings of containers in
+them, with their passwords, of which the page only gets the names. Podman is asked as the user that runs the containers,
+and never for their environment. Root on the host can read and delete the backups
+that it makes, unless the server that keeps them refuses to delete. A backup of a
+container says itself where its files go, as root: only restore those of hosts
+that you trust.
 
 | Page | Writes |
 | --- | --- |
 | Virtual machines | Images in `/var/lib/machines`, disks in `/var/lib/cockpit-machined`, unit drop-ins and the units for backups in `/etc/systemd/system` |
+| Backups | What a backup of a container has, at the paths that it had, and never over a file that is there |
 | Containers | Images in `/var/lib/machines`, settings in `/etc/systemd/nspawn`, unit drop-ins |
 | Networking | systemd-networkd files in `/etc/systemd/network` and `/run/systemd/network` |
 | Firewall | `/etc/nftables/cockpit-nftables.nft`, and enables its unit |
