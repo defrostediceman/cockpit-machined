@@ -200,7 +200,7 @@ const CloneDialog = ({ machine } : { machine: Machine }) => {
                 </Form>
                 {machine.connectionName == "system" && isVm(machine) && vmConfigProblem() === null &&
                     <p id="machine-clone-note">
-                        {_("The clone gets the vCPUs, the memory and the network of this virtual machine. Its added disks and its CD are not copied.")}
+                        {_("The clone gets the vCPUs, the memory and the network of this virtual machine. Its added disks, its CD and its shared directories are not copied.")}
                     </p>}
             </ModalBody>
             <ModalFooter>

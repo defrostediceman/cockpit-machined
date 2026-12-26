@@ -945,8 +945,18 @@ vm-check *args:
         page tcards.mjs "remove restart"
         guest "eth0 52:54:00:aa:00:01 eth1 52:54:00:aa:00:03 "
         host "the interface of the removed card is gone" '! ip link show vt-cmtest-fu+2 2>/dev/null && ip link show vt-cmtest-fu+3 >/dev/null'
+        vm 'mkdir -p /var/tmp/cmtest-share /var/tmp/cmtest-share-ro && echo from-the-host | tee /var/tmp/cmtest-share/a > /var/tmp/cmtest-share-ro/b' < /dev/null
+        page tshares.mjs "bad add twice restart look"
+        login
+        inguest() { vm "(sleep 2; echo cmtest-pw; sleep 5) | timeout 30 $ssh -tt anna@$address \"if command -v sudo >/dev/null; then sudo sh -c '$1'; else doas sh -c '$1'; fi\"" < /dev/null; }
+        inguest 'mkdir -p /mnt/a /mnt/b; mount -t virtiofs mnt0 /mnt/a; mount -t virtiofs mnt1 /mnt/b; cat /mnt/a/a /mnt/b/b && echo from-the-guest > /mnt/a/c && ! touch /mnt/b/c && echo the-guest-is-done' > "$harness/share.log" 2>&1 || true
+        grep -q the-guest-is-done "$harness/share.log" || die "the directories are not shared as they should be: $(cat "$harness/share.log")"
+        host "the guest wrote to the directory that is writeable, and could not write to the other" \
+            'grep -qx from-the-guest /var/tmp/cmtest-share/c && test "$(ls /var/tmp/cmtest-share-ro)" = b'
+        page tshares.mjs remove
         unset CMTEST_SSH_KEY
         page tfirst.mjs delete
+        host "the shared directories are left alone" 'test -s /var/tmp/cmtest-share/a && test -s /var/tmp/cmtest-share-ro/b && rm -r /var/tmp/cmtest-share /var/tmp/cmtest-share-ro'
         host "cmtest-fu is gone with its seed" '! ls -d /var/lib/machines/cmtest-fu* /var/lib/cockpit-machined/disks/cmtest-fu /etc/systemd/system/systemd-vmspawn@cmtest-fu.service.d 2>/dev/null'
 
         vm 'curl -fsS -o /var/tmp/cmtest-image.qcow2 '"$CMTEST_IMAGE_URL" < /dev/null
