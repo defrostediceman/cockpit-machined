@@ -10,7 +10,8 @@
 
 `build.js` bundles each package with esbuild, into `dist/`,
 `dist-image/` and `dist-nftables/`. The pages of `cockpit-image` have a
-manifest each, so that only bootc hosts show "System image".
+manifest each, so that only hosts with bootc or with definitions for
+systemd-sysupdate show "System image".
 `cockpit-nftables` imports nothing from the other package.
 ESLint enforces that.
 
@@ -40,6 +41,9 @@ ESLint enforces that.
 - `systemd-sysext`, `systemd-confext` and `systemd-sysupdate`, as commands, for
   system extensions. They run in the user's administrative session: as a
   unit, SELinux keeps `systemd-pull` from the images.
+- `bootc` and `systemd-sysupdate` for the system image. Updates run in a
+  transient unit, so that they outlive the page. That of systemd-sysupdate
+  starts through `env`, which leaves it unconfined.
 - `nft` for the firewall.
 
 ## System and session
