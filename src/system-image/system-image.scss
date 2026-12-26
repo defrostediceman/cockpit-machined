@@ -14,3 +14,23 @@
 .system-image-progress {
     flex: 1;
 }
+
+.system-image-subtle {
+    color: var(--pf-t--global--text--color--subtle);
+}
+
+.system-image-path {
+    overflow-wrap: anywhere;
+}
+
+.system-image-etc-filter {
+    max-inline-size: 30rem;
+}
+
+.system-image-diff {
+    max-block-size: 20rem;
+    overflow: auto;
+    margin-block-start: var(--pf-t--global--spacer--sm);
+    font-family: var(--pf-t--global--font--family--mono);
+    font-size: var(--pf-t--global--font--size--body--sm);
+}

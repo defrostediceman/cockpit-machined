@@ -33,6 +33,8 @@ import {
 } from '../machinedApi/bootc';
 import { errorMessage, logDebug } from '../shared/util';
 import { AutoUpdateDialog, RestartDialog, RollbackDialog } from './dialogs';
+import { EtcCard } from './etc';
+import { FileSystemsCard } from './filesystems';
 
 const _ = cockpit.gettext;
 
@@ -144,11 +146,11 @@ const FoundAlert = ({ found }: { found: Found }) => {
     case "current":
         return <Alert isInline variant="success" id="system-image-found" title={_("This host is up to date")} />;
     case "staged":
-        return <Alert isInline variant="success" id="system-image-found" title={_("The latest version has been downloaded and is waiting for a restart")} />;
+        return <Alert isInline variant="success" id="system-image-found" title={_("The latest version is staged and starts with the next restart")} />;
     case "previous":
         return (
-            <Alert isInline variant="info" id="system-image-found" title={_("The latest version is already on this host, as the previous version")}>
-                {_("To use it again, select it in the list of versions. Otherwise wait for a newer version.")}
+            <Alert isInline variant="info" id="system-image-found" title={_("The latest version is already on this host, as the rollback version")}>
+                {_("To use it again, roll back to it. Otherwise wait for a newer version.")}
             </Alert>
         );
     }
@@ -195,19 +197,19 @@ const SystemImagePage = ({ host, auto, job, problem, refresh }: {
 
     const rows: ListingTableRowProps[] = [];
     if (host.staged)
-        rows.push(row("staged", host.staged, <Label color="blue">{_("New")}</Label>, !host.rollbackQueued && !host.staged.downloadOnly));
+        rows.push(row("staged", host.staged, <Label color="blue">{_("Staged")}</Label>, !host.rollbackQueued && !host.staged.downloadOnly));
     if (host.booted)
-        rows.push(row("booted", host.booted, <Label color="green">{_("Running")}</Label>, !host.rollbackQueued && (!host.staged || host.staged.downloadOnly)));
+        rows.push(row("booted", host.booted, <Label color="green">{_("Booted")}</Label>, !host.rollbackQueued && (!host.staged || host.staged.downloadOnly)));
     if (host.rollback)
-        rows.push(row("rollback", host.rollback, <Label color="grey">{_("Previous")}</Label>, host.rollbackQueued,
+        rows.push(row("rollback", host.rollback, <Label color="grey">{_("Rollback")}</Label>, host.rollbackQueued,
                       host.rollbackQueued
                           ? <Button variant="secondary" size="sm" id="system-image-stay" isDisabled={locked} isLoading={busy == "stay"}
                                     onClick={() => run("stay", _("The selection could not be changed"), () => setRollback(false))}>
-                              {_("Keep running version")}
+                              {_("Keep booted version")}
                           </Button>
                           : <Button variant="secondary" size="sm" id="system-image-rollback" isDisabled={locked}
                                     onClick={() => Dialogs.show(<RollbackDialog host={host} auto={auto} onDone={refresh} />)}>
-                              {_("Use previous version")}
+                              {_("Roll back")}
                           </Button>));
 
     const image = host.staged ?? host.booted;
@@ -238,13 +240,16 @@ const SystemImagePage = ({ host, auto, job, problem, refresh }: {
                                actionClose={<AlertActionCloseButton onClose={() => run("forget", _("The message could not be removed"), forgetUpdate)} />}>
                             <span className="system-image-log">{job.log}</span>
                         </Alert>}
-                    {host.usrOverlay &&
-                        <Alert isInline variant="warning" id="system-image-overlay" title={_("/usr has been made writable until the next restart")}>
-                            {_("Changes made in /usr are lost with the restart.")}
+                    {host.usrOverlay?.writable &&
+                        <Alert isInline variant="warning" id="system-image-overlay"
+                               title={host.usrOverlay.persistent ? _("/usr has been made writable for a hotfix") : _("/usr has been made writable until the next restart")}>
+                            {host.usrOverlay.persistent
+                                ? _("Changes made in /usr are lost with the next update.")
+                                : _("Changes made in /usr are lost with the restart.")}
                         </Alert>}
                     {previousIsNewer(host) &&
-                        <Alert isInline variant="warning" id="system-image-not-started" title={_("A newer version is on this host, but not running")}>
-                            {_("It did not start, or this host was set back to the older version.")}
+                        <Alert isInline variant="warning" id="system-image-not-started" title={_("The rollback version is newer than the booted one")}>
+                            {_("The newer version did not start, or this host was rolled back.")}
                         </Alert>}
                     <Card id="system-image-versions" className="ct-card">
                         <CardHeader actions={{
@@ -294,6 +299,8 @@ const SystemImagePage = ({ host, auto, job, problem, refresh }: {
                             </Stack>
                         </CardBody>
                     </Card>
+                    <FileSystemsCard host={host} />
+                    <EtcCard host={host} locked={updating || !!auto?.running} />
                     {auto?.exists &&
                         <Card id="system-image-auto" className="ct-card">
                             <CardHeader>

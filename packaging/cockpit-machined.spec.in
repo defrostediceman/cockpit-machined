@@ -57,15 +57,18 @@ Summary:        Cockpit user interface for image-based hosts
 License:        LGPL-2.1-or-later AND MIT AND 0BSD
 Requires: cockpit-bridge >= 215
 Requires: systemd >= 261
+Requires: diffutils
 Requires: findutils
+Requires: util-linux
 Conflicts: cockpit-machined < %{version}
 
 %{NPM_PROVIDES_IMAGE}
 
 %description -n cockpit-image
 Cockpit component for hosts that are made of images.  It updates the system
-image of bootc hosts and goes back to the previous version, and manages the
-extensions that systemd-sysext and systemd-confext merge into the system.
+image of bootc hosts, rolls it back, and lists what in /etc differs from it.
+It also manages the extensions that systemd-sysext and systemd-confext merge
+into the system.
 
 %package -n cockpit-nftables
 Summary:        Cockpit user interface for a firewall on nftables

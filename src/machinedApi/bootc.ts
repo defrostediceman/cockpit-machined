@@ -12,6 +12,9 @@ import cockpit from 'cockpit';
 
 const _ = cockpit.gettext;
 
+/* Where a version is on this host */
+export type Deployment = { kind: "ostree", path: string, commit: string } | { kind: "composefs", verity: string };
+
 export interface Version {
     image: string | null,
     transport: string | null,
@@ -20,8 +23,7 @@ export interface Version {
     built: number | null,
     digest: string | null,
     architecture: string | null,
-    // its OSTree commit, on a host that uses OSTree
-    commit: string | null,
+    deployment: Deployment | null,
     pinned: boolean,
     // a restart alone does not switch to it
     downloadOnly: boolean,
@@ -32,14 +34,22 @@ export interface HostImage {
     staged: Version | null,
     rollback: Version | null,
     rollbackQueued: boolean,
-    // something was put over /usr until the next boot
-    usrOverlay: boolean,
+    // something was put over /usr, until the next boot or, as a hotfix, until the next update
+    usrOverlay: { writable: boolean, persistent: boolean } | null,
 }
 
 type Json = Record<string, unknown>;
 
 const object = (value: unknown): Json => value && typeof value == "object" && !Array.isArray(value) ? value as Json : {};
 const text = (value: unknown): string | null => typeof value == "string" && value ? value : null;
+
+function parseDeployment(entry: Json): Deployment | null {
+    const { stateroot, checksum, deploySerial } = object(entry.ostree);
+    if (text(stateroot) && text(checksum))
+        return { kind: "ostree", path: `/ostree/deploy/${stateroot}/deploy/${checksum}.${Number(deploySerial ?? 0)}`, commit: String(checksum) };
+    const verity = text(object(entry.composefs).verity);
+    return verity ? { kind: "composefs", verity } : null;
+}
 
 function parseVersion(entry: unknown): Version | null {
     if (!entry)
@@ -54,7 +64,7 @@ function parseVersion(entry: unknown): Version | null {
         built: Number.isNaN(built) ? null : built,
         digest: text(image.imageDigest),
         architecture: text(image.architecture),
-        commit: text(object(object(entry).ostree).checksum),
+        deployment: parseDeployment(object(entry)),
         pinned: object(entry).pinned === true,
         downloadOnly: object(entry).downloadOnly === true,
     };
@@ -62,12 +72,13 @@ function parseVersion(entry: unknown): Version | null {
 
 export function parseStatus(json: string): HostImage {
     const status = object(object(JSON.parse(json)).status);
+    const { accessMode, persistence } = object(status.usrOverlay);
     return {
         booted: parseVersion(status.booted),
         staged: parseVersion(status.staged),
         rollback: parseVersion(status.rollback),
         rollbackQueued: status.rollbackQueued === true,
-        usrOverlay: !!status.usrOverlay,
+        usrOverlay: status.usrOverlay ? { writable: accessMode != "readOnly", persistent: persistence == "persistent" } : null,
     };
 }
 
@@ -79,8 +90,15 @@ export async function readHostImage(): Promise<HostImage> {
 /* An update that failed to start, or that was rolled back, is what the
  * bootloader keeps as the previous version, and it is the newer one.
  */
+const builtBefore = (a: Version | null, b: Version | null): boolean =>
+    !!a?.built && !!b?.built && a.image == b.image && a.built < b.built;
+
 export const previousIsNewer = ({ booted, rollback, rollbackQueued }: HostImage): boolean =>
-    !rollbackQueued && !!booted?.built && !!rollback?.built && booted.image == rollback.image && rollback.built > booted.built;
+    !rollbackQueued && builtBefore(booted, rollback);
+
+/* The version that the booted one is an update of, when that is certain */
+export const updatedFrom = ({ booted, rollback }: HostImage): Version | null =>
+    builtBefore(rollback, booted) ? rollback : null;
 
 /*
  * Looking for a newer image
@@ -154,12 +172,13 @@ echo "registry sha256:$(sha256sum < "$f" | cut -d' ' -f1)"
 `;
 
 async function sameImage(image: string, versions: (Version | null)[]): Promise<Version | null> {
-    const commits = versions.flatMap(v => v?.commit ? [v.commit] : []);
+    const commitOf = (version: Version | null) => version?.deployment?.kind == "ostree" ? version.deployment.commit : null;
+    const commits = versions.map(commitOf).filter(commit => commit !== null);
     if (commits.length == 0)
         return null;
     const output = await cockpit.spawn(["sh", "-c", IMAGE_IDS, "sh", image, ...commits], { err: "message", superuser: "require" });
     const ids = Object.fromEntries(output.split("\n").map(line => line.split(" ")));
-    return versions.find(v => v?.commit && ids[v.commit] && ids[v.commit] == ids.registry) ?? null;
+    return versions.find(v => ids[commitOf(v) ?? ""] && ids[commitOf(v) ?? ""] == ids.registry) ?? null;
 }
 
 export type Found = "current" | "staged" | "previous" | "available";

@@ -26,7 +26,8 @@ not instead of it.
 - **Customised units**: what was added, overridden, extended or masked on
   the host, with its files and state.
 - **System image**: on bootc hosts, check for a newer image, download it,
-  restart into it and go back, with OSTree or composefs.
+  restart into it and roll back, with OSTree or composefs. Lists what in `/etc`
+  differs from the image, and which changes of the image were not applied.
 - **Firewall**: chains, rules and sets, with a wizard that
   turns "let A reach B" into rules. One plain nftables file, loaded at boot.
   Nothing else runs on the host.
