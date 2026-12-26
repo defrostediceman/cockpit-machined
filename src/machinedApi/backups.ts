@@ -9,9 +9,11 @@
 import cockpit from 'cockpit';
 
 import {
-    type VmConfig, listVmBridges, parseVmBridge, parseVmConfig, parseVmVlan, validMachineName, vmConfigure, vmConfigureAhead,
+    type Share, type VmConfig, canShare, findMacs, holdsVmFiles, imageExists, listVmBridges, parseVmBridge, parseVmConfig, parseVmVlan,
+    realDirectory, validMachineName, validMountPoint, vmAddShare, vmConfigure, vmConfigureAhead, vmDefaultMac, vmsUpTo,
 } from './engine';
-import { parseCards, randomMac } from './vmcards';
+import { normalizeMac, parseCards, randomMac, validMac } from './vmcards';
+import { parseOrder, validDelay } from './vmorder';
 
 const _ = cockpit.gettext;
 
@@ -75,6 +77,10 @@ export interface Backup {
 /* What a backup says of its guest.  It can be from another host, so none of this is to be trusted. */
 export interface BackupDetails {
     name: string;
+    /* of its host */
+    machineId: string;
+    /* it started at boot */
+    autostart: boolean;
     argv: string[];
     files: { file: string, size: number }[];
     leftOut: string[];
@@ -104,6 +110,7 @@ export function problemText({ code, detail }: Problem, name: string = ""): strin
         INCOMPLETE: _("Not everything could be read."),
         FORMAT: _("This backup was made by another version, or is damaged."),
         EXISTS: cockpit.format(_("A virtual machine or disks with the name $0 already exist."), name),
+        AUTOSTART: cockpit.format(_("$0 was restored, but could not be set to start at boot. Turn that on for the virtual machine itself."), name),
         RESTORE_SPACE: _("This host has too little free space for the disks of this backup."),
     };
     // what restic or QEMU says is in English, as in all programs
@@ -178,41 +185,144 @@ export function backupHealth({ running, state, overdue, config, guests }: Status
     return guests.every(guest => config?.exclude.includes(guest) || state.guests?.[guest]?.good) ? "good" : "some";
 }
 
-/* How to set up a VM like the one in a backup.  Only what this page writes
- * itself is taken over: the rest of the command line could be anything.
+/* The MAC addresses of the network cards of a VM in a backup, first the one that systemd-vmspawn makes */
+function backupMacs({ name, machineId, config }: BackupDetails) {
+    // the last one counts for systemd, also when it is in a file of the user
+    const set = Object.keys(config).filter(file => file.endsWith(".conf"))
+            .sort()
+            .flatMap(file => [...config[file].matchAll(/^\s*Environment\s*=.*\bSYSTEMD_VMSPAWN_NETWORK_MAC=([^\s"']+)/gm)].map(match => match[1]))
+            .pop();
+    return {
+        // not always a valid one
+        first: set ? normalizeMac(set) : /^[0-9a-f]{32}$/.test(machineId) ? vmDefaultMac(machineId, name) : null,
+        cards: parseCards(config["50-cockpit.conf"] ?? null).cards.filter(card => validMac(card.mac)),
+    };
+}
+
+/* What a VM from a backup can have on this host */
+export interface Host {
+    machineId: string;
+    /* there is an image with the name of the original */
+    hasOriginal: boolean;
+    bridges: string[];
+    /* those of the backup that it can share, each with where it is without links */
+    directories: Map<string, string>;
+    /* the VMs that the one in the backup starts after, each with all that start before it */
+    before: Map<string, Set<string>>;
+    /* the addresses of the backup that VMs have here */
+    macs: { name: string, mac: string }[];
+}
+
+export async function readHost(backup: BackupDetails): Promise<Host> {
+    const { first, cards } = backupMacs(backup);
+    const directories: Host["directories"] = new Map();
+    if (await canShare()) {
+        for (const path of parseVmConfig(backup.argv).shares.map(share => share.source).filter(validMountPoint))
+            await realDirectory(path).then(real => directories.set(path, real), () => {});
+    }
+    const before: Host["before"] = new Map();
+    for (const vm of parseOrder(backup.config["50-cockpit.conf"] ?? null).after.filter(validMachineName)) {
+        if (await imageExists(vm))
+            before.set(vm, await vmsUpTo(vm));
+    }
+    return {
+        machineId: (await cockpit.file("/etc/machine-id").read() ?? "").trim(),
+        hasOriginal: await imageExists(backup.name),
+        bridges: await listVmBridges(),
+        directories,
+        before,
+        macs: await findMacs([...(first && validMac(first) ? [first] : []), ...cards.map(card => card.mac)]),
+    };
+}
+
+/* What the unit of systemd and the page put on the command line, in the forms that restoredConfig() makes again.
+ * The disks of these that are not in the backup have a line of their own.
  */
-export function restoredConfig(name: string, backup: BackupDetails, { bridges, keepMac }: { bridges: string[], keepMac: boolean }) {
+const KNOWN_OPTIONS = new RegExp("^(-n|--(quiet|keep-unit|register=yes|network-tap|network-user-mode|console=headless|notify-ready=no|" +
+    "cpus=\\d+|ram=\\d+[KMGT]?|grow-image=\\d+M|firmware-features=secure-boot,enrolled-keys|" +
+    "extra-drive=((raw|qcow2):)?(scsi-cd:)?/.*|load-credential=ssh\\.authorized_keys\\.root:/.*/cockpit-authorized-keys|" +
+    "(machine|image|bind|bind-ro)=.*))$");
+
+export interface RestorePlan {
+    config: VmConfig;
+    /* the paths of its disks after the first */
+    disks: string[];
+    shares: Omit<Share, "arg">[];
+    /* sentences about what it does not get */
+    leftOut: string[];
+}
+
+/* How to set up a VM like the one in a backup.  Only what the page for VMs
+ * writes itself is taken over: the rest of the command line could be anything.
+ */
+export function restoredConfig(name: string, backup: BackupDetails, host: Host, keepMac: boolean): RestorePlan {
     const settings = parseVmConfig(backup.argv);
-    const { mac, cards } = parseCards(backup.config["50-cockpit.conf"] ?? null);
+    const { first: firstMac, cards } = backupMacs(backup);
+    const { after, delay } = parseOrder(backup.config["50-cockpit.conf"] ?? null);
+    const sshKeys = backup.config["cockpit-authorized-keys"]?.trim();
     const diskSize = backup.argv.map(arg => /^--grow-image=(\d+)M$/.exec(arg)?.[1]).find(Boolean);
     const missing = new Set<string>();
     const network = (id: number) => {
         const text = backup.config[`50-cockpit-vm-${backup.name}${id == 1 ? "" : "@" + id}.network`] ?? null;
         const bridge = parseVmBridge(text);
-        if (bridge && !bridges.includes(bridge)) {
+        if (bridge && !host.bridges.includes(bridge)) {
             missing.add(bridge);
             return null;
         }
         return { bridge, vlan: parseVmVlan(text) };
     };
+    const replaced: string[] = [];
+    const address = (mac: string) => {
+        if (keepMac && validMac(mac) && !host.macs.some(used => used.mac == mac && used.name != name))
+            return mac;
+        replaced.push(mac);
+        return randomMac();
+    };
     const first = settings.network == "tap" ? network(1) : null;
+    const order = after.filter(vm => host.before.get(vm)?.has(name) === false);
+    const shares: RestorePlan["shares"] = [];
+    const notShared: string[] = [];
+    for (const { source: saved, target, readOnly } of settings.shares) {
+        const source = host.directories.get(saved);
+        // vmAddShare() refuses the others, and that would end the restore
+        if (source && validMountPoint(target) && !(readOnly && holdsVmFiles(source)) &&
+            !shares.some(other => other.target == target || (other.source == source && other.readOnly != readOnly)))
+            shares.push({ source, target, readOnly });
+        else
+            notShared.push(saved);
+    }
     const config: VmConfig = {
         ...(settings.vcpus ? { cpus: settings.vcpus } : {}),
         ...(settings.memoryTotal ? { memory: Math.round(settings.memoryTotal / 1024 ** 2) } : {}),
         ...(diskSize ? { diskSize: +diskSize } : {}),
+        ...(sshKeys ? { sshKeys } : {}),
         secureBoot: settings.secureBoot,
         // without its bridge it has no network, rather than another one
         network: settings.network == "tap" && !first ? "none" : settings.network,
         ...(first ?? {}),
-        ...(first && keepMac && mac ? { mac } : {}),
+        ...(first && firstMac ? { mac: address(firstMac) } : {}),
         cards: cards.flatMap(card => {
             const found = network(card.id);
-            return found ? [{ ...card, ...found, mac: keepMac ? card.mac : randomMac() }] : [];
+            return found ? [{ ...card, ...found, mac: address(card.mac) }] : [];
         }),
+        order: { after: order, delay: validDelay(delay) ? delay : 0 },
     };
     const disks = backup.files.filter(({ file }) => file.startsWith("disks/"))
             .map(({ file }) => `${DISKS}/${name}/${file.slice("disks/".length)}`);
-    return { config, disks, missing: [...missing], leftOut: [...backup.leftOut, ...settings.shares.map(share => share.source)] };
+    const note = (text: string, items: string[]) => items.length > 0 ? [cockpit.format(text, items.join(", "))] : [];
+    const leftOut = [
+        ...note(_("Not in this backup: $0"), backup.leftOut),
+        ...note(_("Network interfaces on bridges that virtual machines cannot join on this host: $0"), [...missing]),
+        ...note(_("MAC addresses, which are replaced with new ones: $0"), replaced),
+        ...note(_("Shared directories that this host does not have or cannot share: $0"), notShared),
+        ...note(_("Start after virtual machines that are not on this host: $0"), after.filter(vm => !host.before.has(vm))),
+        ...note(_("Start after virtual machines that already start after this one: $0"),
+                after.filter(vm => host.before.get(vm)?.has(name))),
+        ...note(_("Settings of its unit that Cockpit did not write: $0"),
+                Object.keys(backup.config).filter(file => !/^(50-cockpit\.conf|cockpit-authorized-keys|50-cockpit-vm-.*\.network)$/.test(file))),
+        ...note(_("Options of systemd-vmspawn that Cockpit does not set: $0"), backup.argv.slice(1).filter(arg => !KNOWN_OPTIONS.test(arg))),
+    ];
+    return { config, disks, shares, leftOut };
 }
 
 export const restoreUnit = (name: string) => `cockpit-machined-restore-${name}`;
@@ -221,16 +331,17 @@ export const restoreProgress = (name: string) => `/run/cockpit-machined/backup/r
 /* Make a new VM from a backup.  Its settings come first, so that it is
  * complete once its image is there, also when this page is closed meanwhile.
  */
-export async function restoreBackup(backup: Backup, details: BackupDetails, name: string, keepMac: boolean): Promise<void> {
+export async function restoreBackup(backup: Backup, { config, disks, shares }: RestorePlan, name: string, autostart: boolean): Promise<void> {
     if (!validMachineName(name))
         throw new Error(cockpit.format(_("$0 is not a valid name"), name));
-    const { config, disks } = restoredConfig(name, details, { bridges: await listVmBridges(), keepMac });
     const done = await vmConfigureAhead(name, config);
     try {
         for (const path of disks)
             await vmConfigure(name, { addDisk: { path, format: "raw" } });
+        for (const share of shares)
+            await vmAddShare({ name, image: null }, share);
         await run(["systemd-run", "--quiet", "--wait", "--pipe", "--collect", "--service-type=exec", "--expand-environment=no",
-            "--unit=" + restoreUnit(name), "--", ...program("restore", backup.id, name)], name);
+            "--unit=" + restoreUnit(name), "--", ...program("restore", backup.id, name, ...(autostart ? ["autostart"] : []))], name);
     } finally {
         await done(false);
     }

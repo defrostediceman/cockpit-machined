@@ -1301,7 +1301,7 @@ export function vmCommandLine(current: string[], config: VmConfig, keysFile: str
 /* Where a VM writes to itself, apart from its disks */
 const VM_DIRECTORIES = ["/dev", "/proc", "/run", "/sys", "/var/lib/cockpit-machined", "/var/lib/machines", "/var/lib/systemd", "/var/tmp"];
 
-const holdsVmFiles = (directory: string, image?: string | null): boolean =>
+export const holdsVmFiles = (directory: string, image?: string | null): boolean =>
     [...VM_DIRECTORIES, ...(image ? [image] : [])].some(path => (path + "/").startsWith(directory.replace(/\/*$/, "/")));
 
 /* The drop-in for the unit of a VM that makes it run this command line, with these network cards, in this order at boot */
@@ -1401,6 +1401,16 @@ async function setVmBridges(name: string, bridges: Omit<VmCard, "mac">[]): Promi
     }
 }
 
+/* The VMs that have one of these MAC addresses in their settings, each with it */
+export async function findMacs(macs: string[]): Promise<{ name: string, mac: string }[]> {
+    if (macs.length == 0)
+        return [];
+    const script = 'grep -sHoiE -e "$2" -- "$1"/systemd-vmspawn@*.service.d/*.conf || :';
+    const found = await cockpit.spawn(["sh", "-c", script, "sh", "/etc/systemd/system", macs.join("|")],
+                                      { err: "message", superuser: "require" });
+    return [...found.matchAll(/systemd-vmspawn@(.+)\.service\.d\/.*\.conf:(.+)$/gm)].map(([, name, mac]) => ({ name, mac: mac.toLowerCase() }));
+}
+
 /* Two cards with the same MAC address in one network take each other's
  * packets, and nothing says why
  */
@@ -1411,39 +1421,37 @@ async function checkMacs(name: string, macs: string[]): Promise<void> {
     const twice = macs.find((mac, index) => macs.indexOf(mac) != index);
     if (twice !== undefined)
         throw new Error(cockpit.format(_("Two network interfaces cannot have the same MAC address $0"), twice));
-    if (macs.length == 0)
-        return;
-    const script = 'grep -sHoiE -e "$2" -- "$1"/systemd-vmspawn@*.service.d/*.conf || :';
-    const found = await cockpit.spawn(["sh", "-c", script, "sh", "/etc/systemd/system", macs.join("|")],
-                                      { err: "message", superuser: "require" });
-    const [, other, mac] = [...found.matchAll(/systemd-vmspawn@(.+)\.service\.d\/.*\.conf:(.+)$/gm)].find(match => match[1] != name) ?? [];
-    if (mac)
-        throw new Error(cockpit.format(_("The virtual machine $0 already has the MAC address $1"), other, mac));
+    const other = (await findMacs(macs)).find(found => found.name != name);
+    if (other)
+        throw new Error(cockpit.format(_("The virtual machine $0 already has the MAC address $1"), other.name, other.mac));
 }
 
-/* When VMs wait for each other in a circle, systemd leaves one of them out at
- * boot.  This asks systemd, which also knows what is ordered by hand.
- */
+/* A VM and all that start before it.  This asks systemd, which also knows what is ordered by hand. */
+export async function vmsUpTo(name: string): Promise<Set<string>> {
+    // grows while it is walked through
+    const before = new Set([name]);
+    for (const other of before) {
+        vmsOfUnits(await getUnitProperty("system", runnerUnit("vmspawn", other), "After", "Unit") as string[])
+                .forEach(vm => before.add(vm));
+    }
+    return before;
+}
+
+/* When VMs wait for each other in a circle, systemd leaves one of them out at boot */
 async function checkOrder(name: string, { after, delay }: StartOrder): Promise<void> {
     after.forEach(checkName);
     if (!validDelay(delay))
         throw new Error(cockpit.format(_("$0 is not a valid delay"), delay));
     for (const first of after) {
-        // grows while it is walked through
-        const before = new Set([first]);
-        for (const other of before) {
-            if (other == name)
-                throw new Error(cockpit.format(_("$0 cannot start after $1, because $1 already starts after $0"), name, first));
-            vmsOfUnits(await getUnitProperty("system", runnerUnit("vmspawn", other), "After", "Unit") as string[])
-                    .forEach(vm => before.add(vm));
-        }
+        if ((await vmsUpTo(first)).has(name))
+            throw new Error(cockpit.format(_("$0 cannot start after $1, because $1 already starts after $0"), name, first));
     }
 }
 
 /* Is there an image of this name in /var/lib/machines, of any kind? */
 const IMAGE_EXISTS = 'cd "$2" || exit 1; for f in "$1" "$1.raw" "$1.mstack" ".#$1"*; do [ ! -e "$f" ] || exit 0; done; exit 1';
 
-const imageExists = (name: string) =>
+export const imageExists = (name: string) =>
     cockpit.spawn(["sh", "-c", IMAGE_EXISTS, "sh", name, "/var/lib/machines"], { err: "ignore", superuser: "require" })
             .then(() => true, () => false);
 
@@ -1830,12 +1838,16 @@ export async function vmAddFirstLogin(name: string, user: string, hash: string, 
 export const validMountPoint = (path: string): boolean =>
     /^(\/[^/]+)+$/.test(path) && !path.split("/").some(part => part == "." || part == "..") && !hasControlCharacters(path);
 
+/* Where a directory of the host is, without links and "..", which systemd does not take */
+export async function realDirectory(path: string): Promise<string> {
+    checkPath(path);
+    return (await cockpit.spawn(["sh", "-ec", 'test -d "$1"; realpath -e -- "$1"', "sh", path], { err: "message", superuser: "require" })
+            .catch(() => { throw new Error(cockpit.format(_("$0 is not a directory on the host"), path)) })).trimEnd();
+}
+
 /* Share a directory of the host with a VM, from its next start on */
 export async function vmAddShare(machine: Pick<Machine, "name" | "image">, share: Omit<Share, "arg">): Promise<void> {
-    checkPath(share.source);
-    // without links and "..", which systemd does not take
-    const source = (await cockpit.spawn(["sh", "-ec", 'test -d "$1"; realpath -e -- "$1"', "sh", share.source], { err: "message", superuser: "require" })
-            .catch(() => { throw new Error(cockpit.format(_("$0 is not a directory on the host"), share.source)) })).trimEnd();
+    const source = await realDirectory(share.source);
     const { shares } = await getVmSettings({ connectionName: "system", name: machine.name });
     if (shares.some(other => other.target == share.target))
         throw new Error(cockpit.format(_("Another directory is already mounted at $0"), share.target));
@@ -2018,6 +2030,21 @@ export function vmTapName(name: string, id = 1): string {
     const hash = siphash24(new TextEncoder().encode(full), new Uint8Array(IFNAME_HASH_KEY));
     return full.slice(0, IFNAME_MAX - 4) +
         [18n, 12n, 6n, 0n].map(shift => BASE64URL[Number((hash >> shift) & 63n)]).join("");
+}
+
+const MAC_HASH_KEY = [0x01, 0xd0, 0xc6, 0x4c, 0x2b, 0xdf, 0x24, 0xfb, 0xc0, 0xf8, 0xb2, 0x09, 0x7d, 0x59, 0xb2, 0x93];
+
+/* The MAC address that systemd-vmspawn gives a VM that has none set: a hash
+ * of the machine ID of the host and the name of the VM, as net_generate_mac()
+ * of systemd makes it.
+ */
+export function vmDefaultMac(machineId: string, name: string): string {
+    const id = (machineId.match(/../g) ?? []).map(byte => parseInt(byte, 16));
+    const hash = siphash24(new Uint8Array([...id, ...new TextEncoder().encode(name)]), new Uint8Array(MAC_HASH_KEY));
+    const bytes = [0n, 8n, 16n, 24n, 32n, 40n].map(shift => Number((hash >> shift) & 0xffn));
+    // an address of a single card, and not one of a manufacturer
+    bytes[0] = (bytes[0] & 0xfe) | 0x02;
+    return bytes.map(byte => byte.toString(16).padStart(2, "0")).join(":");
 }
 
 /* The tap interface of a VM among the interfaces of the host, null when it

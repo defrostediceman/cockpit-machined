@@ -929,7 +929,9 @@ vm-check *args:
         page tsnap.mjs running
         page talp2.mjs shut-down
         backup off
+        vm 'systemctl -q enable systemd-vmspawn@cmtest-alp' < /dev/null
         page tbackups.mjs "setup missing run restore"
+        host "cmtest-rst starts at boot, as chosen" 'systemctl -q is-enabled systemd-vmspawn@cmtest-rst && systemctl -q disable systemd-vmspawn@cmtest-alp systemd-vmspawn@cmtest-rst'
         host "cmtest-rst has the disks and the settings of cmtest-alp" 'cd /var/lib && cmp machines/cmtest-alp.raw machines/cmtest-rst.raw && cmp cockpit-machined/disks/cmtest-{alp,rst}/disk1.raw && d=/etc/systemd/system/systemd-vmspawn@cmtest &&
             diff <(sed "s/cmtest-alp/cmtest-rst/g; /^Environment=SYSTEMD_VMSPAWN_NETWORK_MAC/d" $d-alp.service.d/50-cockpit.conf) <(sed "/^Environment=SYSTEMD_VMSPAWN_NETWORK_MAC/d" $d-rst.service.d/50-cockpit.conf)'
         page tbackups.mjs "delete off"

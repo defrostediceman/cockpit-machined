@@ -18,10 +18,10 @@ import { FormHelper } from 'cockpit-components-form-helper.jsx';
 import * as timeformat from 'timeformat';
 
 import { errorMessage } from '../helpers';
-import { listVmBridges, validMachineName } from '../machinedApi/engine';
+import { validMachineName } from '../machinedApi/engine';
 import {
-    type Backup, type BackupDetails, type Settings, type Status,
-    DAYS, deleteBackup, guestName, newPassword, readBackup, recoverySheet, restoreBackup, restoreProgress, restoredConfig, saveSettings, turnOff,
+    type Backup, type BackupDetails, type Host, type Settings, type Status,
+    DAYS, deleteBackup, guestName, newPassword, readBackup, readHost, recoverySheet, restoreBackup, restoreProgress, restoredConfig, saveSettings, turnOff,
 } from '../machinedApi/backups';
 import { ActionDialog } from '../components/machine/vmDeviceDialogs.jsx';
 
@@ -149,16 +149,20 @@ export const DeleteBackupDialog = ({ backup, onDone }: { backup: Backup, onDone:
 
 export const RestoreDialog = ({ backup, guests, onDone }: { backup: Backup, guests: string[], onDone: () => void }) => {
     const original = guestName(backup.guest);
-    const isThere = guests.includes(backup.guest);
-    const [name, setName] = useState(isThere ? original + "-restored" : original);
+    const isBackedUp = guests.includes(backup.guest);
+    const [name, setName] = useState(isBackedUp ? original + "-restored" : original);
     const [details, setDetails] = useState<BackupDetails | null>(null);
-    const [bridges, setBridges] = useState<string[]>([]);
+    const [host, setHost] = useState<Host | null>(null);
+    // null until they are changed
+    const [autostart, setAutostart] = useState<boolean | null>(null);
+    const [share, setShare] = useState<boolean | null>(null);
     const [problem, setProblem] = useState<string | null>(null);
     const [percent, setPercent] = useState<number | null>(null);
 
     useEffect(() => {
-        Promise.all([readBackup(backup.id), listVmBridges()])
-                .then(([found, there]) => { setBridges(there); setDetails(found) }, ex => setProblem(errorMessage(ex)));
+        readBackup(backup.id)
+                .then(async found => { setHost(await readHost(found)); setDetails(found) })
+                .catch(ex => setProblem(errorMessage(ex)));
     }, [backup.id]);
 
     useEffect(() => {
@@ -167,28 +171,45 @@ export const RestoreDialog = ({ backup, guests, onDone }: { backup: Backup, gues
         return () => file.close();
     }, [name]);
 
-    const taken = guests.includes("vm-" + name);
+    const isThere = isBackedUp || !!host?.hasOriginal;
+    const taken = guests.includes("vm-" + name) || (isThere && name == original);
     // two with the same address must not be in one network
-    const keepMac = !isThere;
-    const plan = details && restoredConfig(name, details, { bridges, keepMac });
+    const plan = details && host && restoredConfig(name, details, host, !isThere);
+    const isFromHere = details?.machineId == host?.machineId;
+    const isOnlyOne = !isThere && isFromHere;
+    const starts = !!details?.autostart && (autostart ?? isOnlyOne);
+    const shares = share ?? isOnlyOne;
     return (
         <ActionDialog id="backups-restore" title={cockpit.format(_("Restore $0"), original)}
-                      failure={_("The backup could not be restored")} actionLabel={_("Restore")}
+                      failure={_("The restore was not completed")} actionLabel={_("Restore")}
                       problem={!plan || taken || !validMachineName(name)} onDone={onDone}
-                      action={() => restoreBackup(backup, details!, name, keepMac)}>
+                      action={() => restoreBackup(backup, { ...plan!, shares: shares ? plan!.shares : [] }, name, starts)}>
             {problem && <Alert variant="danger" isInline title={_("The backup could not be read")}>{problem}</Alert>}
-            <p>{cockpit.format(_("Creates a new virtual machine from the backup of $0. It is not started, and does not start at boot until you turn that on."), timeformat.dateTime(backup.time))}</p>
+            <p>{cockpit.format(_("Creates a new virtual machine from the backup of $0. It is not started."), timeformat.dateTime(backup.time))}</p>
             <FormGroup label={_("Name")} fieldId="backups-restore-name">
                 <TextInput id="backups-restore-name" value={name} isDisabled={percent !== null} onChange={(_ev, value) => setName(value)} />
                 <FormHelper helperTextInvalid={taken ? _("This name is in use") : null} />
             </FormGroup>
-            {plan && plan.missing.length > 0 &&
-                <Alert variant="warning" isInline title={_("Some network interfaces are left out")}>
-                    {cockpit.format(_("This host has no bridge $0 that a virtual machine can join."), plan.missing.join(", "))}
+            {plan && !isThere && !isFromHere && (plan.config.mac || !!plan.config.cards?.length) &&
+                <Alert id="backups-restore-elsewhere" variant="warning" isInline title={_("This backup is of another host")}>
+                    {cockpit.format(_("$0 can still be running there. The new virtual machine has the same MAC addresses, so both must not run in one network."), original)}
                 </Alert>}
+            {details?.autostart &&
+                <Checkbox id="backups-restore-autostart" label={_("Start when the host boots")} isChecked={starts} isDisabled={percent !== null}
+                          onChange={(_ev, checked) => setAutostart(checked)}
+                          description={isThere
+                              ? cockpit.format(_("$0 is still on this host, and both would run after the next boot."), original)
+                              : isFromHere
+                                  ? cockpit.format(_("$0 started at boot when it was backed up."), original)
+                                  : cockpit.format(_("$0 can still be running on another host."), original)} />}
+            {plan && plan.shares.length > 0 &&
+                <Checkbox id="backups-restore-shares" label={_("Give it access to these directories of this host")} isChecked={shares} isDisabled={percent !== null}
+                          onChange={(_ev, checked) => setShare(checked)}
+                          description={plan.shares.map(({ source, target, readOnly }) =>
+                              <div key={target}>{source} ({readOnly ? _("read-only") : _("writeable")})</div>)} />}
             {plan && plan.leftOut.length > 0 &&
-                <Alert id="backups-restore-left-out" variant="warning" isInline title={_("Not in this backup")}>
-                    {plan.leftOut.map(path => <div key={path}>{path}</div>)}
+                <Alert id="backups-restore-left-out" variant="warning" isInline title={_("Not everything is restored")}>
+                    {plan.leftOut.map(text => <div key={text}>{text}</div>)}
                 </Alert>}
             {percent !== null && <Progress id="backups-restore-progress" aria-label={_("Restoring")} value={percent} />}
         </ActionDialog>

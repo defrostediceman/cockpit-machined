@@ -8,10 +8,10 @@ Nothing happens until it is set up. The work is done by a program,
 ## What a backup has
 
 - The image of the VM, its EFI variables, the state of its TPM, the disks that
-  the "Virtual machines" page made for it, and its settings.
+  the "Virtual machines" page made for it, and its settings, with its start at
+  boot, its start order and its SSH keys.
 - Disks from elsewhere and block devices are not included. The page names them.
-  ISO files and shared directories are not included either.
-- A restored VM does not start at boot and has no start order until you set them.
+  ISO files and what is in shared directories are not included either.
 - Virtual machines [in other units](vmspawn.md#virtual-machines-in-other-units),
   or with another image than `/var/lib/machines/NAME.raw`, are not backed up.
 
@@ -31,13 +31,32 @@ follow within seconds.
 ## Restore
 
 **Restore** makes a new virtual machine from a backup and never replaces one.
-It gets the CPUs, memory, disks, Secure Boot setting and network of the backup.
+It gets the CPUs, memory, disks, Secure Boot setting, network, SSH keys, start
+order and shared directories of the backup. The dialog names all that this host
+cannot give it, before anything is restored.
 
-- While the original is on this host, the new one has another name and other MAC
-  addresses. Without the original it keeps those that were set.
-- An interface on a bridge that this host lacks is left out.
-- Shared directories, ISO files, disks from elsewhere and other options of a
-  unit are not set up again. The dialog names what is missing.
+- **MAC addresses:** While the original is on this host, the new one has another
+  name and other MAC addresses. Without the original it keeps them, also one
+  that `systemd-vmspawn` made up: that depends on the host and the name, so it is
+  now set for the VM. An address that another VM of this host has is replaced.
+  When the backup is of another host, the original can still be running there
+  with the same addresses. The dialog says so.
+- **Network:** An interface on a bridge that this host lacks is left out.
+- **Shared directories** are shared again when this host has them, and virtiofsd.
+  The VM would not start without them. The dialog lists them, with the access that
+  the VM gets, and can leave them out. They are off at first while the original is
+  on this host, or when the backup is of another host, as the VM works on what is
+  in them now. That is not part of the backup.
+- **Start order:** Only VMs that are on this host count, and none that already
+  starts after this one. To keep the order, restore the VMs that start first
+  before the others.
+- **Start at boot:** When the original started at boot, the dialog offers it. It
+  is off at first while the original is on this host, or when the backup is of
+  another host, as two VMs with the same system and addresses could run. It is
+  turned on once the disks are there, also when the page is closed by then.
+- ISO files and disks from elsewhere are not attached again. Drop-ins that you
+  wrote and other options of `systemd-vmspawn` are not taken over, except for a
+  MAC address in a drop-in. They are in the output of `show ID`, see below.
 - The page also lists what other hosts have in the same place, so a new host can
   take over the virtual machines of a lost one.
 
@@ -86,6 +105,7 @@ b=/usr/libexec/cockpit-machined-backup
 sudo $b start              # back up now, or: start vm-web
 sudo $b status             # settings, results and progress
 sudo $b list               # all backups
+sudo $b show ID            # what is known of a VM, with its settings
 sudo $b restore ID web2    # as the disks of a new VM
 sudo $b forget ID          # delete a backup
 sudo $b off                # forget the settings; the backups stay
@@ -99,7 +119,7 @@ sudo $b off                # forget the settings; the backups stay
   data is read back and checked.
 - `restore` never replaces a VM. It puts the disks in the places of a new one,
   which starts with the default settings. Those of the old one are in the
-  output of `show ID`.
+  output of `show ID`. `restore ID web2 autostart` also makes it start at boot.
 
 ## Restore without this program
 
