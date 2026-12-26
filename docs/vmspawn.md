@@ -20,7 +20,8 @@ The "Virtual machines" page runs disk images with
 - Makes raw disks larger, and takes and restores
   [snapshots](#snapshots) while the VM is shut off.
 - Switches networking between a tap interface on the host, a bridge of the
-  host, QEMU user networking, and none.
+  host, QEMU user networking, and none. Sets the MAC address, and adds more
+  [interfaces](#networks).
 - Opens VNC and serial consoles, and ejects the CD.
 - Opens the consoles of VMs that
   [spawnah](https://github.com/defrostediceman/spawnah) runs, from
@@ -90,7 +91,7 @@ TPM, and the disks that this page made for it. Restoring puts all of them back.
 | `/var/lib/cockpit-machined` | New disks and cloud-init seeds |
 | `/var/lib/cockpit-machined/snapshots/NAME` | Snapshots |
 | `/etc/systemd/system/systemd-vmspawn@NAME.service.d` | Settings of a VM |
-| `/etc/systemd/network/50-cockpit-vm-NAME.network` | Bridge of a VM |
+| `/etc/systemd/network/50-cockpit-vm-NAME.network`, `50-cockpit-vm-NAME@2.network` | Bridges of a VM |
 
 ## Networks
 
@@ -104,15 +105,28 @@ TPM, and the disks that this page made for it. Restoring puts all of them back.
   VM puts `vt-NAME` into the bridge. Its name sorts before
   `80-vm-vt.network` and before files that leave `vt-*` unmanaged, such as
   `50-vm-vt-unmanaged.network`.
+- **MAC address:** by default systemd-vmspawn derives it from the host and the
+  name of the VM. Set one with **Edit**, for example for a reservation on a
+  DHCP server. The page refuses an address that is set for another of its VMs.
+  It does not know the ones that systemd-vmspawn derives.
+- **More interfaces:** up to eight, each a tap interface or on a bridge. QEMU
+  makes those after the first as `vt-NAME+2`, `vt-NAME+3` and so on. The guest
+  sees them after the first one, in that order. Where the guest names
+  interfaces by their place, such as `enp10s0`, adding a disk can change the
+  names, so match them by MAC address there.
+- A clone has as many interfaces in the same networks, with other addresses.
+- Changes to interfaces take effect when the VM is started again, except for the
+  bridge, which changes at once.
 - Containers join the same bridges with "Private, with a link to bridge" on
   the Containers page, so VMs and containers can share one network.
 
 ## Not done yet
 
-- The send key menu, storage pools, networks, more than one network
-  interface, snapshots of a running VM, and migration.
-- Consoles rely on `SYSTEMD_VMSPAWN_QEMU_EXTRA`, which systemd does not
-  document. A systemd update may break them.
+- The send key menu, storage pools, networks, snapshots of a running VM, and
+  migration.
+- Consoles and additional network interfaces rely on
+  `SYSTEMD_VMSPAWN_QEMU_EXTRA`, an environment variable for developers. A
+  systemd update may break them.
 - Importing a disk runs `systemd-import` as root directly, because Fedora's
   SELinux policy stops systemd-importd from running it.
 - Fedora cloud images only download with verification set to "None".

@@ -19,6 +19,7 @@ import type { ConnectionInfo, ConnectionName, Consoles, GuestUnit, ImageInfo, Ma
 import { errorMessage, errorName, isVm, logDebug } from '../helpers';
 import { call, get, getAll, known, machined, num, str, systemd } from './client';
 import { forceStopUnit, guestRank, guestUnitOf, guestUsesImage, isMachineScope, listGuestUnits, restartUnit, stopUnit } from './guestunits';
+import { type VmCard, cardArgs, macSetting, parseCards, randomMac, validMac } from './vmcards';
 import { GONE, NO_REACTION, STILL_ACTIVE, cancelVmPower, runVmPower } from './vmpower';
 import { ownsImage, vmSnapshotsForget } from './vmstorage';
 
@@ -62,6 +63,16 @@ export interface ExtraDisk {
  */
 export type VmNetwork = "tap" | "user" | "none";
 
+export interface VmCards {
+    /* of the first card, which is there unless "network" is "none": its
+     * bridge and its MAC address, null for the one that systemd-vmspawn gives it
+     */
+    bridge: string | null;
+    mac: string | null;
+    /* the others, by their number */
+    cards: VmCard[];
+}
+
 /* The bridges of the host, from the kernel */
 export const validBridgeName = (name: string) => /^[A-Za-z0-9][A-Za-z0-9_.-]{0,14}$/.test(name);
 
@@ -75,15 +86,17 @@ export async function listBridges(): Promise<string[]> {
  * systemd for the tap interfaces of VMs, 80-vm-vt.network, and before files
  * that leave them alone, such as "50-vm-vt-unmanaged.network".
  */
-const vmNetworkFile = (name: string) => `/etc/systemd/network/50-cockpit-vm-${name}.network`;
+const vmNetworkFiles = (name: string) => `/etc/systemd/network/50-cockpit-vm-${name}`;
+// no machine has an "@" in its name
+const vmNetworkFile = (name: string, id = 1) => vmNetworkFiles(name) + (id == 1 ? "" : "@" + id) + ".network";
 
-export function vmNetworkFileContent(name: string, bridge: string): string {
+export function vmNetworkFileContent(name: string, bridge: string, id = 1): string {
     if (!validBridgeName(bridge))
         throw new Error(cockpit.format(_("$0 is not a valid bridge name"), JSON.stringify(bridge)));
     return [
         `# The network of the virtual machine ${name}, written by cockpit-machined`,
         "[Match]",
-        `Name=${vmTapName(name)}`,
+        `Name=${vmTapName(name, id)}`,
         "",
         "[Link]",
         "RequiredForOnline=no",
@@ -284,13 +297,23 @@ async function getUnitArgv(connectionName: ConnectionName, unit: string): Promis
 }
 
 /* What a VM has configured, which a running one might not have yet */
-export async function getVmSettings(machine: Pick<Machine, "connectionName" | "name" | "guest">): Promise<ReturnType<typeof parseVmConfig> & { bridge: string | null }> {
+export async function getVmSettings(machine: Pick<Machine, "connectionName" | "name" | "guest">): Promise<ReturnType<typeof parseVmConfig> & VmCards> {
     const settings = parseVmConfig(machine.guest?.argv ?? await getUnitArgv(machine.connectionName, runnerUnit("vmspawn", machine.name)));
-    const bridge = machine.connectionName == "system" && !machine.guest && settings.network == "tap" && validMachineName(machine.name)
-        ? parseVmBridge(await cockpit.file(vmNetworkFile(machine.name)).read()
-                .catch((ex: unknown) => { logDebug("no network file of", machine.name, ex); return null }))
-        : null;
-    return { ...settings, bridge };
+    if (machine.connectionName != "system" || machine.guest || !validMachineName(machine.name))
+        return { ...settings, bridge: null, mac: null, cards: [] };
+
+    // with a strict umask only root can read them, and taking that for "none" would lose them at the next change
+    const read = (path: string) => cockpit.file(path, { superuser: "try" }).read()
+            .catch((ex: unknown) => { logDebug("could not read", path, ex); return null });
+    const bridge = async (id: number) => parseVmBridge(await read(vmNetworkFile(machine.name, id)));
+    const { mac, cards } = parseCards(await read(vmConfigDir(machine.name) + CONFIG_FILE));
+    const tap = settings.network == "tap";
+    return {
+        ...settings,
+        bridge: tap ? await bridge(1) : null,
+        mac: tap ? mac : null,
+        cards: await Promise.all(cards.map(async card => ({ ...card, bridge: await bridge(card.id) }))),
+    };
 }
 
 /* What a running VM was started with */
@@ -905,13 +928,15 @@ export async function imageClone(machine: Machine, newName: string): Promise<voi
     // an older systemd runs the copy as it runs the original, without a configuration of this page
     if (machine.connectionName == "system" && canConfigureVms(systemVersion)) {
         try {
-            const { vcpus, memoryTotal, network, bridge } = await getVmSettings(machine);
+            const { vcpus, memoryTotal, network, bridge, cards } = await getVmSettings(machine);
             await vmConfigure(newName, {
                 ...(vcpus ? { cpus: vcpus } : {}),
                 ...(memoryTotal ? { memory: Math.round(memoryTotal / 1024 ** 2) } : {}),
                 // a VM without a network must not get a copy with one
                 network,
                 bridge,
+                // in the same networks, but with MAC addresses of its own
+                cards: cards.map(card => ({ ...card, mac: randomMac() })),
             }, true);
         } catch (ex) {
             // no copy is better than one with other settings than its original
@@ -1095,6 +1120,10 @@ export interface VmConfig {
     network?: VmNetwork;
     /* the bridge of the host for a tap interface; none when not given */
     bridge?: string | null;
+    /* the MAC address for a tap interface; null for that of systemd-vmspawn */
+    mac?: string | null;
+    /* all network cards after the first */
+    cards?: VmCard[];
 }
 
 /* Where QEMU listens; only root can get there */
@@ -1170,8 +1199,8 @@ export function vmCommandLine(current: string[], config: VmConfig, keysFile: str
     return argv;
 }
 
-/* The drop-in for the unit of a VM that makes it run this command line */
-export function vmDropin(name: string, argv: string[]): string {
+/* The drop-in for the unit of a VM that makes it run this command line, with these network cards */
+export function vmDropin(name: string, argv: string[], { mac, cards }: ReturnType<typeof parseCards> = { mac: null, cards: [] }): string {
     const qemu = [
         `-vnc unix:${vmSocket(name, "vnc")}`,
         "-device virtio-vga",
@@ -1179,6 +1208,7 @@ export function vmDropin(name: string, argv: string[]): string {
         "-device qemu-xhci,id=cockpit-usb -device usb-tablet,bus=cockpit-usb.0",
         `-chardev socket,id=cockpit-serial,path=${vmSocket(name, "serial")},server=on,wait=off`,
         "-device virtio-serial-pci,id=cockpit-vs -device virtconsole,bus=cockpit-vs.0,chardev=cockpit-serial",
+        ...cardArgs(cards, id => vmTapName(name, id)),
     ];
 
     // The unit lets its processes open only a few devices, and
@@ -1193,6 +1223,7 @@ export function vmDropin(name: string, argv: string[]): string {
         `RuntimeDirectory=cockpit-vm-${name}`,
         "RuntimeDirectoryMode=0700",
         `Environment="SYSTEMD_VMSPAWN_QEMU_EXTRA=${qemu.join(" ")}"`,
+        ...(mac ? [macSetting(mac)] : []),
         ...devices.map(path => `DeviceAllow=${quoteWord(path, false)} rw`),
         "ExecStart=",
         "ExecStart=" + argv.map(quoteArg).join(" "),
@@ -1202,21 +1233,47 @@ export function vmDropin(name: string, argv: string[]): string {
 /* Remove what this page wrote for the unit of a VM */
 async function vmForget(name: string): Promise<void> {
     const script = 'rm -f "$1$2" "$1$3"; test ! -d "$1" || rmdir --ignore-fail-on-non-empty "$1"; systemctl daemon-reload; ' +
-        'if [ -e "$4" ]; then rm -f "$4"; networkctl reload || :; fi';
-    await cockpit.spawn(["sh", "-ec", script, "sh", vmConfigDir(name), CONFIG_FILE, KEYS_FILE, vmNetworkFile(name)],
+        'networks=0; for f in "$4.network" "$4@"*.network; do if [ -e "$f" ]; then rm -f "$f"; networks=1; fi; done; ' +
+        '[ $networks = 0 ] || networkctl reload || :';
+    await cockpit.spawn(["sh", "-ec", script, "sh", vmConfigDir(name), CONFIG_FILE, KEYS_FILE, vmNetworkFiles(name)],
                         { err: "message", superuser: "require" });
 }
 
-/* Put the tap interface of a VM into a bridge, or take it out */
-async function setVmBridge(name: string, bridge: string | null): Promise<void> {
-    const file = cockpit.file(vmNetworkFile(name), { superuser: "require" });
-    const content = bridge === null ? null : vmNetworkFileContent(name, bridge);
-    if (await file.read() === content)
-        return;
-    await file.replace(content);
+/* Put the tap interfaces of a VM into these bridges, by the number of the card, or take them out */
+async function setVmBridges(name: string, bridges: [number, string | null][]): Promise<void> {
+    let changed = false;
+    for (const [id, bridge] of bridges) {
+        const file = cockpit.file(vmNetworkFile(name, id), { superuser: "require" });
+        const content = bridge === null ? null : vmNetworkFileContent(name, bridge, id);
+        if (await file.read() === content)
+            continue;
+        await file.replace(content);
+        changed = true;
+    }
     // a host without systemd-networkd has nothing to reload
-    await cockpit.spawn(["networkctl", "reload"], { err: "message", superuser: "require" })
-            .catch((ex: unknown) => logDebug("networkctl reload failed", ex));
+    if (changed)
+        await cockpit.spawn(["networkctl", "reload"], { err: "message", superuser: "require" })
+                .catch((ex: unknown) => logDebug("networkctl reload failed", ex));
+}
+
+/* Two cards with the same MAC address in one network take each other's
+ * packets, and nothing says why
+ */
+async function checkMacs(name: string, macs: string[]): Promise<void> {
+    const bad = macs.find(mac => !validMac(mac));
+    if (bad !== undefined)
+        throw new Error(cockpit.format(_("$0 is not a valid MAC address"), bad));
+    const twice = macs.find((mac, index) => macs.indexOf(mac) != index);
+    if (twice !== undefined)
+        throw new Error(cockpit.format(_("Two network interfaces cannot have the same MAC address $0"), twice));
+    if (macs.length == 0)
+        return;
+    const script = 'for f in "$1"/systemd-vmspawn@*.service.d/*.conf; do case $f in "$2"/*) ;; *) grep -sHoiE "$3" -- "$f" || :;; esac; done';
+    const found = await cockpit.spawn(["sh", "-c", script, "sh", "/etc/systemd/system", vmConfigDir(name), macs.join("|")],
+                                      { err: "message", superuser: "require" });
+    const [, other, mac] = /systemd-vmspawn@(.+)\.service\.d\/[^/]*:((?:[0-9a-f]{2}:){5}[0-9a-f]{2})$/im.exec(found) ?? [];
+    if (mac)
+        throw new Error(cockpit.format(_("The virtual machine $0 already has the MAC address $1"), other, mac));
 }
 
 /* Is there an image of this name in /var/lib/machines, of any kind? */
@@ -1275,13 +1332,20 @@ export async function vmConfigure(name: string, config: VmConfig, fresh: boolean
     if (fresh)
         await vmForget(name);
     const argv = vmCommandLine(await getUnitArgv("system", runnerUnit("vmspawn", name)), config, dir + KEYS_FILE);
+    const previous = await cockpit.file(dir + CONFIG_FILE, { superuser: "require" }).read();
+    const before = parseCards(previous);
+    const after = {
+        mac: config.mac !== undefined ? config.mac : before.mac,
+        cards: config.cards ?? before.cards,
+    };
+    if (config.mac || config.cards)
+        await checkMacs(name, [...(after.mac ? [after.mac] : []), ...after.cards.map(card => card.mac)]);
     // this refuses what cannot be written, before anything is
-    const dropin = vmDropin(name, argv);
+    const dropin = vmDropin(name, argv, after);
 
     await cockpit.spawn(["mkdir", "-p", dir], { err: "message", superuser: "require" });
     if (config.sshKeys)
         await replace(dir + KEYS_FILE, config.sshKeys + "\n");
-    const previous = await cockpit.file(dir + CONFIG_FILE, { superuser: "require" }).read();
     await replace(dir + CONFIG_FILE, dropin);
     const reload = () => cockpit.spawn(["systemctl", "daemon-reload"], { err: "message", superuser: "require" });
     try {
@@ -1299,8 +1363,12 @@ export async function vmConfigure(name: string, config: VmConfig, fresh: boolean
         }
         throw Object.assign(new Error(errorMessage(ex)), { unitRestored: restored });
     }
-    if (config.network !== undefined)
-        await setVmBridge(name, config.network == "tap" ? config.bridge ?? null : null);
+    const { cards } = config;
+    await setVmBridges(name, [
+        ...(config.network !== undefined ? [[1, config.network == "tap" ? config.bridge ?? null : null] as [number, string | null]] : []),
+        ...(cards ? before.cards.filter(old => !cards.some(card => card.id == old.id)).map(old => [old.id, null] as [number, null]) : []),
+        ...(cards ?? []).map(card => [card.id, card.bridge] as [number, string | null]),
+    ]);
 }
 
 /* Disks that this page makes for a VM.  Not in /var/lib/machines, where
@@ -1716,8 +1784,9 @@ const BASE64URL = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz012345678
  * kernel keeps its first 11 characters and gets four more from a hash of
  * all of it, as net_shorten_ifname() of systemd does it.
  */
-export function vmTapName(name: string): string {
-    const full = "vt-" + name;
+export function vmTapName(name: string, id = 1): string {
+    // no machine has a "+" in its name
+    const full = "vt-" + name + (id == 1 ? "" : "+" + id);
     if (full.length <= IFNAME_MAX)
         return full;
     const hash = siphash24(new TextEncoder().encode(full), new Uint8Array(IFNAME_HASH_KEY));
@@ -1730,8 +1799,8 @@ export function vmTapName(name: string): string {
  * none.  Only the exact name counts; the interface of another VM can start
  * with the same characters.
  */
-export function findVmTap(name: string, interfaces: string[]): string | null {
-    const tap = vmTapName(name);
+export function findVmTap(name: string, interfaces: string[], id = 1): string | null {
+    const tap = vmTapName(name, id);
     return interfaces.includes(tap) ? tap : null;
 }
 
@@ -1743,32 +1812,43 @@ export interface VmLink {
     neighbors: Neighbor[];
 }
 
-/* The interface of a VM on the host and the addresses of the VM, as seen
- * from the host; machined only knows those of containers.  The interface of
- * the VM might be in a bridge, and then the addresses are on that.
+/* The interfaces of a VM on the host, by the numbers of its cards, and the
+ * addresses of the VM, as seen from the host; machined only knows those of
+ * containers.  An interface might be in a bridge, and then the addresses are
+ * on that.
  *
  * A guest that has not talked to the host yet is not among the neighbors, so
  * also look at the leases of the DHCP servers of systemd-networkd.
  */
-export async function getVmNeighbors(machine: Machine): Promise<VmLink> {
+export async function getVmLinks(machine: Machine, ids: number[]): Promise<VmLink[]> {
     const query = async (fallback: string, ...argv: string[]) =>
         JSON.parse(await cockpit.spawn(argv, { err: "ignore" }).catch(() => "") || fallback);
 
     const links: { ifname: string, operstate?: string }[] = await query("[]", "ip", "-json", "link", "show");
-    const dev = findVmTap(machine.name, links.map(link => link.ifname));
-    if (!dev)
-        return { dev: null, state: null, neighbors: [] };
+    const devs = ids.map(id => findVmTap(machine.name, links.map(link => link.ifname), id));
+    if (!devs.some(dev => dev))
+        return devs.map(() => ({ dev: null, state: null, neighbors: [] }));
 
-    interface Lease { Address?: number[], AddressString?: string, HardwareAddress?: number[], ExpirationUSec?: number, ExpirationRealtimeUSec?: number }
-    const [fdb, neighbors, networkd]: [
-        { mac: string, state?: string }[],
-        { dst: string, dev: string, lladdr?: string, state?: string[] }[],
-        { Interfaces?: { Name?: string, DHCPServer?: { Leases?: Lease[] } }[] },
-    ] = await Promise.all([
-        query("[]", "bridge", "-json", "fdb", "show", "dev", dev),
+    const [neighbors, networkd, ...fdbs] = await Promise.all([
         query("[]", "ip", "-json", "neighbor", "show"),
         query("{}", "networkctl", "status", "--json=short"),
+        ...devs.map(dev => dev ? query("[]", "bridge", "-json", "fdb", "show", "dev", dev) : []),
     ]);
+    return devs.map((dev, index) => ({
+        dev,
+        state: links.find(link => link.ifname == dev)?.operstate ?? null,
+        neighbors: dev ? findNeighbors(dev, fdbs[index], neighbors, networkd) : [],
+    }));
+}
+
+interface Lease { Address?: number[], AddressString?: string, HardwareAddress?: number[], ExpirationUSec?: number, ExpirationRealtimeUSec?: number }
+
+function findNeighbors(
+    dev: string,
+    fdb: { mac: string, state?: string }[],
+    neighbors: { dst: string, dev: string, lladdr?: string, state?: string[] }[],
+    networkd: { Interfaces?: { Name?: string, DHCPServer?: { Leases?: Lease[] } }[] },
+): Neighbor[] {
     const macs = fdb.filter(entry => entry.state != "permanent").map(entry => entry.mac);
     // an address that did not answer is none
     const dead = (n: { state?: string[] }) => n.state?.some(state => state == "FAILED" || state == "INCOMPLETE");
@@ -1806,7 +1886,7 @@ export async function getVmNeighbors(machine: Machine): Promise<VmLink> {
         if (!current.some(n => n.ip == ip))
             current.push({ ip, mac });
     }
-    return { dev, state: links.find(link => link.ifname == dev)?.operstate ?? null, neighbors: current };
+    return current;
 }
 
 /* Does systemd-networkd run?  Nothing else sets up the interface that a VM

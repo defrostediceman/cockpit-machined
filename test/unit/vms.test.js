@@ -14,11 +14,12 @@ import { afterEach, beforeEach, describe, test } from 'node:test';
 import cockpit from 'cockpit';
 
 import {
-    canConfigureVms, cloudUserData, downloadWarning, getSpawnahConsoles, getVmSettings, parseVmBridge, vmNetworkFileContent, hashPassword, vmAddFirstLogin, vmConfigureAhead, findVmTap, getVmDiskFiles, getVmNeighbors, imageClone, imageRemove,
+    canConfigureVms, cloudUserData, downloadWarning, getSpawnahConsoles, getVmSettings, parseVmBridge, vmNetworkFileContent, hashPassword, vmAddFirstLogin, vmConfigureAhead, findVmTap, getVmDiskFiles, getVmLinks, imageClone, imageRemove,
     imageSetReadOnly, initConnection, listMachines, machineStart, machineTerminate, ownsControlSocket,
     parseSystemdVersion, parseVmConfig, quoteArg, setAutostart, siphash24, startFailure, vmAddDisk,
     vmCommandLine, vmConfigure, vmControlAddress, vmCreateDisk, vmDropin, vmPause, vmRemoveDisk, vmTapName,
 } from '../../src/machinedApi/engine.ts';
+import { freeCardId, normalizeMac, parseCards, randomMac, validMac } from '../../src/machinedApi/vmcards.ts';
 
 const stub = globalThis.cockpitStub;
 
@@ -726,6 +727,83 @@ describe("a VM in a bridge", () => {
     });
 });
 
+describe("the network cards of a VM", () => {
+    const file = id => `/etc/systemd/network/50-cockpit-vm-web@${id}.network`;
+    const SECOND = { id: 2, mac: "52:54:00:00:00:02", bridge: "br0" };
+    const THIRD = { id: 3, mac: "52:54:00:00:00:03", bridge: null };
+
+    test("the MAC address of the first is for systemd-vmspawn, the others are made by QEMU", async () => {
+        await vmConfigure("web", { network: "tap", mac: "52:54:00:00:00:01", cards: [SECOND, THIRD] });
+        const dropin = stub.replaced[DROPIN];
+        assert.match(dropin, /\nEnvironment=SYSTEMD_VMSPAWN_NETWORK_MAC=52:54:00:00:00:01\n/);
+        assert.ok(dropin.includes(` -netdev tap,id=cockpit-net2,ifname=vt-web+2,script=no,downscript=no -device virtio-net-pci,netdev=cockpit-net2,mac=${SECOND.mac},bus=cockpit-port2 `));
+        assert.ok(dropin.includes(` -device virtio-net-pci,netdev=cockpit-net3,mac=${THIRD.mac},bus=cockpit-port3"\n`));
+        assert.equal(stub.replaced[file(2)], vmNetworkFileContent("web", "br0", 2));
+        assert.match(stub.replaced[file(2)], /\nName=vt-web\+2\n/);
+        assert.equal(stub.files[file(3)] ?? null, null);
+
+        const { mac, bridge, cards } = await getVmSettings(machine());
+        assert.deepEqual({ mac, bridge, cards }, { mac: "52:54:00:00:00:01", bridge: null, cards: [SECOND, THIRD] });
+    });
+
+    test("stay with other settings, and in their places when one is removed", async () => {
+        await vmConfigure("web", { mac: "52:54:00:00:00:01", cards: [SECOND, THIRD] });
+        await vmConfigure("web", { cpus: 2 });
+        assert.deepEqual((await getVmSettings(machine())).cards, [SECOND, THIRD]);
+        await vmConfigure("web", { cards: [THIRD] });
+        assert.match(stub.replaced[DROPIN], / -device pcie-root-port,id=cockpit-port2,[^ ]*,addr=0x1e\.0,multifunction=on -device pcie-root-port,id=cockpit-port3,[^ ]*,addr=0x1e\.1 /);
+        assert.doesNotMatch(stub.replaced[DROPIN], /cockpit-net2/);
+        assert.equal(stub.replaced[file(2)], null);
+        await vmConfigure("web", { mac: null });
+        assert.equal((await getVmSettings(machine())).mac, null);
+        assert.equal(freeCardId([THIRD]), 2);
+        assert.equal(freeCardId([2, 3, 4, 5, 6, 7, 8].map(id => ({ id }))), null);
+    });
+
+    test("only take the address of one card, once", async () => {
+        for (const bad of ["", "52:54:00:00:00", "53:54:00:00:00:01", "00:00:00:00:00:00", "52:54:00:00:00:01,addr=1"])
+            assert.equal(validMac(bad), false);
+        assert.equal(normalizeMac(" 52-54-00-AB-CD-EF "), "52:54:00:ab:cd:ef");
+        assert.ok(validMac(randomMac()));
+        await assert.rejects(vmConfigure("web", { cards: [{ ...SECOND, mac: "x\nExecStart=/bin/sh" }] }), /not a valid MAC address/);
+        await assert.rejects(vmConfigure("web", { mac: SECOND.mac, cards: [SECOND] }), /cannot have the same MAC address/);
+        assert.deepEqual(stub.replaced, {});
+    });
+
+    test("not one that another VM has", async () => {
+        runScripts();
+        const other = "/etc/systemd/system/systemd-vmspawn@db.1.service.d/50-cockpit.conf";
+        write(other, vmDropin("db.1", TEMPLATE, { mac: null, cards: [SECOND] }));
+        write(DROPIN, vmDropin("web", TEMPLATE, { mac: THIRD.mac, cards: [] }));
+        await assert.rejects(vmConfigure("web", { mac: SECOND.mac }), /virtual machine db\.1 already has the MAC address 52:54:00:00:00:02/);
+        // that it has itself is fine
+        await vmConfigure("web", { mac: THIRD.mac });
+    });
+
+    test("their files go with the VM", async () => {
+        runScripts();
+        write(file(2), vmNetworkFileContent("web", "br0", 2));
+        write("/etc/systemd/network/50-cockpit-vm-web2@2.network", vmNetworkFileContent("web2", "br0", 2));
+        await vmConfigure("web", { cpus: 2 }, true);
+        assert.equal(exists(file(2)), false);
+        assert.equal(exists("/etc/systemd/network/50-cockpit-vm-web2@2.network"), true);
+    });
+
+    test("a copy has as many in the same networks, with addresses of its own", async () => {
+        stub.files[DROPIN] = vmDropin("web", TEMPLATE, { mac: "52:54:00:00:00:01", cards: [SECOND] });
+        stub.files[file(2)] = vmNetworkFileContent("web", "br0", 2);
+        onBusCall = call => call.method == "Get" && call.objectPath.includes("copy")
+            ? [{ v: [["systemd-vmspawn", ["systemd-vmspawn", "--quiet", "--network-tap", "--machine=copy"]]] }]
+            : unitBus(call);
+        await imageClone(machine(), "copy");
+        const { mac, cards } = parseCards(stub.replaced["/etc/systemd/system/systemd-vmspawn@copy.service.d/50-cockpit.conf"]);
+        assert.equal(mac, null);
+        assert.equal(cards.length, 1);
+        assert.notEqual(cards[0].mac, SECOND.mac);
+        assert.equal(stub.replaced["/etc/systemd/network/50-cockpit-vm-copy@2.network"], vmNetworkFileContent("copy", "br0", 2));
+    });
+});
+
 describe("cloning a VM", () => {
     test("the copy gets the vCPUs, the memory and the network of the original", async () => {
         unitArgv = ["systemd-vmspawn", "--quiet", "--machine=web", "--cpus=3", "--ram=1536M", "--network-user-mode",
@@ -1032,7 +1110,7 @@ describe("the interface of a VM on the host", () => {
             return undefined;
         });
 
-        assert.deepEqual(await getVmNeighbors(machine({ name: "fedora43-clone" })), {
+        assert.deepEqual((await getVmLinks(machine({ name: "fedora43-clone" }), [1]))[0], {
             dev: tap,
             state: "UP",
             neighbors: [{ ip: "192.168.5.9", mac: "52:54:00:00:00:01" }, { ip: "192.168.5.10", mac: "52:54:00:00:00:01" }],
@@ -1061,7 +1139,7 @@ describe("the interface of a VM on the host", () => {
             return undefined;
         });
 
-        assert.deepEqual((await getVmNeighbors(machine({ name: "alp" }))).neighbors,
+        assert.deepEqual((await getVmLinks(machine({ name: "alp" }), [1]))[0].neighbors,
                          [{ ip: "fe80::1", mac: "52:54:00:00:00:02" }, { ip: "10.0.7.20", mac: "52:54:00:00:00:02" }]);
     });
 
@@ -1098,14 +1176,14 @@ describe("the interface of a VM on the host", () => {
             return undefined;
         });
 
-        assert.deepEqual((await getVmNeighbors(machine({ name: "fu" }))).neighbors, [
+        assert.deepEqual((await getVmLinks(machine({ name: "fu" }), [1]))[0].neighbors, [
             { ip: "fe80::5054:ff:fe08:427d", mac: "52:54:00:08:42:7d" }, { ip: "192.0.2.87", mac: "52:54:00:08:42:7d" },
         ]);
     });
 
     test("without the interface nothing is looked up", async () => {
         stub.onSpawn(argv => argv[0] == "ip" ? JSON.stringify([{ ifname: "lo" }]) : undefined);
-        assert.deepEqual(await getVmNeighbors(machine()), { dev: null, state: null, neighbors: [] });
+        assert.deepEqual((await getVmLinks(machine(), [1]))[0], { dev: null, state: null, neighbors: [] });
         assert.equal(stub.spawns.length, 1);
     });
 });

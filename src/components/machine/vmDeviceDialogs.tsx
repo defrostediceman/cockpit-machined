@@ -20,15 +20,18 @@ import { useDialogs } from 'dialogs.jsx';
 import type { Machine } from '../../types';
 import { errorMessage, validDisk } from '../../helpers';
 import {
-    type ExtraDisk, type VmNetwork,
-    listBridges, networkdActive, vmAddDisk, vmConfigure, vmOwnsDisk, vmRemoveDisk,
+    type ExtraDisk, type VmCards, type VmNetwork,
+    getVmSettings, listBridges, networkdActive, vmAddDisk, vmConfigure, vmOwnsDisk, vmRemoveDisk,
 } from '../../machinedApi/engine';
+import { freeCardId, normalizeMac, randomMac, validMac } from '../../machinedApi/vmcards';
 import { vmGrowDisk } from '../../machinedApi/vmstorage';
 
 const _ = cockpit.gettext;
 
-const AfterShutdown = ({ machine } : { machine: Machine }) => machine.running &&
-    <Alert variant="warning" isInline title={_("Changes will take effect after shutting down the VM")} />;
+const AfterShutdown = ({ machine, bridge } : { machine: Machine, bridge?: boolean }) => machine.running &&
+    <Alert variant="warning" isInline title={_("Changes will take effect after shutting down the VM")}>
+        {bridge && _("The bridge changes at once, which can interrupt the connections of the virtual machine.")}
+    </Alert>;
 
 /* A dialog with one action, which closes when that worked */
 export const ActionDialog = ({ id, title, failure, action, actionLabel, danger, problem, onDone, children } : {
@@ -188,24 +191,29 @@ export const noBridges = () => _("This host has no bridges. Create one on the Ne
 export const networkdWarning = () =>
     _("systemd-networkd does not run on this host. Nothing else sets up the interface on the host, so the virtual machine gets no address.");
 
-interface VmNetworkDialogProps {
+/* What the dialogs need to know of the present settings, and which card they are for: null for a new one */
+interface VmCardDialogProps {
     machine: Machine;
-    current: VmNetwork;
-    currentBridge: string | null;
+    settings: { network: VmNetwork } & VmCards;
+    id: number | null;
     onDone: () => void;
 }
 
-export const VmNetworkDialog = ({ machine, current, currentBridge, onDone } : VmNetworkDialogProps) => {
-    const [network, setNetwork] = useState<VmNetwork>(current);
-    const [bridge, setBridge] = useState<string | null>(currentBridge);
-    const [bridges, setBridges] = useState<string[]>(currentBridge ? [currentBridge] : []);
+export const VmNetworkDialog = ({ machine, settings, id, onDone } : VmCardDialogProps) => {
+    // systemd-vmspawn makes the first card, and only that can be something else than a tap interface
+    const first = id == 1;
+    const [current] = useState(() => first ? settings : { bridge: null, mac: randomMac(), ...settings.cards.find(card => card.id == id) });
+    const [network, setNetwork] = useState<VmNetwork>(first ? settings.network : "tap");
+    const [bridge, setBridge] = useState<string | null>(current.bridge);
+    const [bridges, setBridges] = useState<string[]>(current.bridge ? [current.bridge] : []);
+    const [macText, setMacText] = useState(current.mac ?? "");
     const [networkd, setNetworkd] = useState(true);
 
     useEffect(() => {
         networkdActive().then(setNetworkd);
-        listBridges().then(found => setBridges(found.includes(currentBridge ?? "") || !currentBridge ? found : [currentBridge, ...found]),
+        listBridges().then(found => setBridges(found.includes(current.bridge ?? "") || !current.bridge ? found : [current.bridge, ...found]),
                            () => null);
-    }, [currentBridge]);
+    }, [current]);
 
     const inBridge = network == "tap" && bridge !== null;
     const radio = (type: VmNetwork) =>
@@ -213,11 +221,29 @@ export const VmNetworkDialog = ({ machine, current, currentBridge, onDone } : Vm
                description={networkHelp()[type]}
                isChecked={network == type && bridge === null} onChange={() => { setNetwork(type); setBridge(null) }} />;
 
+    const mac = normalizeMac(macText);
+    const problem = network == "tap" && !(first && mac == "") && !validMac(mac)
+        ? _("Enter six pairs of hexadecimal digits, such as 52:54:00:12:34:56. The first pair must be an even number.")
+        : null;
+
+    async function save(): Promise<void> {
+        if (first)
+            return vmConfigure(machine.name, { network, bridge: inBridge ? bridge : null, mac: network == "tap" && mac ? mac : null });
+        // as they are now: somebody else can have changed them
+        const { cards } = await getVmSettings(machine);
+        const free = id ?? freeCardId(cards);
+        if (free === null)
+            throw new Error(_("The virtual machine has as many network interfaces as it can have"));
+        const card = { id: free, mac, bridge };
+        return vmConfigure(machine.name, { cards: [...cards.filter(other => other.id != card.id), card].sort((a, b) => a.id - b.id) });
+    }
+
     return (
-        <ActionDialog id="vm-network-dialog" title={cockpit.format(_("$0 network interface"), machine.name)}
-                      failure={_("Network interface could not be saved")} actionLabel={_("Save")} onDone={onDone}
-                      action={() => vmConfigure(machine.name, { network, bridge: inBridge ? bridge : null })}>
-            <AfterShutdown machine={machine} />
+        <ActionDialog id="vm-network-dialog"
+                      title={cockpit.format(id === null ? _("Add network interface to $0") : _("$0 network interface"), machine.name)}
+                      failure={_("Network interface could not be saved")} actionLabel={id === null ? _("Add") : _("Save")}
+                      problem={problem} onDone={onDone} action={save}>
+            <AfterShutdown machine={machine} bridge={id !== null && (inBridge ? bridge : null) != current.bridge} />
             {network == "tap" && !networkd &&
                 <Alert id="vm-network-warning" variant="warning" isInline title={networkdWarning()} />}
             <FormGroup label={_("Type")} role="radiogroup" hasNoPaddingTop>
@@ -230,9 +256,30 @@ export const VmNetworkDialog = ({ machine, current, currentBridge, onDone } : Vm
                                        onChange={(_ev, value) => setBridge(value)}>
                                {bridges.map(b => <FormSelectOption key={b} value={b} label={b} />)}
                            </FormSelect>} />
-                {radio("user")}
-                {radio("none")}
+                {first && radio("user")}
+                {first && radio("none")}
             </FormGroup>
+            {network == "tap" &&
+                <FormGroup label={_("MAC address")} fieldId="vm-network-mac">
+                    <TextInput id="vm-network-mac" value={macText} placeholder={first ? _("Automatic") : ""}
+                               validated={problem ? "error" : "default"} onChange={(_ev, value) => setMacText(value)} />
+                    <HelperText>
+                        <HelperTextItem variant={problem ? "error" : "default"}>
+                            {problem ?? (first
+                                ? _("Leave this empty to use an address that is derived from this host and the name of the virtual machine.")
+                                : _("A DHCP server can use this to always assign the same IP address."))}
+                        </HelperTextItem>
+                    </HelperText>
+                </FormGroup>}
         </ActionDialog>
     );
 };
+
+export const RemoveCardDialog = ({ machine, settings, id, onDone } : VmCardDialogProps & { id: number }) => (
+    <ActionDialog id="vm-remove-network-dialog" title={cockpit.format(_("Remove network interface from $0?"), machine.name)}
+                  failure={_("Network interface could not be removed")} actionLabel={_("Remove")} danger onDone={onDone}
+                  action={async () => vmConfigure(machine.name, { cards: (await getVmSettings(machine)).cards.filter(card => card.id != id) })}>
+        <AfterShutdown machine={machine} bridge={!!settings.cards.find(card => card.id == id)?.bridge} />
+        <FormGroup label={_("MAC address")} hasNoPaddingTop>{settings.cards.find(card => card.id == id)?.mac}</FormGroup>
+    </ActionDialog>
+);

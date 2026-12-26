@@ -32,13 +32,16 @@ import type { Machine, Runner } from '../../types';
 import { appState } from '../../state';
 import { errorMessage, hasWebgl2, isVm, machineId, rephraseUI } from "../../helpers";
 import {
-    getAutostart, getDiskSizes, getVmNeighbors, getVmSettings, machineShellChannel, networkdActive, setAutostart,
+    getAutostart, getDiskSizes, getVmLinks, getVmSettings, machineShellChannel, networkdActive, setAutostart,
     vmConfigure, vmConsoleChannel, vmOwnsDisk, vmSerialChannel, vmVncPath,
     type DiskSize, type ExtraDisk, type VmLink, type VmNetwork,
 } from '../../machinedApi/engine';
+import { freeCardId } from '../../machinedApi/vmcards';
 import { ownsImage } from '../../machinedApi/vmstorage';
 import { MachineStateLabel } from '../common/stateIcon.jsx';
-import { AddDiskDialog, GrowDiskDialog, RemoveDiskDialog, VmNetworkDialog, bridgeLabel, networkLabels } from './vmDeviceDialogs.jsx';
+import {
+    AddDiskDialog, GrowDiskDialog, RemoveCardDialog, RemoveDiskDialog, VmNetworkDialog, bridgeLabel, networkLabels,
+} from './vmDeviceDialogs.jsx';
 import { VmResourceDialog } from './vmResourceDialog.jsx';
 import { VncConsole } from './VncConsole.jsx';
 import { SnapshotsCard } from './vmSnapshots.jsx';
@@ -563,88 +566,143 @@ const NetworksCard = ({ machine } : { machine: Machine }) => {
     // of other VMs nothing is known about where they are on the host
     const vmspawn = machine.running?.service == "systemd-vmspawn";
     const Dialogs = useDialogs();
-    const [link, setLink] = useState<VmLink | null>(null);
+    const [settings, setSettings] = useState<Awaited<ReturnType<typeof getVmSettings>> | null>(null);
+    // by the number of the card
+    const [links, setLinks] = useState<Record<number, VmLink> | null>(null);
     const [networkd, setNetworkd] = useState(true);
-    const [network, setNetwork] = useState<VmNetwork | null>(null);
-    const [bridge, setBridge] = useState<string | null>(null);
     const canEdit = vm && !!machine.image && machine.connectionName == "system";
 
     const loadSettings = () => {
         if (vm && machine.image)
-            getVmSettings(machine).then(s => { setNetwork(s.network); setBridge(s.bridge) }, ex => console.warn("Failed to get VM settings:", errorMessage(ex)));
+            getVmSettings(machine).then(setSettings, ex => console.warn("Failed to get VM settings:", errorMessage(ex)));
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
     useEffect(loadSettings, [machine.name, machine.connectionName, machine.state, vm]);
 
+    const cardIds = [1, ...(settings?.cards ?? []).map(card => card.id)].join(" ");
     useEffect(() => {
-        setLink(null);
+        setLinks(null);
         if (!vm || !isUp || !vmspawn)
             return;
-        // Not there for a VM without such an interface, which is fine
-        const load = () => { getVmNeighbors(machine).then(setLink, () => setLink({ dev: null, state: null, neighbors: [] })) };
+        let current = true;
+        const ids = cardIds.split(" ").map(Number);
+        const load = () => {
+            getVmLinks(machine, ids).then(found => { if (current) setLinks(Object.fromEntries(found.map((link, i) => [ids[i], link]))); },
+                                          () => { if (current) setLinks({}); });
+        };
         load();
         networkdActive().then(setNetworkd);
         const timer = window.setInterval(load, 5000);
-        return () => window.clearInterval(timer);
+        return () => { current = false; window.clearInterval(timer) };
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [machine.name, vm, isUp, vmspawn]);
-
-    const addresses = vm ? (link?.neighbors ?? []).map(n => n.ip) : machine.running?.addresses ?? [];
-    const mac = link?.neighbors[0]?.mac;
+    }, [machine.name, vm, isUp, vmspawn, cardIds]);
 
     // What is said here is what was found: the interface is looked up on
     // the host, and systemd-networkd only gets the blame when it does not run
-    let emptyCaption;
-    if (!isUp)
-        emptyCaption = _("No network interfaces while shut off");
-    else if (!vm)
-        emptyCaption = _("No addresses found");
-    else if (!vmspawn)
-        emptyCaption = _("The network interfaces of this machine are not known here");
-    else if (!link)
-        emptyCaption = _("Looking for the network interface");
-    else if (link.dev)
-        emptyCaption = networkd
-            ? _("No addresses found yet")
-            : _("No addresses found. systemd-networkd does not run on this host, so nothing gives this machine one.");
-    else if (network == "user")
-        emptyCaption = _("User mode networking: the address of this machine is not visible from the host.");
-    else if (network == "none")
-        emptyCaption = _("This machine has no network interface");
-    else
-        emptyCaption = _("The network interface of this machine was not found on the host");
+    const explain = (card: number, network: VmNetwork | undefined, link: VmLink | undefined): string => {
+        if (!isUp)
+            return "";
+        if (!vmspawn)
+            return _("The network interfaces of this machine are not known here");
+        if (!links)
+            return _("Looking for the network interface");
+        if (link?.dev)
+            return networkd
+                ? _("No addresses found yet")
+                : _("No addresses found. systemd-networkd does not run on this host, so nothing gives this machine one.");
+        if (network == "user")
+            return _("User mode networking: the address of this machine is not visible from the host.");
+        // QEMU makes the interfaces after the first, and does not start without them
+        if (card != 1)
+            return _("Available when the virtual machine is started again");
+        return _("The network interface of this machine was not found on the host");
+    };
 
-    const linkState = link?.state == "UP" ? _("Up") : link?.state == "DOWN" ? _("Down") : link?.state ?? "";
+    const vmRow = (card: number, network: VmNetwork | undefined, bridge: string | null, mac: string | null) => {
+        const prefix = `${id}-network${card == 1 ? "" : "-" + card}`;
+        const link = links?.[card];
+        const neighbors = link?.neighbors ?? [];
+        const addresses = neighbors.map(n => n.ip);
+        // one that was set while the machine runs is for its next start
+        const pending = mac && neighbors.length > 0 && !neighbors.some(n => n.mac == mac);
+        const edit = canEdit && settings &&
+            <Flex spaceItems={{ default: 'spaceItemsSm' }} justifyContent={{ default: 'justifyContentFlexEnd' }} flexWrap={{ default: 'nowrap' }}>
+                {card != 1 &&
+                    <Button id={`${prefix}-remove`} variant="secondary" size="sm" isDanger isDisabled={vmConfigProblem() !== null}
+                            onClick={() => Dialogs.show(<RemoveCardDialog machine={machine} settings={settings} id={card} onDone={loadSettings} />)}>
+                        {_("Remove")}
+                    </Button>}
+                <Button id={`${prefix}-edit`} variant="secondary" size="sm" isDisabled={vmConfigProblem() !== null}
+                        onClick={() => Dialogs.show(<VmNetworkDialog machine={machine} settings={settings} id={card} onDone={loadSettings} />)}>
+                    {_("Edit")}
+                </Button>
+            </Flex>;
+        return {
+            columns: [
+                { title: <span id={`${prefix}-type`}>{bridge ? bridgeLabel(bridge) : network ? networkLabels()[network] : "tap"}</span> },
+                {
+                    title: <span id={`${prefix}-mac`}>{pending
+                        ? neighbors[0].mac + " " + cockpit.format(_("($0 after shutting down)"), mac)
+                        : mac ?? neighbors[0]?.mac ?? (network == "tap" ? _("Automatic") : "")}</span>
+                },
+                {
+                    title: addresses.length > 0
+                        ? <div id={card == 1 ? `${id}-addresses` : `${prefix}-addresses`}>{addresses.map(a => <div key={a}>{a}</div>)}</div>
+                        : explain(card, network, link)
+                },
+                { title: <span id={`${prefix}-source`}>{link?.dev}</span> },
+                { title: link?.state == "UP" ? _("Up") : link?.state == "DOWN" ? _("Down") : link?.state ?? "" },
+                { title: edit, props: { className: "pf-v6-c-table__action" } },
+            ],
+            props: { key: card },
+        };
+    };
+
+    let rows;
+    if (vm)
+        rows = [
+            // a tool that runs a VM in its own way might give it an interface that is not in its settings
+            ...(settings ? settings.network != "none" : isUp && vmspawn) || links?.[1]?.dev
+                ? [vmRow(1, settings?.network, settings?.bridge ?? null, settings?.mac ?? null)]
+                : [],
+            ...(settings?.cards ?? []).map(card => vmRow(card.id, "tap", card.bridge, card.mac)),
+        ];
+    else
+        rows = machine.running?.addresses.length
+            ? [{
+                columns: [
+                    { title: "veth" },
+                    { title: <div id={`${id}-addresses`}>{machine.running.addresses.map(a => <div key={a}>{a}</div>)}</div> },
+                    { title: "ve-" + machine.name },
+                    { title: _("Up") },
+                ],
+                props: { key: "nic" },
+            }]
+            : [];
 
     return (
         <Card id={`${id}-networks`} className="networks-card">
             <CardHeader actions={{
-                actions: canEdit && network &&
-                    <Flex spaceItems={{ default: 'spaceItemsMd' }} alignItems={{ default: 'alignItemsCenter' }}>
-                        <FlexItem id={`${id}-network-type`}>{bridge ? bridgeLabel(bridge) : networkLabels()[network]}</FlexItem>
-                        <Button id={`${id}-network-edit`} variant="secondary" isDisabled={vmConfigProblem() !== null}
-                                onClick={() => Dialogs.show(<VmNetworkDialog machine={machine} current={network} currentBridge={bridge} onDone={loadSettings} />)}>
-                            {_("Edit")}
-                        </Button>
-                    </Flex>
+                actions: canEdit && settings &&
+                    // the first card is only missing when it was set to "None"
+                    <Button id={`${id}-network-add`} variant="secondary"
+                            isDisabled={vmConfigProblem() !== null || (settings.network != "none" && freeCardId(settings.cards) === null)}
+                            onClick={() => Dialogs.show(<VmNetworkDialog machine={machine} settings={settings.network == "none" ? { ...settings, network: "tap" } : settings}
+                                                                         id={settings.network == "none" ? 1 : null} onDone={loadSettings} />)}>
+                        {_("Add network interface")}
+                    </Button>
             }}>
                 <CardTitle component="h2">{_("Network interfaces")}</CardTitle>
             </CardHeader>
             <ListingTable variant="compact" aria-label={_("Network interfaces")}
-                          emptyCaption={emptyCaption}
-                          columns={[_("Type"), ...(vm ? [_("MAC address")] : []), _("IP address"), _("Source"), _("State")]}
-                          rows={addresses.length > 0
-                              ? [{
-                                  columns: [
-                                      { title: vm ? "tap" : "veth" },
-                                      ...(vm ? [{ title: mac ?? "" }] : []),
-                                      { title: <div id={`${id}-addresses`}>{addresses.map(a => <div key={a}>{a}</div>)}</div> },
-                                      { title: vm ? <span id={`${id}-network-source`}>{link?.dev}</span> : "ve-" + machine.name },
-                                      { title: vm ? linkState : _("Up") },
-                                  ],
-                                  props: { key: "nic" },
-                              }]
-                              : []} />
+                          emptyCaption={settings?.network == "none"
+                              ? _("This machine has no network interface")
+                              : isUp ? _("No addresses found") : _("No network interfaces while shut off")}
+                          columns={[
+                              _("Type"), ...(vm ? [_("MAC address")] : []), _("IP address"), _("Source"), _("State"),
+                              ...(vm ? [{ title: "", props: { screenReaderText: _("Actions") } }] : []),
+                          ]}
+                          rows={rows} />
         </Card>
     );
 };
