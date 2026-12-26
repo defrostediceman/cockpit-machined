@@ -57,6 +57,12 @@ the list counts them:
 merges the extensions again. A directory that was deleted comes back as a
 whole. What was replaced has to be sorted out by hand.
 
+systemd decides which units to start at boot before it merges `/etc`. A unit
+that is enabled only in the writable layer does not start then, such as
+`cockpit-nftables.service` of the RPM. Enable it while no configuration
+extension is merged. The system extension of `cockpit-nftables` is not
+affected: it starts the unit each time it is merged.
+
 To change a file without losing its updates, use a drop-in where the program
 has them. The [Networking](networking.md) page does that for the files of
 systemd-networkd.
