@@ -17,7 +17,7 @@ import {
     canConfigureVms, cloudUserData, downloadWarning, getSpawnahConsoles, getVmSettings, listVlanBridges, listVmBridges, parseVmBridge, parseVmVlan, vmNetworkFileContent, hashPassword, vmAddFirstLogin, vmConfigureAhead, findVmTap, getVmDiskFiles, getVmLinks, imageClone, imageRemove,
     imageSetReadOnly, initConnection, listMachines, machineStart, machineTerminate, ownsControlSocket,
     parseSystemdVersion, parseVmConfig, quoteArg, setAutostart, siphash24, startFailure, vmAddDisk,
-    shareArg, validMountPoint, vmAddShare, vmCommandLine, vmConfigure, vmControlAddress, vmCreateDisk, vmDropin, vmPause, vmRemoveDisk, vmTapName,
+    shareArg, validMountPoint, vmAddShare, vmCommandLine, vmConfigure, vmControlAddress, vmCreateDisk, vmDropin, vmImageInstall, vmPause, vmRemoveDisk, vmTapName,
 } from '../../src/machinedApi/engine.ts';
 import { freeCardId, normalizeMac, parseCards, randomMac, validMac } from '../../src/machinedApi/vmcards.ts';
 
@@ -1369,6 +1369,20 @@ test("downloads that nobody vouches for come with a warning", () => {
     assert.equal(downloadWarning("https://example.com/a.qcow2", "checksum"), null);
     assert.equal(downloadWarning("http://example.com/a.qcow2", "signature"), null);
     assert.equal(downloadWarning("", "checksum"), null);
+    const fedora = "https://example.com/Fedora-Cloud-Base-Generic-45-1.4.x86_64.qcow2";
+    assert.match(downloadWarning(fedora, "checksum"), /Choose "Signature"/);
+    assert.equal(downloadWarning(fedora, "signature"), null);
+});
+
+test("an image with a known checksum is checked by systemd-pull, and never an earlier download of it", async () => {
+    const url = "https://example.com/a.qcow2";
+    const sha256 = "ab".repeat(32);
+    await vmImageInstall("web", { url, sha256 }, () => {}).done;
+    const [{ argv, options }] = stub.spawns;
+    assert.equal(options.superuser, "require");
+    assert.ok(argv.includes("/usr/lib/systemd/systemd-pull"));
+    assert.ok(argv.includes("--verify=" + sha256));
+    assert.deepEqual(argv.slice(-4), ["raw", "--", `${url}#${sha256}`, "web"]);
 });
 
 describe("the version of systemd", () => {

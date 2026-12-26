@@ -9,7 +9,8 @@ The "Virtual machines" page runs disk images with
   in `/var/lib/machines`, with state, CPU and memory.
 - Creates a VM from a cloud image URL, a local install ISO with a new blank
   disk, or an imported local disk image.
-- Verifies cloud image downloads by signature, by checksum, or not at all.
+- Verifies cloud image downloads by [signature](#verified-downloads), by
+  checksum, or not at all.
 - Sets up access on first boot: SSH keys for root and, for cloud-init images,
   a first user with a password. That user can become root with `sudo` or
   `doas` if the image has one.
@@ -34,6 +35,26 @@ The "Virtual machines" page runs disk images with
 - Clones and deletes images, and makes them read-only. Deleting a VM also
   deletes its snapshots.
 - Covers both system VMs and the logged-in user's.
+
+## Verified downloads
+
+**Signature** depends on the image:
+
+- **Cloud images of Fedora**, with the name that Fedora gave them: the page
+  gets the `-CHECKSUM` file next to the image, over https only, and checks its
+  signature with the key of that release on the host. The key is
+  `RPM-GPG-KEY-fedora-RELEASE-primary` in `/etc/pki/rpm-gpg`,
+  `/usr/share/pki/rpm-gpg` or `/usr/share/distribution-gpg-keys/fedora`. Then
+  `systemd-pull` downloads the image and compares it with the signed SHA-256
+  before it unpacks it. Keep the page open until that is done.
+- **Other images** need a `SHA256SUMS` file next to them, signed with a key
+  that systemd trusts.
+
+Nothing is kept of a download that fails the check. Without the key, or
+without `curl`, `gpg` and `gpgv`, nothing is downloaded.
+
+**Checksum** needs a `SHA256SUMS` file as well. It only shows that the download
+is whole, not who made it.
 
 ## Virtual machines in other units
 
@@ -174,4 +195,5 @@ takes effect when the VM is started again, and needs `virtiofsd` on the host.
   systemd update may break them.
 - Importing a disk runs `systemd-import` as root directly, because Fedora's
   SELinux policy stops systemd-importd from running it.
-- Fedora cloud images only download with verification set to "None".
+- Cloud images of Fedora 40, of pre-releases and of Rawhide only download with
+  verification set to "None".

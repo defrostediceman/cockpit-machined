@@ -26,6 +26,7 @@ import {
     canSecureBoot, downloadWarning, hashPassword, listVmBridges, networkdActive, validLoginName, validMachineName, vmAddFirstLogin, vmConfigure,
     vmConfigureAhead, vmCreateDisk, vmDiscard, vmImageInstall,
 } from '../../machinedApi/engine';
+import { fedoraImageSha256, isFedoraImage } from '../../machinedApi/fedoraimage';
 import { startMachine, vmConfigProblem } from '../machine/machineActions.jsx';
 import { bridgeHelp, bridgeLabel, networkHelp, networkLabels, networkdWarning, secureBootHelp, secureBootLabel } from '../machine/vmDeviceDialogs.jsx';
 
@@ -152,9 +153,14 @@ export const CreateVmDialog = ({ mode } : { mode: CreateMode }) => {
             } else {
                 // before anything is made, as it can be refused
                 const hash = user ? await hashPassword(password) : null;
+                let from: Parameters<typeof vmImageInstall>[1] = create ? { url: source, verify } : { path: source };
+                if (create && verify == "signature" && isFedoraImage(source)) {
+                    setProgress(_("Verifying the signature of the checksums"));
+                    from = { url: source, sha256: await fedoraImageSha256(source) };
+                }
                 // The settings first: a download goes on when this page is closed
                 takeBack = await vmConfigureAhead(name, config);
-                const install = vmImageInstall(name, create ? { url: source, verify } : { path: source }, setProgress);
+                const install = vmImageInstall(name, from, setProgress);
                 let stopped: Promise<void> = Promise.resolve();
                 cancel.current = () => {
                     cancelled = true;
@@ -270,7 +276,9 @@ export const CreateVmDialog = ({ mode } : { mode: CreateMode }) => {
                                 <HelperText>
                                     <HelperTextItem id="vm-verify-help" variant={warning ? "warning" : "default"}>
                                         {warning ?? (verify == "signature"
-                                            ? _("Needs a SHA256SUMS file next to the image, signed with a key that systemd trusts")
+                                            ? isFedoraImage(source)
+                                                ? _("Checked with the key of this Fedora release on the host. Keep this page open during the download.")
+                                                : _("Needs a SHA256SUMS file next to the image, signed with a key that systemd trusts")
                                             : _("Needs a SHA256SUMS file next to the image. It shows that the download is complete, not who made the image."))}
                                     </HelperTextItem>
                                 </HelperText>

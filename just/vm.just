@@ -311,7 +311,8 @@ vm-check *args:
     systemctl daemon-reload
     systemctl reset-failed 'cmtest-*' 'cockpit-*-rollback.*' 'systemd-nspawn@cmtest-*' 'systemd-vmspawn@cmtest-*' 2>/dev/null
     for d in /run/cockpit-machined/downloads/cmtest-*; do [ -d "$d" ] && systemctl stop "$(cat "$d/unit")" 2>/dev/null; rm -rf "$d"; done
-    rm -rf /run/cmtest /run/cmtest-fwnet2
+    rm -rf /run/cmtest /run/cmtest-fwnet2 /etc/pki/rpm-gpg/RPM-GPG-KEY-fedora-99-primary
+    [ ! -e /etc/pki/ca-trust/source/anchors/cmtest.pem ] || { rm /etc/pki/ca-trust/source/anchors/cmtest.pem; update-ca-trust; }
     true
     EOF
         done
@@ -335,7 +336,8 @@ vm-check *args:
             /var/tmp/cmtest-* /run/cockpit-machined/downloads/cmtest-* /etc/extensions/cmtest-* /run/extensions/cmtest-* \
             /var/lib/extensions/cmtest-* /var/lib/extensions.d/cmtest-* /etc/sysupdate.cmtest.d /usr/share/cmtest \
             /var/lib/confexts/cmtest-* /run/confexts/cmtest-* /etc/systemd/confext.conf.d/cmtest.conf /var/lib/extensions.mutable/cmtest /etc/cmtest \
-            /etc/systemd/system/cmtest-* /etc/systemd/system/systemd-timedated.service.d/cmtest.conf 2>/dev/null
+            /etc/systemd/system/cmtest-* /etc/systemd/system/systemd-timedated.service.d/cmtest.conf \
+            /etc/pki/rpm-gpg/RPM-GPG-KEY-fedora-99-primary /etc/pki/ca-trust/source/anchors/cmtest.pem 2>/dev/null
         machinectl list --no-legend 2>/dev/null | awk '$1 ~ /^cmtest-/ {print "machine " $1}'
         printf '%s\n' "$units" | sed '/^$/d; s/ .*//'
         ! systemctl -q is-active cockpit-nftables.service || echo "cockpit-nftables.service, which is active"
@@ -992,6 +994,38 @@ vm-check *args:
         host "cmtest-fu is gone with its seed" '! ls -d /var/lib/machines/cmtest-fu* /var/lib/cockpit-machined/disks/cmtest-fu /etc/systemd/system/systemd-vmspawn@cmtest-fu.service.d 2>/dev/null'
 
         vm 'curl -fsS -o /var/tmp/cmtest-image.qcow2 '"$CMTEST_IMAGE_URL" < /dev/null
+        vm sh -s <<'EOF' || die "the signed image could not be made"
+    set -e
+    d=/var/tmp/cmtest-fedora
+    rm -rf $d && mkdir -p $d /run/cmtest /etc/pki/rpm-gpg && cd $d
+    ln ../cmtest-image.qcow2 Fedora-Cloud-Base-Generic-99-1.1.x86_64.qcow2
+    echo wrong > Fedora-Cloud-Base-Wrong-99-1.1.x86_64.qcow2
+    sum=$(sha256sum < Fedora-Cloud-Base-Generic-99-1.1.x86_64.qcow2)
+    export GNUPGHOME=/run/cmtest/gpg
+    rm -rf $GNUPGHOME && mkdir -m 700 $GNUPGHOME
+    gpg --batch --quiet --passphrase '' --quick-gen-key cmtest ed25519 sign never
+    gpg --armor --export > /etc/pki/rpm-gpg/RPM-GPG-KEY-fedora-99-primary
+    for v in Generic Wrong; do echo "SHA256 (Fedora-Cloud-Base-$v-99-1.1.x86_64.qcow2) = ${sum%% *}"; done | gpg --batch --clearsign > Fedora-Cloud-99-1.1-x86_64-CHECKSUM
+    gpgconf --kill all
+    openssl req -x509 -newkey rsa:2048 -nodes -days 30 -subj /CN=localhost -addext subjectAltName=DNS:localhost -keyout /run/cmtest/tls.key -out /etc/pki/ca-trust/source/anchors/cmtest.pem 2>/dev/null
+    update-ca-trust
+    systemd-run --quiet --unit=cmtest-fedora --working-directory=$d python3 -c '
+    import http.server, ssl
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 8443), http.server.SimpleHTTPRequestHandler)
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain("/etc/pki/ca-trust/source/anchors/cmtest.pem", "/run/cmtest/tls.key")
+    server.socket = context.wrap_socket(server.socket, server_side=True)
+    server.serve_forever()'
+    for i in $(seq 40); do curl -fsS -o /dev/null https://localhost:8443/Fedora-Cloud-99-1.1-x86_64-CHECKSUM 2>/dev/null && exit 0; sleep 0.25; done
+    exit 1
+    EOF
+        page tfedora.mjs "hint nokey wrong"
+        host "an image with another checksum than the signed one left nothing behind" \
+            '! ls -d /var/lib/machines/cmtest-fed* /var/lib/machines/.#raw* /var/lib/machines/.raw-*Fedora* /etc/systemd/system/systemd-vmspawn@cmtest-fed.service.d 2>/dev/null | grep -q .'
+        page tfedora.mjs create
+        host "the image with the signed checksum is there, as a raw one" 'test -s /var/lib/machines/cmtest-fed.raw && test "$(head -c 3 /var/lib/machines/cmtest-fed.raw)" != QFI'
+        page tfedora.mjs delete
+        vm 'systemctl stop cmtest-fedora; rm -rf /var/tmp/cmtest-fedora /etc/pki/rpm-gpg/RPM-GPG-KEY-fedora-99-primary /etc/pki/ca-trust/source/anchors/cmtest.pem; update-ca-trust' < /dev/null
         export CMTEST_IMAGE=/var/tmp/cmtest-image.qcow2
         page t6.mjs "cancel-import import-edit import-runs force-off-delete"
         host "cmtest-imp is gone, and so is what the cancelled import began, with its settings" \
