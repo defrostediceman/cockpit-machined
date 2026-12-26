@@ -3,7 +3,7 @@
 ## Dependencies
 
 ```sh
-sudo dnf install gettext git-core just nodejs npm podman
+sudo dnf install gettext git-core golang just nodejs npm podman
 ```
 
 `just check` and the release recipes need only podman. They run in the image
@@ -17,7 +17,8 @@ just build
 
 This fetches Cockpit's shared libraries into `pkg/lib`, installs the npm
 modules at the versions in `package-lock.json`, and builds `dist/`,
-`dist-image/` and `dist-nftables/`. The first run needs the network.
+`dist-image/` and `dist-nftables/`, and with `just programs` the Go programs of
+`programs/` into `bin/`. The first run needs the network.
 
 ## Run from the checkout
 
@@ -27,7 +28,7 @@ just devel-install
 
 This links both builds into `~/.local/share/cockpit`. Rebuild and reload the
 page to see changes. `just devel-uninstall` removes the links. The firewall
-unit is not installed this way.
+unit and the programs are not installed this way.
 
 `just watch` rebuilds on every change. To upload to another host as well:
 
@@ -51,6 +52,7 @@ run `npm install --ignore-scripts` and commit `package-lock.json` with it.
 | `npm run eslint` | TypeScript and JavaScript, config in `eslint.config.mjs` |
 | `npm run stylelint` | SCSS, config in `.stylelintrc.json` |
 | `test/common/typecheck` | TypeScript over `src/`, config in `tsconfig.json`. `test/common` comes with `just build` |
+| `gofmt -l programs`, `go vet -C programs ./...` | Go |
 | `just unit` | Unit tests |
 | `just check` | All of the above, codespell and a production build, in a container |
 

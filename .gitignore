@@ -3,6 +3,7 @@
 
 /cockpit-*.tar.xz
 /cockpit-machined.spec
+/bin/
 /dist/
 /dist-image/
 /dist-nftables/

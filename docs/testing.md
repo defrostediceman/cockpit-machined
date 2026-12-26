@@ -2,7 +2,7 @@
 
 | Level | Command | Needs |
 | --- | --- | --- |
-| Unit | `just unit` | Node |
+| Unit | `just unit` | Node, and Go for the programs |
 | Lint, type check, unit tests, build | `just check` | podman |
 | Browser, against a test VM | `just vm-check KEY` | KVM, podman, sudo |
 | The CI workflow | `just act` | podman |
@@ -54,11 +54,12 @@ just vm-run OUTDIR
 just vm-deploy KEY
 ```
 
-- `vm-build` builds the disk from the RPMs in `RPMDIR`, using sudo. The
-  `nm` variant has NetworkManager and firewalld instead.
+- `vm-build` builds the disk from the RPMs in `RPMDIR` for this architecture,
+  using sudo. The `nm` variant has NetworkManager and firewalld instead.
 - `vm-run` boots it. Cockpit is on `https://127.0.0.1:29090` and SSH on port
   29022, with a second interface on 29122.
 - `vm-deploy` copies the current `dist/`, `dist-image/` and `dist-nftables/` onto it.
+  The programs in `/usr/libexec` stay those of the RPMs.
 
 It needs KVM, and nested virtualisation for VMs inside it. The passwords are
 in `test/vm/Containerfile`: it is for tests only.
@@ -73,7 +74,7 @@ just assets v0.0.0 /var/tmp/cmtest-rpms
 just vm-ci /var/tmp/cmtest-rpms ~/.cache/cmtest
 ```
 
-- `assets` builds both RPMs, with the rest of a release, into an empty
+- `assets` builds the RPMs, with the rest of a release, into an empty
   directory.
 - `vm-ci` makes a throwaway SSH key, downloads the Alpine cloud image that the
   `vms` group boots and checks it against a pinned SHA-512, builds the test VM

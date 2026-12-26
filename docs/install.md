@@ -9,19 +9,20 @@
   `swtpm` gives VMs a TPM, `virtiofsd` shares directories with them, and
   `restic` [backs them up](backups.md). All three are recommended.
 - For the networking page: systemd-networkd managing the network.
-- For the firewall: `nft`, and `python3` to list logged packets.
+- For the firewall: `nft`.
 
 ## From a release
 
 Each [release](https://github.com/defrostediceman/cockpit-machined/releases)
 has three RPMs, and the same packages as sysext images. The
-[README](../README.md) lists the pages in each.
+[README](../README.md) lists the pages in each. `cockpit-machined` and
+`cockpit-nftables` are for x86_64 and aarch64, `cockpit-image` is the same for both.
 
 Install all of them from the latest release:
 
 ```sh
 curl -fsSL https://api.github.com/repos/defrostediceman/cockpit-machined/releases/latest \
-  | grep -o 'https://[^"]*\.noarch\.rpm"' | tr -d '"' \
+  | grep -oE "https://[^\"]*\.(noarch|$(uname -m))\.rpm\"" | tr -d '"' \
   | xargs sudo dnf install -y
 ```
 
@@ -30,10 +31,12 @@ Install one package, or a pinned version:
 ```sh
 v=X.Y.Z
 base=https://github.com/defrostediceman/cockpit-machined/releases/download/v$v
-sudo dnf install -y $base/cockpit-machined-$v-1.fc45.noarch.rpm
+sudo dnf install -y $base/cockpit-machined-$v-1.fc45.$(uname -m).rpm
 sudo dnf install -y $base/cockpit-image-$v-1.fc45.noarch.rpm
-sudo dnf install -y $base/cockpit-nftables-$v-1.fc45.noarch.rpm
+sudo dnf install -y $base/cockpit-nftables-$v-1.fc45.$(uname -m).rpm
 ```
+
+In older releases all three end in `noarch.rpm`.
 
 Log in to Cockpit again to see the pages. "System image" is only there on hosts
 that boot with bootc.
@@ -131,6 +134,8 @@ sudo systemd-sysext refresh
   them. What the RPMs would pull in, such as QEMU, `systemd-container`, `restic`
   and `nft`, has to be on the host already.
 - They are for Fedora 45. On another release, systemd-sysext skips them.
+- Those of `cockpit-machined` and `cockpit-nftables` are for x86-64 only, and
+  systemd-sysext skips them on another architecture. Use the RPMs on aarch64.
 - They do not merge where `/usr` is already two overlays deep, as after
   `bootc usr-overlay` on a composefs host. The kernel allows no more.
 
@@ -194,8 +199,9 @@ sudo systemctl daemon-reload
 
 Build as your user first: `just install` only copies what `just build` made.
 
-This installs into `/usr/local/share/cockpit`, and the units for the firewall and
-for [notifications](backups.md#notifications) into `/usr/local/lib/systemd/system`. `just install-machined`,
+This installs the pages into `/usr/local/share/cockpit`, the programs into
+`/usr/local/libexec`, and the units for the firewall and for
+[notifications](backups.md#notifications) into `/usr/local/lib/systemd/system`. `just install-machined`,
 `just install-image` and `just install-nftables` install one package. `PREFIX`, `DESTDIR` and
 `UNITDIR` change the paths. Nothing pulls in dependencies this way.
 

@@ -1,7 +1,7 @@
 # Firewall
 
-The "Firewall" page, in the `cockpit-nftables` package. It needs `nft`, and
-`python3` to list logged packets. It works whatever manages the network.
+The "Firewall" page, in the `cockpit-nftables` package. It needs `nft`,
+and works whatever manages the network.
 
 It speaks the language of nftables: chains, rules and sets, in one table of
 its own.

@@ -36,6 +36,7 @@ install-image: (_install "extensions" "dist-image/extensions" metainfo_image "im
 [group('install')]
 install-nftables: (_install "nftables" "dist-nftables" metainfo_nftables)
     @echo "the unit loads the zones at boot; installing neither enables nor starts it, the page does"
+    install -D -m 755 bin/cockpit-nftables-log {{ quote(destdir + prefix) }}/libexec/cockpit-nftables-log
     install -D -m 644 packaging/cockpit-nftables.service {{ quote(destdir + unitdir) }}/cockpit-nftables.service
     install -D -m 644 packaging/nftables-cockpit-nftables.conf {{ quote(destdir + unitdir) }}/nftables.service.d/50-cockpit-nftables.conf
 
