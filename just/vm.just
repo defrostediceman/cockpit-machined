@@ -81,7 +81,7 @@ vm-ci rpmdir workdir *groups:
     mkdir -p "$2"
     work=$(realpath "$2")
     shift 2
-    groups=${*:-firewall network containers vms extensions units sysimage guests limited}
+    groups=${*:-firewall network containers vms extensions units sysimage sysupdate guests limited}
     cd {{ quote(root) }}
     [ -w /dev/kvm ] || { echo "/dev/kvm is not there, or not for $(id -un)" >&2; exit 2; }
     sudo -n true 2>/dev/null || { echo "sudo has to work without asking for a password" >&2; exit 2; }
@@ -175,8 +175,8 @@ vm-check *args:
         cat >&2 <<'USAGE'
     usage: just vm-check [-n] KEY [GROUP...]
       KEY    the private key for root on the test host, as given to vm-build
-      GROUP  firewall, network (both when none is named), containers, vms, extensions, units, sysimage, guests, limited, foreign, or clean to only
-             remove what tests left behind.  containers needs the test host to reach docker.io.  vms serves a disk
+      GROUP  firewall, network (both when none is named), containers, vms, extensions, units, sysimage, sysupdate, guests, limited, foreign, or clean to
+             only remove what tests left behind.  containers needs the test host to reach docker.io.  vms serves a disk
              image to the test host from here: CMTEST_IMAGE_FILE, by default alpine-cloud.qcow2 next to KEY, an
              Alpine cloud image with cloud-init (see vm-ci).  limited looks at every page as "viewer", who has no
              administrative access.  foreign is for the nm test host (vm-build VARIANT), where NetworkManager and
@@ -288,8 +288,15 @@ vm-check *args:
     for ns in $(ip netns | sed -n 's/^\(cmtest-[^ ]*\).*/\1/p'); do ip netns del "$ns"; done
     networkctl reload
     systemctl stop 'cmtest-*' 2>/dev/null
-    for p in /usr/bin/bootc /usr/bin/skopeo /sysroot/ostree/deploy; do ! findmnt -n $p >/dev/null || umount $p; done
-    rm -rf /run/cockpit-machined/system-image /etc/cmtest /etc/ssh/ssh_host_cmtest_key
+    for p in /usr/bin/bootc /usr/bin/skopeo /sysroot/ostree/deploy /usr/lib/os-release; do ! findmnt -n $p >/dev/null || umount $p; done
+    systemctl stop cockpit-machined-system-update.service 2>/dev/null
+    if [ -d /var/tmp/cmtest-sysupdate ]; then
+        rm -f /etc/sysupdate.d/cmtest-*.transfer
+        rmdir /etc/sysupdate.d 2>/dev/null
+        /usr/lib/systemd/systemd-sysupdate cleanup 2>/dev/null
+        losetup -j /var/tmp/cmtest-sysupdate/disk.img | cut -d: -f1 | while read -r loop; do losetup -d "$loop"; done
+    fi
+    rm -rf /run/cockpit-machined/system-image /run/cockpit-machined/system-update /etc/cmtest /etc/ssh/ssh_host_cmtest_key
     rm -rf /etc/systemd/system/cmtest-* /etc/systemd/system/systemd-timedated.service.d/cmtest.conf
     rmdir /etc/systemd/system/systemd-timedated.service.d 2>/dev/null
     if ls -d /var/lib/confexts/cmtest-* >/dev/null 2>&1 || systemd-confext status --json=short | grep -q cmtest-; then
@@ -335,7 +342,7 @@ vm-check *args:
             /var/lib/machines/cmtest-* /var/lib/machines/.#cmtest-* /etc/systemd/nspawn/cmtest-* /etc/systemd/system/systemd-nspawn@cmtest-* \
             /etc/systemd/system/systemd-vmspawn@cmtest-* /var/lib/cockpit-machined/images/cmtest-* /var/lib/cockpit-machined/disks/cmtest-* \
             /var/tmp/cmtest-* /run/cockpit-machined/downloads/cmtest-* /etc/extensions/cmtest-* /run/extensions/cmtest-* \
-            /var/lib/extensions/cmtest-* /var/lib/extensions.d/cmtest-* /etc/sysupdate.cmtest.d /usr/share/cmtest \
+            /var/lib/extensions/cmtest-* /var/lib/extensions.d/cmtest-* /etc/sysupdate.cmtest.d /etc/sysupdate.d/cmtest-* /usr/share/cmtest \
             /var/lib/confexts/cmtest-* /run/confexts/cmtest-* /etc/systemd/confext.conf.d/cmtest.conf /var/lib/extensions.mutable/cmtest /etc/cmtest \
             /etc/systemd/system/cmtest-* /etc/systemd/system/systemd-timedated.service.d/cmtest.conf \
             /etc/pki/rpm-gpg/RPM-GPG-KEY-fedora-99-primary /etc/pki/ca-trust/source/anchors/cmtest.pem 2>/dev/null
@@ -990,7 +997,7 @@ vm-check *args:
         echo "ok        without Secure Boot the image starts again"
         unset CMTEST_SSH_KEY
         page tfirst.mjs delete
-        vm 'networkctl delete cmtest-br3' < /dev/null
+        vm '! test -e /sys/class/net/cmtest-br3 || networkctl delete cmtest-br3' < /dev/null
         host "the shared directories are left alone" 'test -s /var/tmp/cmtest-share/a && test -s /var/tmp/cmtest-share-ro/b && rm -r /var/tmp/cmtest-share /var/tmp/cmtest-share-ro'
         host "cmtest-fu is gone with its seed" '! ls -d /var/lib/machines/cmtest-fu* /var/lib/cockpit-machined/disks/cmtest-fu /etc/systemd/system/systemd-vmspawn@cmtest-fu.service.d 2>/dev/null | grep .'
 
@@ -1215,6 +1222,67 @@ vm-check *args:
         host "the stand-ins are gone" 'umount /usr/bin/bootc /usr/bin/skopeo /sysroot/ostree/deploy && bootc --version | grep -q "^bootc "'
     }
 
+    sysupdate() {
+        set -e
+        note "a system that systemd-sysupdate updates: two partitions on a loop device, and a file with a boot counter"
+        vm bash -s <<'EOF' || die "the system could not be made"
+    set -e
+    [ ! -e /etc/sysupdate.d ] || { echo "this host has definitions already" >&2; exit 1; }
+    d=/var/tmp/cmtest-sysupdate
+    mkdir -p $d/all $d/src $d/boot /etc/sysupdate.d
+    for v in 1 2 3; do head -c 3M /dev/urandom > $d/all/os_$v.raw; echo $v > $d/all/os_$v.efi; done
+    cat > $d/publish <<'PUBLISH'
+    #!/bin/sh
+    cd /var/tmp/cmtest-sysupdate/src && cp ../all/os_$1.* . && sha256sum os_* > SHA256SUMS
+    PUBLISH
+    sh $d/publish 1
+    cp $d/all/os_1.efi $d/boot
+    truncate -s 64M $d/disk.img
+    printf 'label: gpt\nsize=8M, type=linux-usr-x86-64, name="os_1"\nsize=8M, type=linux-usr-x86-64, name="_empty"\n' | sfdisk -q $d/disk.img
+    loop=$(losetup -P --show -f $d/disk.img)
+    cat $d/all/os_1.raw > ${loop}p1
+    source='[Transfer]\nVerify=no\nProtectVersion=%%A\n\n[Source]\nType=url-file\nPath=http://127.0.0.1:8098/\n'
+    printf "$source"'MatchPattern=os_@v.raw\n\n[Target]\nType=partition\nPath=%s\nMatchPattern=os_@v\nMatchPartitionType=usr\nInstancesMax=2\n' "$loop" > /etc/sysupdate.d/cmtest-10-usr.transfer
+    printf "$source"'MatchPattern=os_@v.efi\n\n[Target]\nType=regular-file\nPath=%s\nMatchPattern=os_@v+@l-@d.efi os_@v+@l.efi os_@v.efi\nTriesLeft=3\nTriesDone=0\nInstancesMax=2\n' $d/boot > /etc/sysupdate.d/cmtest-20-boot.transfer
+    { grep -v ^IMAGE_VERSION= /usr/lib/os-release; echo IMAGE_VERSION=1; } > $d/os-release
+    chcon --reference=/usr/lib/os-release $d/os-release
+    mount --bind $d/os-release /usr/lib/os-release
+    cat > $d/slow.py <<'PY'
+    import http.server, os, time
+    class Slow(http.server.SimpleHTTPRequestHandler):
+        def copyfile(self, source, output):
+            while data := source.read(200000):
+                output.write(data)
+                time.sleep(0.6)
+    os.chdir("/var/tmp/cmtest-sysupdate/src")
+    http.server.ThreadingHTTPServer(("127.0.0.1", 8098), Slow).serve_forever()
+    PY
+    systemd-run --quiet --collect --unit=cmtest-sysupdate-www python3 $d/slow.py
+    EOF
+        d=/var/tmp/cmtest-sysupdate
+        page tsysupdate.mjs "look current"
+        vm "sh $d/publish 2; mv $d/src/SHA256SUMS $d/away" < /dev/null
+        page tsysupdate.mjs error
+        vm "mv $d/away $d/src/SHA256SUMS" < /dev/null
+        page tsysupdate.mjs cancel
+        host "the version that runs is as it was" "cmp -n 3145728 -i 1048576:0 $d/disk.img $d/all/os_1.raw"
+        page tsysupdate.mjs "update restart"
+        host "the new version is in the other partition, and has its file" "cmp -n 3145728 -i 9437184:0 $d/disk.img $d/all/os_2.raw && sfdisk --part-label $d/disk.img 2 | grep -qx os_2 && test -e $d/boot/os_2+3-0.efi"
+        vm "sh $d/publish 3; echo broken >> $d/src/os_3.raw" < /dev/null
+        page tsysupdate.mjs failed
+        host "a failed update leaves the version that runs alone" "cmp -n 3145728 -i 1048576:0 $d/disk.img $d/all/os_1.raw"
+        vm "sh $d/publish 3" < /dev/null
+        page tsysupdate.mjs again
+        vm "mv $d/boot/os_3+3-0.efi $d/boot/os_3+0-3.efi" < /dev/null
+        page tsysupdate.mjs notstarted
+        vm 'mount --bind /dev/null /usr/bin/bootc' < /dev/null
+        page tsysupdate.mjs only
+        CMTEST_USER=viewer page tsysupdate.mjs limited
+        vm "mv /etc/sysupdate.d/cmtest-*.transfer $d" < /dev/null
+        page tsysupdate.mjs none
+        host "the stand-ins are gone" 'umount /usr/bin/bootc /usr/lib/os-release'
+    }
+
     guests() {
         set -e
         note "guests in the units of somebody else"
@@ -1351,7 +1419,7 @@ vm-check *args:
     failed=
     for group in $groups; do
         case "$group" in
-        firewall|network|containers|vms|extensions|units|sysimage|guests|limited|foreign)
+        firewall|network|containers|vms|extensions|units|sysimage|sysupdate|guests|limited|foreign)
             since=$(vm 'date +%s' < /dev/null 2>/dev/null)
             ($group)
             if [ $? -ne 0 ]; then

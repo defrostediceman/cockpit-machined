@@ -1,12 +1,13 @@
 # System image
 
 The "System image" page is for hosts that boot a container image with
-[bootc](https://bootc-dev.github.io/bootc/). It shows which version runs,
+[bootc](https://bootc-dev.github.io/bootc/), and for those that
+[systemd-sysupdate updates](#systemd-sysupdate). On a bootc host it shows which version runs,
 updates to a newer one, rolls back to the previous one, and lists what in
 `/etc` differs from the image. It also shows which file systems are transient.
 Other hosts do not show the page. It works with
 OSTree and with the composefs backend, and needs administrative access, as
-`bootc status` does.
+`bootc status` and `systemd-sysupdate` do.
 
 The versions are called as in `bootc status`: **Staged** starts with the next
 restart, **Booted** is running, and **Rollback** is the one before.
@@ -95,6 +96,41 @@ has replaced its command, the page says what it knows about it.
   `/run/ostree-booted`. The page reports that instead of leaving it turned on.
 - The setting is in `/etc`, so it belongs to one version. If a configuration
   extension sets up the timer, a change made here takes precedence over it.
+
+## systemd-sysupdate
+
+Images with an A/B scheme, such as ParticleOS, describe in `sysupdate.d` how
+[systemd-sysupdate](https://www.freedesktop.org/software/systemd/man/latest/systemd-sysupdate.html)
+updates the system. The page then has a card "System updates". A bootc host
+that has such definitions as well shows it below its versions. The definitions
+of a component, in `sysupdate.NAME.d`, do not count: those for extensions are
+on the page [Extensions](sysext.md).
+
+| State | Meaning |
+| --- | --- |
+| Booted | Runs now, by `IMAGE_VERSION` in `/etc/os-release` |
+| Installed | Complete. A newer one than the booted version is used after a restart |
+| Downloaded | Fetched with `systemd-sysupdate acquire`, not installed yet |
+| Incomplete | A part is missing, as after an update that failed or was cancelled |
+| Did not start | The boot loader has used up its tries, where the definitions count them |
+
+- **Install update** downloads and installs the newest version. It goes on when
+  the page is closed, and can be cancelled. The next update removes what a
+  cancelled or failed one left.
+- To make room, systemd-sysupdate deletes the oldest version first, and it is
+  gone even when the update fails. The definitions protect the booted version
+  only with `ProtectVersion=%A`. Without it, the page refuses an update when the
+  booted version is the oldest of several.
+- Without `IMAGE_VERSION` the page cannot tell whether a restart is needed, and
+  says so.
+- While `systemd-sysupdate-update.service` runs, the page starts nothing. It
+  does not notice an update that `updatectl` or a terminal started.
+- It uses the command and not `updatectl`: that has systemd-sysupdated download,
+  and Fedora's SELinux policy keeps `systemd-pull` from the disks there.
+
+It leaves out going back to an older version, which is done in the menu of the
+boot loader, optional features, the timers and deleting old versions, which
+every update does.
 
 ## What it leaves out
 

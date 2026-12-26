@@ -70,6 +70,7 @@ Conflicts: cockpit-machined < %{version}
 %description -n cockpit-image
 Cockpit component for hosts that are made of images.  It updates the system
 image of bootc hosts, rolls it back, and lists what in /etc differs from it.
+It installs new versions of systems that systemd-sysupdate updates.
 It also manages the extensions that systemd-sysext and systemd-confext merge
 into the system.
 

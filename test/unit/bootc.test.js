@@ -264,6 +264,8 @@ describe("progress", () => {
         assert.equal(parseJob('running\n{"type":"ProgressSteps","task":"staging","steps":1,"stepsTotal":3}\n').percent, 33);
         assert.equal(parseJob('running\n{"type":"ProgressBytes","task":"pulling","bytes":7,"bytesTotal":0}\n').percent, null);
         assert.equal(parseJob('running\n{"type":"Progr').state, "running");
+        assert.equal(parseJob("running\nUpdating to '3' (43% complete).\n").percent, 43);
+        assert.equal(parseJob("running\nMaking room for '3'.\n").percent, null);
     });
 });
 

@@ -41,7 +41,7 @@ const STORES = ["/var/lib/extensions.d", "/var/lib/confexts.d"];
 /* The extension that this very page may have come with */
 export const OWN_NAME = "cockpit-image";
 
-const SYSUPDATE = "/usr/lib/systemd/systemd-sysupdate";
+export const SYSUPDATE = "/usr/lib/systemd/systemd-sysupdate";
 const PULL = "/usr/lib/systemd/systemd-pull";
 const LOCK = "/run/cockpit-machined-extensions.lock";
 
@@ -457,7 +457,8 @@ systemd-"$class" refresh
  * Updates
  */
 
-async function sysupdate<T>(component: string | null, ...args: string[]): Promise<T> {
+/* Without a component this is about the system itself */
+export async function sysupdate<T>(component: string | null, ...args: string[]): Promise<T> {
     return JSON.parse(await cockpit.spawn([SYSUPDATE, ...component ? ["-C", component] : [], ...args, "--json=short"], look));
 }
 
@@ -492,12 +493,15 @@ export const componentOf = (extension: Extension, components: Component[]): Comp
     components.find(c => extension.target !== null && c.files.includes(extension.target));
 
 /* The version to update to, or null when this is the latest */
-export async function checkForUpdate(component: Component): Promise<string | null> {
+export async function checkNew(component: string | null): Promise<string | null> {
     // it exits with 1 when there is nothing new, and says so all the same
     const output = await cockpit.spawn(
-        ["sh", "-c", `out=$(${SYSUPDATE} -C "$1" check-new --json=short) || [ -n "$out" ] || exit 1; printf '%s' "$out"`, "sh", component.name], look);
+        ["sh", "-c", `out=$(${SYSUPDATE} "$@" check-new --json=short) || [ -n "$out" ] || exit 1; printf '%s' "$out"`, "sh",
+            ...component ? ["-C", component] : []], look);
     return (JSON.parse(output) as { available: string | null }).available;
 }
+
+export const checkForUpdate = (component: Component): Promise<string | null> => checkNew(component.name);
 
 /* Merge what is there even when the download fails: an image of before may wait for it */
 export async function updateComponent(component: Component, classes: ExtensionClass[]): Promise<void> {

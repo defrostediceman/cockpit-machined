@@ -4,10 +4,20 @@
        "cockpit": "215"
   },
   "conditions": [
-       {"path-exists": "/usr/bin/bootc"},
+       {"any": [
+           {"path-exists": "/usr/bin/bootc"},
+           {"path-exists": "/etc/sysupdate.d"},
+           {"path-exists": "/run/sysupdate.d"},
+           {"path-exists": "/usr/local/lib/sysupdate.d"},
+           {"path-exists": "/usr/lib/sysupdate.d"}
+       ]},
        {"any": [
            {"path-exists": "/run/ostree-booted"},
-           {"path-exists": "/sysroot/composefs"}
+           {"path-exists": "/sysroot/composefs"},
+           {"path-exists": "/etc/sysupdate.d"},
+           {"path-exists": "/run/sysupdate.d"},
+           {"path-exists": "/usr/local/lib/sysupdate.d"},
+           {"path-exists": "/usr/lib/sysupdate.d"}
        ]}
   ],
   "menu": {
@@ -17,7 +27,7 @@
         "order": 67,
         "keywords": [
             {
-                "matches": ["bootc", "image", "update", "upgrade", "rollback", "composefs", "ostree"]
+                "matches": ["bootc", "image", "update", "upgrade", "rollback", "composefs", "ostree", "sysupdate"]
             }
         ]
      }

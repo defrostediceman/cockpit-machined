@@ -15,7 +15,6 @@ import {
 } from "@patternfly/react-core/dist/esm/components/DescriptionList";
 import { Label } from "@patternfly/react-core/dist/esm/components/Label";
 import { Page, PageSection } from "@patternfly/react-core/dist/esm/components/Page";
-import { Progress, ProgressMeasureLocation } from "@patternfly/react-core/dist/esm/components/Progress";
 import { Switch } from "@patternfly/react-core/dist/esm/components/Switch";
 import { Flex } from "@patternfly/react-core/dist/esm/layouts/Flex";
 import { Stack } from "@patternfly/react-core/dist/esm/layouts/Stack";
@@ -29,21 +28,21 @@ import * as timeformat from "timeformat";
 
 import {
     type AutoUpdate, type Found, type HostImage, type Job, type Version,
-    cancelUpdate, checkForUpdate, forgetUpdate, previousIsNewer, readAutoUpdate, readHostImage, readJob, setAutoUpdate, setRollback, startUpdate,
+    cancelUpdate, checkForUpdate, forgetUpdate, isBootcHost, previousIsNewer, readAutoUpdate, readHostImage, readJob, setAutoUpdate, setRollback, startUpdate,
 } from '../machinedApi/bootc';
+import { hasSystemDefinitions } from '../machinedApi/sysupdate';
 import { errorMessage, logDebug } from '../shared/util';
-import { AutoUpdateDialog, RestartDialog, RollbackDialog } from './dialogs';
+import { AutoUpdateDialog, BootcRestartDialog, RollbackDialog } from './dialogs';
 import { EtcCard } from './etc';
 import { FileSystemsCard } from './filesystems';
+import { JOB_INTERVAL, REFRESH_INTERVAL, UpdateProgress } from './progress';
+import { SysupdateCard } from './sysupdate';
 
 const _ = cockpit.gettext;
 
-const REFRESH_INTERVAL = 30000;
-const JOB_INTERVAL = 1500;
-
 superuser.reload_page_on_change();
 
-function useHostImage(allowed: boolean | null) {
+function useHostImage() {
     const [host, setHost] = useState<HostImage | null>(null);
     const [auto, setAuto] = useState<AutoUpdate | null>(null);
     const [job, setJob] = useState<Job | null>(null);
@@ -91,14 +90,11 @@ function useHostImage(allowed: boolean | null) {
         }
     }, []);
 
-    // bootc only answers administrators, and whether this is one is not known at first
     useEffect(() => {
-        if (!allowed)
-            return;
         refresh();
         const timer = window.setInterval(() => { if (!cockpit.hidden) refresh(); }, REFRESH_INTERVAL);
         return () => window.clearInterval(timer);
-    }, [refresh, allowed]);
+    }, [refresh]);
 
     // the progress of an update, and the versions once it has ended
     const running = job?.state == "running";
@@ -122,21 +118,6 @@ function useHostImage(allowed: boolean | null) {
     return { host, auto, job, problem, refresh };
 }
 
-const taskText = (task: string | null): string => ({
-    pulling: _("Downloading"),
-    importing: _("Importing"),
-    staging: _("Preparing for the next restart"),
-})[task ?? ""] ?? _("Updating");
-
-const UpdateProgress = ({ job, children }: { job: Job, children?: React.ReactNode }) => (
-    <Flex flexWrap={{ default: "nowrap" }} alignItems={{ default: "alignItemsFlexEnd" }}>
-        <Progress id="system-image-progress" className="system-image-progress" title={taskText(job.task)}
-                  value={job.percent ?? 0}
-                  measureLocation={job.percent === null ? ProgressMeasureLocation.none : ProgressMeasureLocation.top} />
-        {children}
-    </Flex>
-);
-
 const shortDigest = (digest: string | null) => digest ? digest.replace(/^sha256:/, "").slice(0, 12) : "";
 
 const FoundAlert = ({ found }: { found: Found }) => {
@@ -156,8 +137,8 @@ const FoundAlert = ({ found }: { found: Found }) => {
     }
 };
 
-const SystemImagePage = ({ host, auto, job, problem, refresh }: {
-    host: HostImage, auto: AutoUpdate | null, job: Job | null, problem: string | null, refresh: () => Promise<void>
+const SystemImagePage = ({ host, auto, job, problem, refresh, sysupdate }: {
+    host: HostImage, auto: AutoUpdate | null, job: Job | null, problem: string | null, refresh: () => Promise<void>, sysupdate: boolean
 }) => {
     const Dialogs = useDialogs();
     const [found, setFound] = useState<Found | null>(null);
@@ -266,7 +247,7 @@ const SystemImagePage = ({ host, auto, job, problem, refresh }: {
                                         </Button>}
                                     {pending &&
                                         <Button variant="primary" id="system-image-restart" isDisabled={locked}
-                                                onClick={() => Dialogs.show(<RestartDialog host={host} onDone={refresh} />)}>
+                                                onClick={() => Dialogs.show(<BootcRestartDialog host={host} onDone={refresh} />)}>
                                             {_("Restart")}
                                         </Button>}
                                 </Flex>
@@ -299,6 +280,7 @@ const SystemImagePage = ({ host, auto, job, problem, refresh }: {
                             </Stack>
                         </CardBody>
                     </Card>
+                    {sysupdate && <SysupdateCard />}
                     <FileSystemsCard host={host} />
                     <EtcCard host={host} locked={updating || !!auto?.running} />
                     {auto?.exists &&
@@ -336,39 +318,63 @@ const SystemImagePage = ({ host, auto, job, problem, refresh }: {
     );
 };
 
-export const SystemImageApp = () => {
-    useEvent(superuser, "changed");
-    const { host, auto, job, problem, refresh } = useHostImage(superuser.allowed);
+const BootcImage = ({ sysupdate }: { sysupdate: boolean }) => {
+    const { host, auto, job, problem, refresh } = useHostImage();
 
     if (!host) {
         return (
             <Page className="pf-m-no-sidebar">
                 <PageSection hasBodyWrapper={false}>
-                    {superuser.allowed === false
-                        ? <EmptyStatePanel title={_("Administrative access is required")}
-                                           paragraph={_("bootc shows the system image only to administrators.")} />
-                        : problem
-                            ? <EmptyStatePanel title={_("The system image could not be read")} paragraph={problem} />
-                            : job?.state == "running"
-                                ? <Card id="system-image-updating" className="ct-card">
-                                    <CardHeader>
-                                        <CardTitle component="h2">{_("The system image is being updated")}</CardTitle>
-                                    </CardHeader>
-                                    <CardBody>
-                                        <Stack hasGutter>
-                                            <UpdateProgress job={job} />
-                                            {_("The versions are shown when the update has finished.")}
-                                        </Stack>
-                                    </CardBody>
-                                </Card>
-                                : <EmptyStatePanel title={auto?.running ? _("An automatic update is running") : _("Loading...")} loading />}
+                    {problem
+                        ? <EmptyStatePanel title={_("The system image could not be read")} paragraph={problem} />
+                        : job?.state == "running"
+                            ? <Card id="system-image-updating" className="ct-card">
+                                <CardHeader>
+                                    <CardTitle component="h2">{_("The system image is being updated")}</CardTitle>
+                                </CardHeader>
+                                <CardBody>
+                                    <Stack hasGutter>
+                                        <UpdateProgress job={job} />
+                                        {_("The versions are shown when the update has finished.")}
+                                    </Stack>
+                                </CardBody>
+                            </Card>
+                            : <EmptyStatePanel title={auto?.running ? _("An automatic update is running") : _("Loading...")} loading />}
                 </PageSection>
             </Page>
         );
     }
+    return <SystemImagePage host={host} auto={auto} job={job} problem={problem} refresh={refresh} sysupdate={sysupdate} />;
+};
+
+export const SystemImageApp = () => {
+    useEvent(superuser, "changed");
+    const { allowed } = superuser;
+    const [updaters, setUpdaters] = useState<{ bootc: boolean, sysupdate: boolean } | null>(null);
+
+    // both only answer administrators, and whether this is one is not known at first
+    useEffect(() => {
+        if (allowed)
+            Promise.all([isBootcHost(), hasSystemDefinitions()]).then(([bootc, sysupdate]) => setUpdaters({ bootc, sysupdate }));
+    }, [allowed]);
+
+    if (updaters?.bootc)
+        return <WithDialogs><BootcImage sysupdate={updaters.sysupdate} /></WithDialogs>;
     return (
         <WithDialogs>
-            <SystemImagePage host={host} auto={auto} job={job} problem={problem} refresh={refresh} />
+            <Page id="system-image" className="pf-m-no-sidebar">
+                <PageSection hasBodyWrapper={false}>
+                    {allowed === false
+                        ? <EmptyStatePanel title={_("Administrative access is required")}
+                                           paragraph={_("The system image is shown only to administrators.")} />
+                        : !updaters
+                            ? <EmptyStatePanel title={_("Loading...")} loading />
+                            : updaters.sysupdate
+                                ? <SysupdateCard />
+                                : <EmptyStatePanel title={_("This host has no system image")}
+                                                   paragraph={_("It does not boot with bootc, and systemd-sysupdate has no definitions for the system.")} />}
+                </PageSection>
+            </Page>
         </WithDialogs>
     );
 };

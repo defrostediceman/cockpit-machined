@@ -27,7 +27,8 @@ not instead of it.
   the host, with its files and state.
 - **System image**: on bootc hosts, check for a newer image, download it,
   restart into it and roll back, with OSTree or composefs. Lists what in `/etc`
-  differs from the image, and which changes of the image were not applied.
+  differs from the image, and which changes of the image were not applied. Also
+  updates A/B images with systemd-sysupdate.
 - **Firewall**: chains, rules and sets, with a wizard that
   turns "let A reach B" into rules. One plain nftables file, loaded at boot.
   Nothing else runs on the host.
@@ -80,7 +81,7 @@ checking signatures and installing from source.
 | [Networking](docs/networking.md) | The networking page: systemd-networkd & NetworkManager |
 | [Extensions](docs/sysext.md) | The sysext and confext page |
 | [Customised units](docs/units.md) | The page for changed units |
-| [System image](docs/bootc.md) | The page for the image of a bootc host |
+| [System image](docs/bootc.md) | The page for bootc hosts and systemd-sysupdate |
 | [Firewall](docs/firewall.md) | The nftables page |
 | [Development](docs/development.md) | Building, linting, translations |
 | [Testing](docs/testing.md) | Unit tests, the test VM, browser tests |
