@@ -44,7 +44,7 @@ export const ActionDialog = ({ id, title, failure, action, actionLabel, danger, 
     action: () => Promise<void>,
     actionLabel: string,
     danger?: boolean,
-    problem?: string | null,
+    problem?: string | boolean | null,
     onDone: () => void,
     children: React.ReactNode,
 }) => {
@@ -97,7 +97,7 @@ export const SecureBootDialog = ({ machine, current, onDone } : { machine: Machi
     return (
         <ActionDialog id="vm-secure-boot-dialog" title={cockpit.format(_("Secure Boot of $0"), machine.name)}
                       failure={_("The setting could not be saved")} actionLabel={_("Save")} onDone={onDone}
-                      problem={secureBoot == current ? _("Nothing has changed") : null}
+                      problem={secureBoot == current}
                       action={() => vmConfigure(machine.name, { secureBoot })}>
             <Alert variant="warning" isInline title={_("A change resets the UEFI settings of the virtual machine")}>
                 {_("Boot entries and keys added in the virtual machine are lost. Disks that a TPM unlocks, such as with BitLocker, can ask for their recovery key.")}
@@ -216,10 +216,10 @@ export const noBridges = () => _("There is no bridge that systemd-networkd made.
 export const networkdWarning = () =>
     _("systemd-networkd does not run on this host. Nothing else sets up the interface on the host, so the virtual machine gets no address.");
 
-/* What the dialogs need to know of the present settings, and which card they are for: null for a new one */
 interface VmCardDialogProps {
     machine: Machine;
     settings: { network: VmNetwork } & VmCards;
+    /* the number of the card, or null for a new one */
     id: number | null;
     onDone: () => void;
 }
@@ -244,7 +244,6 @@ export const VmNetworkDialog = ({ machine, settings, id, onDone } : VmCardDialog
         listVlanBridges().then(setVlanBridges, () => null);
     }, [current]);
 
-    const inBridge = network == "tap" && bridge !== null;
     const radio = (type: VmNetwork) =>
         <Radio key={type} id={"vm-network-" + type} name="vm-network-type" label={networkLabels()[type]}
                description={networkHelp()[type]}
@@ -252,7 +251,7 @@ export const VmNetworkDialog = ({ machine, settings, id, onDone } : VmCardDialog
 
     // a setting that has no effect is shown until it is taken back
     const separates = bridge !== null && !!vlanBridges?.includes(bridge);
-    const showVlan = inBridge && (separates || (bridge == current.bridge && current.vlan !== undefined));
+    const showVlan = bridge !== null && (separates || (bridge == current.bridge && current.vlan !== undefined));
     const vlan: VmVlan | undefined = !showVlan || vlanMode == "none" ? undefined : vlanMode == "all" ? "all" : Number(vlanText);
     const noEffect = vlanBridges !== null && !separates && vlan !== undefined;
     const vlanProblem = typeof vlan == "number" && !validVlan(vlan) ? _("Enter a number from 1 to 4094.") : null;
@@ -269,7 +268,7 @@ export const VmNetworkDialog = ({ machine, settings, id, onDone } : VmCardDialog
 
     async function save(): Promise<void> {
         if (first)
-            return vmConfigure(machine.name, { network, bridge: inBridge ? bridge : null, vlan, mac: network == "tap" && mac ? mac : null });
+            return vmConfigure(machine.name, { network, bridge, vlan, mac: network == "tap" && mac ? mac : null });
         // as they are now: somebody else can have changed them
         const { cards } = await getVmSettings(machine);
         const free = id ?? freeCardId(cards);
@@ -284,15 +283,15 @@ export const VmNetworkDialog = ({ machine, settings, id, onDone } : VmCardDialog
                       title={cockpit.format(id === null ? _("Add network interface to $0") : _("$0 network interface"), machine.name)}
                       failure={_("Network interface could not be saved")} actionLabel={id === null ? _("Add") : _("Save")}
                       problem={macProblem ?? vlanProblem} onDone={onDone} action={save}>
-            <AfterShutdown machine={machine} bridge={id !== null && ((inBridge ? bridge : null) != current.bridge || vlan != current.vlan)} />
+            <AfterShutdown machine={machine} bridge={id !== null && (bridge != current.bridge || vlan != current.vlan)} />
             {network == "tap" && !networkd &&
                 <Alert id="vm-network-warning" variant="warning" isInline title={networkdWarning()} />}
             <FormGroup label={_("Type")} role="radiogroup" hasNoPaddingTop>
                 {radio("tap")}
                 <Radio id="vm-network-bridge" name="vm-network-type" label={_("Bridge")}
                        description={bridges.length > 0 ? bridgeHelp() : noBridges()} isDisabled={bridges.length == 0}
-                       isChecked={inBridge} onChange={() => { setNetwork("tap"); setBridge(bridge ?? bridges[0]) }}
-                       body={inBridge &&
+                       isChecked={bridge !== null} onChange={() => { setNetwork("tap"); setBridge(bridge ?? bridges[0]) }}
+                       body={bridge !== null &&
                            <FormSelect id="vm-network-bridge-name" aria-label={_("Bridge")} value={bridge}
                                        onChange={(_ev, value) => setBridge(value)}>
                                {bridges.map(b => <FormSelectOption key={b} value={b} label={b} />)}
@@ -334,11 +333,13 @@ export const VmNetworkDialog = ({ machine, settings, id, onDone } : VmCardDialog
     );
 };
 
-export const RemoveCardDialog = ({ machine, settings, id, onDone } : VmCardDialogProps & { id: number }) => (
+export const RemoveCardDialog = ({ machine, id, bridge, mac, onDone } : {
+    machine: Machine, id: number, bridge: string | null, mac: string | null, onDone: () => void
+}) => (
     <ActionDialog id="vm-remove-network-dialog" title={cockpit.format(_("Remove network interface from $0?"), machine.name)}
                   failure={_("Network interface could not be removed")} actionLabel={_("Remove")} danger onDone={onDone}
                   action={async () => vmConfigure(machine.name, { cards: (await getVmSettings(machine)).cards.filter(card => card.id != id) })}>
-        <AfterShutdown machine={machine} bridge={!!settings.cards.find(card => card.id == id)?.bridge} />
-        <FormGroup label={_("MAC address")} hasNoPaddingTop>{settings.cards.find(card => card.id == id)?.mac}</FormGroup>
+        <AfterShutdown machine={machine} bridge={bridge !== null} />
+        <FormGroup label={_("MAC address")} hasNoPaddingTop>{mac}</FormGroup>
     </ActionDialog>
 );

@@ -2,7 +2,7 @@
 // just vm-check looks into the guest for them.
 // Steps (CMTEST_STEPS): bad first add restart look vlan trunk untagged remove
 import { start, steps } from './lib.mjs';
-import { id, state, GUEST } from './vmlib.mjs';
+import { id, restart, GUEST } from './vmlib.mjs';
 const t = await start();
 const { page, f, shot } = t;
 const n = 'cmtest-fu'; const K = id(n); const D = '#vm-network-dialog';
@@ -48,13 +48,7 @@ await steps(t, 'cards', {
             await mac('-' + card, '52:54:00:aa:00:0' + card);
         }
     },
-    restart: async () => {
-        await f.click(K + '-shutdown-button'); await f.click(K + '-off-confirm');
-        await f.locator(K + '-run:not([disabled])').waitFor({ timeout: GUEST });
-        await page.waitForTimeout(2000);
-        await f.click(K + '-run');
-        await state(f, n, 'Running', 120000);
-    },
+    restart: () => restart(page, f, n),
     look: async () => {
         await f.locator(K + '-network-3-source', { hasText: 'vt-cmtest-fu+3' }).waitFor({ timeout: 30000 });
         await f.locator(K + '-addresses').waitFor({ timeout: GUEST });

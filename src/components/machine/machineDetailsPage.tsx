@@ -603,25 +603,24 @@ const NetworksCard = ({ machine } : { machine: Machine }) => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
     useEffect(loadSettings, [machine.name, machine.connectionName, machine.state, vm]);
 
-    const cardIds = [1, ...(settings?.cards ?? []).map(card => card.id)].join(" ");
+    const cardIds = [1, ...(settings?.cards ?? []).map(card => card.id)];
     useEffect(() => {
         setLinks(null);
         if (!vm || !isUp || !vmspawn)
             return;
         let current = true;
-        const ids = cardIds.split(" ").map(Number);
         const load = () => {
             // the Networking page can have changed them
             listVlanBridges().then(setVlanBridges, () => null);
-            getVmLinks(machine, ids).then(found => { if (current) setLinks(Object.fromEntries(found.map((link, i) => [ids[i], link]))); },
-                                          () => { if (current) setLinks({}); });
+            getVmLinks(machine, cardIds).then(found => { if (current) setLinks(Object.fromEntries(found.map((link, i) => [cardIds[i], link]))); },
+                                              () => { if (current) setLinks({}); });
         };
         load();
         networkdActive().then(setNetworkd);
         const timer = window.setInterval(load, 5000);
         return () => { current = false; window.clearInterval(timer) };
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [machine.name, vm, isUp, vmspawn, cardIds]);
+    }, [machine.name, vm, isUp, vmspawn, cardIds.join()]);
 
     // What is said here is what was found: the interface is looked up on
     // the host, and systemd-networkd only gets the blame when it does not run
@@ -656,7 +655,7 @@ const NetworksCard = ({ machine } : { machine: Machine }) => {
             <Flex spaceItems={{ default: 'spaceItemsSm' }} justifyContent={{ default: 'justifyContentFlexEnd' }} flexWrap={{ default: 'nowrap' }}>
                 {card != 1 &&
                     <Button id={`${prefix}-remove`} variant="secondary" size="sm" isDanger isDisabled={vmConfigProblem() !== null}
-                            onClick={() => Dialogs.show(<RemoveCardDialog machine={machine} settings={settings} id={card} onDone={loadSettings} />)}>
+                            onClick={() => Dialogs.show(<RemoveCardDialog machine={machine} id={card} bridge={bridge} mac={mac} onDone={loadSettings} />)}>
                         {_("Remove")}
                     </Button>}
                 <Button id={`${prefix}-edit`} variant="secondary" size="sm" isDisabled={vmConfigProblem() !== null}

@@ -43,7 +43,7 @@ const AddShareDialog = ({ machine, onDone } : { machine: Machine, onDone: () => 
     return (
         <ActionDialog id="vm-add-share-dialog" title={cockpit.format(_("Share a directory with $0"), machine.name)}
                       failure={_("The directory could not be shared")} actionLabel={_("Share")} onDone={onDone}
-                      problem={!possible || !path.startsWith("/") ? _("Select a directory") : targetProblem}
+                      problem={!possible || !path.startsWith("/") || targetProblem}
                       action={() => vmAddShare(machine, { source: path, target: mountPoint, readOnly })}>
             <AfterShutdown machine={machine} />
             {!possible &&
@@ -112,7 +112,7 @@ export const SharesCard = ({ machine } : { machine: Machine }) => {
                                                   onClick={() => Dialogs.show(
                                                       <ActionDialog id="vm-remove-share-dialog" title={cockpit.format(_("Stop sharing with $0?"), machine.name)}
                                                                     failure={_("The setting could not be saved")} actionLabel={_("Stop sharing")} danger onDone={load}
-                                                                    action={() => vmConfigure(machine.name, { removeShare: share.arg })}>
+                                                                    action={() => vmConfigure(machine.name, { removeArg: share.arg })}>
                                                           <AfterShutdown machine={machine} />
                                                           <FormGroup label={_("Directory on the host")} hasNoPaddingTop>{share.source}</FormGroup>
                                                           {_("The files in it are kept.")}

@@ -927,28 +927,25 @@ vm-check *args:
         page tfirst.mjs address
         ssh="ssh -q -i /run/cmtest/fu-key -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o BatchMode=yes -o ConnectTimeout=5"
         login() {
-            address=
             for i in $(seq 60); do
                 for a in $(cat "$harness/first-ip.txt") $(vm 'networkctl status vt-cmtest-fu --no-pager 2>/dev/null' < /dev/null | sed -n 's/.* \([0-9][0-9.]*\) (to .*/\1/p'); do
                     if vm "$ssh anna@$a true" < /dev/null; then address=$a; return; fi
                 done
                 sleep 3
             done
+            die "anna cannot log into cmtest-fu with her key"
         }
         login
-        [ -n "$address" ] || die "anna cannot log into cmtest-fu with her key"
         echo "ok        anna logs into cmtest-fu with her key"
         page tfirst.mjs address
         [ "$(cat "$harness/first-ip.txt")" = "$address" ] || die "the page shows $(cat "$harness/first-ip.txt") for cmtest-fu, which is at $address"
         echo "ok        the page shows the address of cmtest-fu"
         host "anna has the password that was given" \
             "(sleep 2; echo cmtest-pw; sleep 3) | timeout 20 $ssh -tt anna@$address \"su anna -c 'echo the-password-is-right'\" | grep -q the-password-is-right"
-        page tcards.mjs "bad first add"
-        page tcards.mjs "restart look"
+        page tcards.mjs "bad first add restart look"
         soon "the interfaces of the added cards are on the host" 'ip link show vt-cmtest-fu+2 >/dev/null && ip link show vt-cmtest-fu+3 >/dev/null'
         guest() {
             login
-            [ -n "$address" ] || die "anna cannot log into cmtest-fu any more"
             macs=$(vm "$ssh anna@$address 'cd /sys/class/net && for d in eth*; do echo \$d \$(cat \$d/address); done'" < /dev/null | tr '\n' ' ')
             [ "$macs" = "$1" ] || die "the guest has these cards: $macs"
             echo "ok        the guest has these cards: $macs"
@@ -974,8 +971,8 @@ vm-check *args:
         page tshares.mjs "bad add twice restart look"
         login
         inguest() { vm "(sleep 2; echo cmtest-pw; sleep 5) | timeout 30 $ssh -tt anna@$address \"if command -v sudo >/dev/null; then sudo sh -c '$1'; else doas sh -c '$1'; fi\"" < /dev/null; }
-        inguest 'mkdir -p /mnt/a /mnt/b; mount -t virtiofs mnt0 /mnt/a; mount -t virtiofs mnt1 /mnt/b; cat /mnt/a/a /mnt/b/b && echo from-the-guest > /mnt/a/c && ! touch /mnt/b/c && echo the-guest-is-done' > "$harness/share.log" 2>&1 || true
-        grep -q the-guest-is-done "$harness/share.log" || die "the directories are not shared as they should be: $(cat "$harness/share.log")"
+        out=$(inguest 'mkdir -p /mnt/a /mnt/b; mount -t virtiofs mnt0 /mnt/a; mount -t virtiofs mnt1 /mnt/b; cat /mnt/a/a /mnt/b/b && echo from-the-guest > /mnt/a/c && ! touch /mnt/b/c && echo the-guest-is-done' 2>&1) || true
+        echo "$out" | grep -q the-guest-is-done || die "the directories are not shared as they should be: $out"
         host "the guest wrote to the directory that is writeable, and could not write to the other" \
             'grep -qx from-the-guest /var/tmp/cmtest-share/c && test "$(ls /var/tmp/cmtest-share-ro)" = b'
         page tshares.mjs remove
@@ -987,10 +984,10 @@ vm-check *args:
         host "with Secure Boot cmtest-fu runs, but its image is not started" 'systemctl is-active systemd-vmspawn@cmtest-fu'
         page tsecboot.mjs off
         login
-        [ -n "$address" ] || die "cmtest-fu does not start again without Secure Boot"
         echo "ok        without Secure Boot the image starts again"
         unset CMTEST_SSH_KEY
         page tfirst.mjs delete
+        vm 'networkctl delete cmtest-br3' < /dev/null
         host "the shared directories are left alone" 'test -s /var/tmp/cmtest-share/a && test -s /var/tmp/cmtest-share-ro/b && rm -r /var/tmp/cmtest-share /var/tmp/cmtest-share-ro'
         host "cmtest-fu is gone with its seed" '! ls -d /var/lib/machines/cmtest-fu* /var/lib/cockpit-machined/disks/cmtest-fu /etc/systemd/system/systemd-vmspawn@cmtest-fu.service.d 2>/dev/null'
 

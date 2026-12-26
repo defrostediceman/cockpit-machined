@@ -69,10 +69,8 @@ export interface Share {
 /* Firmware that has Secure Boot on from the start, with the keys of Microsoft.
  * systemd-vmspawn otherwise takes one without keys, which starts everything.
  */
-const FIRMWARE_OPTION = "--firmware-features=";
-const SECURE_BOOT_OPTION = FIRMWARE_OPTION + "secure-boot,enrolled-keys";
-const hasKeys = (arg: string): boolean => arg.startsWith(FIRMWARE_OPTION) && arg.slice(FIRMWARE_OPTION.length).split(",")
-        .includes("enrolled-keys");
+const SECURE_BOOT_OPTION = "--firmware-features=secure-boot,enrolled-keys";
+const hasKeys = (arg: string): boolean => /^--firmware-features=(.*,)?enrolled-keys(,|$)/.test(arg);
 
 const SHARE_OPTIONS = ["--bind=", "--bind-ro="];
 
@@ -1197,11 +1195,9 @@ export interface VmConfig {
     cdrom?: string | null;
     /* a disk image or block device to add */
     addDisk?: { path: string, format: ExtraDisk["format"] };
-    /* the option of a disk to remove */
-    removeDisk?: string;
     addShare?: Omit<Share, "arg">;
-    /* the option of a shared directory to remove */
-    removeShare?: string;
+    /* the option of a disk or a shared directory to remove */
+    removeArg?: string;
     /* start only what is signed for the keys of Microsoft; the VM must not run when this is given */
     secureBoot?: boolean;
     network?: VmNetwork;
@@ -1274,7 +1270,7 @@ export function vmCommandLine(current: string[], config: VmConfig, keysFile: str
         options["--load-credential=ssh.authorized_keys.root:"] = keysFile;
 
     const argv = current.filter(arg => !Object.keys(options).some(option => arg.startsWith(option)) &&
-                                       arg !== config.removeDisk && arg !== config.removeShare &&
+                                       arg !== config.removeArg &&
                                        !(config.secureBoot !== undefined && hasKeys(arg)) &&
                                        !(config.network && [...NETWORK_TAP_OPTIONS, "--network-user-mode"].includes(arg)))
             .concat(Object.entries(options).flatMap(([option, value]) => value === null ? [] : option + value));
@@ -1317,14 +1313,16 @@ export function vmDropin(name: string, argv: string[], { mac, cards }: ReturnTyp
             .filter((path, index, paths) => path.startsWith("/dev/") && paths.indexOf(path) == index);
 
     // --bind-ro= only asks the guest to mount it read-only, and root there can do otherwise
-    const sources = (readOnly: boolean) => shares.filter(share => share.readOnly == readOnly && share.source.startsWith("/")).map(share => share.source);
-    const readOnly = sources(true).filter(source => !holdsVmFiles(source));
-    const writeable = readOnly.length > 0 ? [...sources(false), ...disks.map(disk => disk.path)] : [];
+    const absolute = shares.filter(share => share.source.startsWith("/"));
+    const readOnly = absolute.filter(share => share.readOnly && !holdsVmFiles(share.source)).map(share => share.source);
+    const writeable = readOnly.length > 0
+        ? [...absolute.filter(share => !share.readOnly).map(share => share.source), ...disks.map(disk => disk.path)]
+        : [];
 
     return [
         "# Written by Cockpit",
         // systemd-vmspawn fails without a directory that it is to share
-        ...(shares.length > 0 ? ["[Unit]", ...[...sources(false), ...sources(true)].map(path => `RequiresMountsFor=${quoteWord(path, false)}`)] : []),
+        ...(absolute.length > 0 ? ["[Unit]", ...absolute.map(share => `RequiresMountsFor=${quoteWord(share.source, false)}`)] : []),
         "[Service]",
         `RuntimeDirectory=cockpit-vm-${name}`,
         "RuntimeDirectoryMode=0700",
@@ -1392,10 +1390,10 @@ async function checkMacs(name: string, macs: string[]): Promise<void> {
         throw new Error(cockpit.format(_("Two network interfaces cannot have the same MAC address $0"), twice));
     if (macs.length == 0)
         return;
-    const script = 'for f in "$1"/systemd-vmspawn@*.service.d/*.conf; do case $f in "$2"/*) ;; *) grep -sHoiE "$3" -- "$f" || :;; esac; done';
-    const found = await cockpit.spawn(["sh", "-c", script, "sh", "/etc/systemd/system", vmConfigDir(name), macs.join("|")],
+    const script = 'grep -sHoiE -e "$2" -- "$1"/systemd-vmspawn@*.service.d/*.conf || :';
+    const found = await cockpit.spawn(["sh", "-c", script, "sh", "/etc/systemd/system", macs.join("|")],
                                       { err: "message", superuser: "require" });
-    const [, other, mac] = /systemd-vmspawn@(.+)\.service\.d\/[^/]*:((?:[0-9a-f]{2}:){5}[0-9a-f]{2})$/im.exec(found) ?? [];
+    const [, other, mac] = [...found.matchAll(/systemd-vmspawn@(.+)\.service\.d\/.*\.conf:(.+)$/gm)].find(match => match[1] != name) ?? [];
     if (mac)
         throw new Error(cockpit.format(_("The virtual machine $0 already has the MAC address $1"), other, mac));
 }
@@ -1784,9 +1782,6 @@ export async function vmAddFirstLogin(name: string, user: string, hash: string, 
     }
 }
 
-/* Take a disk away from a VM, and delete it if this page made it and that
- * is asked for.
- */
 /* Is this what a directory can be mounted on in a guest? */
 export const validMountPoint = (path: string): boolean =>
     /^(\/[^/]+)+$/.test(path) && !path.split("/").some(part => part == "." || part == "..") && !hasControlCharacters(path);
@@ -1812,8 +1807,11 @@ export const canShare = (): Promise<boolean> =>
     cockpit.spawn(["sh", "-c", "command -v virtiofsd || test -x /usr/libexec/virtiofsd || test -x /usr/lib/virtiofsd"], { err: "ignore" })
             .then(() => true, () => false);
 
+/* Take a disk away from a VM, and delete it if this page made it and that
+ * is asked for.
+ */
 export async function vmRemoveDisk(name: string, disk: ExtraDisk, deleteFile: boolean): Promise<void> {
-    await vmConfigure(name, { removeDisk: disk.arg });
+    await vmConfigure(name, { removeArg: disk.arg });
     if (deleteFile && vmOwnsDisk(name, disk)) {
         const kept = await removeVmDiskFiles(name, [disk.path]);
         if (kept.length > 0)

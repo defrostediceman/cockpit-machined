@@ -29,6 +29,17 @@ export async function pick(f, path) {
     await f.locator('[role=option]:not([disabled])', { hasText: path.split('/').pop() }).first().click({ timeout: 15000 });
 }
 
+// Shut a machine down, and start it again
+export async function restart(page, f, n) {
+    const K = id(n);
+    await f.click(K + '-shutdown-button');
+    await f.click(K + '-off-confirm');
+    await f.locator(K + '-run:not([disabled])').waitFor({ timeout: GUEST });
+    await page.waitForTimeout(2000);
+    await f.click(K + '-run');
+    await state(f, n, 'Running', 120000);
+}
+
 // Force a machine off when it runs, and delete it
 export async function remove(page, f, n) {
     const K = id(n);
