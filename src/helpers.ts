@@ -8,7 +8,7 @@ import type { Machine } from './types';
 
 const _ = cockpit.gettext;
 
-export { errorMessage, logDebug } from './shared/util';
+export { addressToVerify, errorMessage, logDebug } from './shared/util';
 
 /* Made when it is asked for and not when this file is loaded: the
  * translations are loaded after the code of the page.

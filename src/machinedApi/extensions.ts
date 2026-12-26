@@ -13,7 +13,7 @@
 
 import cockpit from 'cockpit';
 
-import { errorMessage, logDebug } from '../shared/util';
+import { addressToVerify, errorMessage, logDebug } from '../shared/util';
 
 const _ = cockpit.gettext;
 
@@ -87,6 +87,8 @@ export interface Component {
     version: string | null;
     /* The files of that version */
     files: string[];
+    /* An update that was cut short is in the way of the next one */
+    partial: boolean;
 }
 
 /*
@@ -450,7 +452,7 @@ done
 mkdir -p -- "$dir"
 ${PULL} raw --class="$class" --verify="$verify" --keep-download=no "$url" "$name"
 systemd-"$class" refresh
-`, [name, extensionClass, verify, url, dir]);
+`, [name, extensionClass, verify, addressToVerify(url, verify), dir]);
 }
 
 /*
@@ -475,11 +477,15 @@ export async function readComponents(extensions: Extension[]): Promise<Component
     const targets = new Set(extensions.map(e => e.target));
     const components = await Promise.all(names.map(async (name): Promise<Component | null> => {
         try {
-            const { current } = await sysupdate<{ current: string | null }>(name, "list", "--offline");
-            if (!current)
-                return null;
-            const { contents } = await sysupdate<{ contents: { path: string }[] }>(name, "list", current, "--offline");
-            return { name, version: current, files: contents.map(c => c.path) };
+            // the newest first
+            const { all } = await sysupdate<{ all: string[] }>(name, "list", "--offline");
+            const versions = await Promise.all(all.map(async version => ({
+                version, ...await sysupdate<{ partial: boolean, contents: { path: string }[] }>(name, "list", version, "--offline")
+            })));
+            const current = versions.find(v => !v.partial);
+            return current
+                ? { name, version: current.version, files: current.contents.map(c => c.path), partial: versions.some(v => v.partial) }
+                : null;
         } catch (ex) {
             logDebug("cannot read the component", name, ex);
             return null;
@@ -503,9 +509,9 @@ export async function checkForUpdate(component: Component): Promise<string | nul
 export async function updateComponent(component: Component, classes: ExtensionClass[]): Promise<void> {
     await change(`
 status=0
-${SYSUPDATE} -C "$1" update || status=$?
-shift
+{ [ "$2" = false ] || ${SYSUPDATE} -C "$1" vacuum; } && ${SYSUPDATE} -C "$1" update || status=$?
+shift 2
 for class; do systemd-"$class" refresh || status=$?; done
 exit $status
-`, [component.name, ...classes]);
+`, [component.name, String(component.partial), ...classes]);
 }

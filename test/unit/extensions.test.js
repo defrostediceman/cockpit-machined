@@ -205,12 +205,14 @@ describe("updates", () => {
             if (name == "broken")
                 return stub.fail({ exit_status: 1 });
             if (argv[at + 3] == "--offline")
-                return json({ current: name == "empty" ? null : "1.2", all: [] });
-            return json({ contents: [{ path: name == "tools" ? "/var/lib/extensions.d/tools-1.2.raw" : "/boot/other" }] });
+                return json({ all: name == "empty" ? [] : ["1.3", "1.2"] });
+            if (argv[at + 3] == "1.3")
+                return json({ partial: true, contents: [{ path: "/var/lib/extensions.d/.sysupdate.partial.tools-1.3.raw" }] });
+            return json({ partial: false, contents: [{ path: name == "tools" ? "/var/lib/extensions.d/tools-1.2.raw" : "/boot/other" }] });
         });
         const managed = extension({ target: "/var/lib/extensions.d/tools-1.2.raw" });
         const components = await readComponents([managed, extension()]);
-        assert.deepEqual(components, [{ name: "tools", version: "1.2", files: ["/var/lib/extensions.d/tools-1.2.raw"] }]);
+        assert.deepEqual(components, [{ name: "tools", version: "1.2", files: ["/var/lib/extensions.d/tools-1.2.raw"], partial: true }]);
         assert.equal(componentOf(managed, components), components[0]);
         assert.equal(componentOf(extension(), components), undefined);
     });
@@ -322,7 +324,7 @@ describe("changes", () => {
     test("a download is verified, and merged", async () => {
         await downloadExtension("https://h/tools-1.raw", "tools", "sysext", "signature");
         assert.deepEqual(calls(), [
-            "systemd-pull raw --class=sysext --verify=signature --keep-download=no https://h/tools-1.raw tools", "systemd-sysext refresh"]);
+            "systemd-pull raw --class=sysext --verify=signature --keep-download=no https://h/tools-1.raw#signature tools", "systemd-sysext refresh"]);
         await assert.rejects(downloadExtension("https://h/tools-1.raw", "tools", "sysext", "signature"), /with this name already exists/);
         await assert.rejects(downloadExtension("--force", "x", "sysext", "signature"), /cannot be downloaded/);
         assert.equal(calls().length, 2);
@@ -335,9 +337,11 @@ describe("changes", () => {
     });
 
     test("an update is merged, and a failed one is told", async () => {
-        const component = { name: "tools", version: "1", files: [] };
+        const component = { name: "tools", version: "1", files: [], partial: false };
         await updateComponent(component, ["sysext", "confext"]);
         assert.deepEqual(calls(), ["systemd-sysupdate -C tools update", "systemd-sysext refresh", "systemd-confext refresh"]);
+        await updateComponent({ ...component, partial: true }, ["sysext"]);
+        assert.deepEqual(calls().slice(3), ["systemd-sysupdate -C tools vacuum", "systemd-sysupdate -C tools update", "systemd-sysext refresh"]);
         program("usr/lib/systemd/systemd-sysupdate", "echo no network >&2; exit 3");
         await assert.rejects(updateComponent(component, ["sysext"]), /no network/);
         assert.equal(calls().at(-1), "systemd-sysext refresh");

@@ -16,7 +16,7 @@ import cockpit from 'cockpit';
 import ipaddr from 'ipaddr.js';
 
 import type { ConnectionInfo, ConnectionName, Consoles, GuestUnit, ImageInfo, Machine, MachineState, Runner, RunningInfo } from '../types';
-import { errorMessage, errorName, isVm, logDebug } from '../helpers';
+import { addressToVerify, errorMessage, errorName, isVm, logDebug } from '../helpers';
 import { call, get, getAll, known, machined, num, str, systemd } from './client';
 import { isFedoraImage } from './fedoraimage';
 import { forceStopUnit, guestRank, guestUnitOf, guestUsesImage, isMachineScope, listGuestUnits, restartUnit, stopUnit } from './guestunits';
@@ -1102,10 +1102,7 @@ export type ImageVerification = "signature" | "checksum" | "no";
  * the SELinux policy of Fedora 45 does not let importd execute that; use
  * "importctl import-raw" when it does.
  *
- * importd does not take a checksum either, only its helper does.  That one
- * uses an earlier download again without checking it when the server says that
- * it is the same.  It finds those by the address, so the checksum is part of
- * that; the server does not get to see it.
+ * importd does not take a checksum either, only its helper does.
  */
 export function vmImageInstall(
     name: string,
@@ -1117,10 +1114,10 @@ export function vmImageInstall(
     // channel does not stop it, and it would go on to finish the image.
     const proc = cockpit.spawn("verify" in source
         ? ["importctl", "--class=machine", "--no-ask-password", "--keep-download=no", "--verify=" + source.verify,
-            "pull-raw", "--", source.url, name]
+            "pull-raw", "--", addressToVerify(source.url, source.verify), name]
         : ["sh", "-c", 'echo "pid $$"; exec "$0" "$@"', ..."url" in source
             ? ["/usr/lib/systemd/systemd-pull", "--class=machine", "--keep-download=no", "--verify=" + source.sha256,
-                "raw", "--", source.url + "#" + source.sha256, name]
+                "raw", "--", addressToVerify(source.url, source.sha256), name]
             : ["/usr/lib/systemd/systemd-import", "--class=machine", "raw", "--", source.path, name]],
                                { err: "out", superuser: "require" });
     let pid: string | null = null;

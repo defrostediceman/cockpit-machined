@@ -1553,7 +1553,7 @@ describe("with files", () => {
         test("an archive is verified and comes without the settings of its server", { skip: !flock }, async () => {
             await startDownload("https://example.com/a.tar.xz", "a", "signature", false);
             assert.equal(fs.readFileSync(dir("pulled"), "utf8"),
-                         "--class=machine --keep-download=no --settings=no --verify=signature tar -- https://example.com/a.tar.xz a\n");
+                         "--class=machine --keep-download=no --settings=no --verify=signature tar -- https://example.com/a.tar.xz#signature a\n");
         });
 
         test("a name that is being downloaded is not started twice", async () => {

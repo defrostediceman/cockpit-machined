@@ -14,3 +14,9 @@ export function errorMessage(ex: unknown): string {
         return ex.message;
     return String(ex);
 }
+
+/* systemd uses an earlier download again without verifying it when the server
+ * says that it is the same.  It finds those by the address, so how to verify
+ * the image becomes a part of that, which the server does not get to see.
+ */
+export const addressToVerify = (url: string, verify: string): string => verify == "no" ? url : `${url}#${verify}`;
