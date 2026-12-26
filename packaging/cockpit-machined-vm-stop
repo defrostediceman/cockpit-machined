@@ -1,0 +1,20 @@
+#!/bin/sh
+# SPDX-License-Identifier: LGPL-2.1-or-later
+
+# ExecStop= of systemd-vmspawn@.service: shuts the guest down with its power
+# button and waits for it.  systemd-vmspawn itself cuts the power of every guest
+# whose systemd it cannot reach over SSH.
+
+control=${RUNTIME_DIRECTORY:-/run/systemd/vmspawn}/$1/control
+request() { varlinkctl call "$control" "io.systemd.MachineInstance.$1" '{}' >/dev/null 2>&1; }
+
+# it has ended already, or was killed
+[ -n "$MAINPID" ] || exit 0
+
+# a guest that is paused does not hear the button, and one that is still booting neither
+request Resume
+for i in $(seq 18); do
+    request PowerOff
+    ! timeout 10 tail --pid="$MAINPID" -s 0.2 -f /dev/null || exit 0
+done
+echo "The guest did not shut down within 3 minutes" >&2

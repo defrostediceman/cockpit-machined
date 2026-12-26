@@ -105,8 +105,9 @@ rpm-check dir:
         fail() { echo "rpm-check: $1" >&2; exit 1; }
         unit=/usr/lib/systemd/system/cockpit-nftables.service
         dropin=/usr/lib/systemd/system/nftables.service.d/50-cockpit-nftables.conf
-        machined=$(printf "%s\n" /usr/libexec/cockpit-machined-{backup,notify} /usr/lib/systemd/system/cockpit-machined-notify@.service \
-            /usr/lib/systemd/system/{cockpit-machined-backup,bootc-fetch-apply-updates,systemd-sysupdate,podman-auto-update}.service.d{,/50-cockpit-machined-notify.conf})
+        machined=$(printf "%s\n" /usr/libexec/cockpit-machined-{backup,notify,vm-stop} /usr/lib/systemd/system/cockpit-machined-notify@.service \
+            /usr/lib/systemd/system/{cockpit-machined-backup,bootc-fetch-apply-updates,systemd-sysupdate,podman-auto-update}.service.d{,/50-cockpit-machined-notify.conf} \
+            /usr/lib/systemd/system/systemd-vmspawn@.service.d{,/50-cockpit-machined.conf})
         wanted=/etc/systemd/system/sysinit.target.wants/cockpit-nftables.service
         check_files() {
             local package=$1 metainfo=${1#cockpit-} page=$2 files more f

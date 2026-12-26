@@ -42,7 +42,6 @@ const CLONE_TIMEOUT = 30 * 60 * 1000;
 const MAX_POLLED_MACHINES = 20;
 
 const SIGINT = 2;
-const SIGKILL = 9;
 /* glibc reserves the first two real-time signals, so SIGRTMIN is 34 */
 const SIGRTMIN = 34;
 
@@ -941,7 +940,7 @@ export async function vmResume(machine: Machine): Promise<void> {
  * guest to power off, and a guest that takes the request and hangs holds the
  * stop up until the unit runs out of time.  So for a VM in a unit of its own
  * QEMU is killed, which is the leader of the machine; systemd-vmspawn cleans
- * up after it and exits.
+ * up after it and exits.  Machined cannot do that: SELinux does not let it.
  */
 export async function machineTerminate(machine: Machine): Promise<void> {
     // a reboot that still waits for the guest would start it again
@@ -966,7 +965,7 @@ export async function machineTerminate(machine: Machine): Promise<void> {
     }
 
     try {
-        await kill(machine, SIGKILL);
+        await cockpit.spawn(["kill", "-KILL", String(machine.running!.leader)], spawnOptions(machine.connectionName));
     } catch (ex) {
         logDebug("could not kill the leader of", machine.name, ex);
         await terminate();

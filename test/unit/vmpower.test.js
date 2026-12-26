@@ -21,6 +21,12 @@ describe("the script", () => {
     const program = (name, content) => fs.writeFileSync(path.join(dir, name), "#!/bin/sh\n" + content, { mode: 0o755 });
     const calls = () => fs.readFileSync(path.join(dir, "calls"), "utf8").split("\n")
             .filter(Boolean);
+    // a busy machine may press more often than twice
+    const afterPresses = () => {
+        const presses = calls().lastIndexOf("press") + 1;
+        assert.ok(presses >= 2);
+        return calls().slice(presses);
+    };
     const run = (then, limit = "20", delays = ["1"]) => new Promise(resolve => {
         spawn("/bin/sh", ["-c", SCRIPT, "sh", then, String(qemu.pid), "unix:/control", "web.service", "--system", limit, ...delays],
               { env: { ...process.env, PATH: dir + ":" + process.env.PATH, DIR: dir, QEMU: String(qemu.pid) }, stdio: "ignore" })
@@ -54,12 +60,12 @@ describe("the script", () => {
 
     test("a reboot starts the unit once its run has ended", async () => {
         assert.equal(await run("reboot"), 0);
-        assert.deepEqual(calls(), ["press", "press", "reset-failed off MainPID=0", "start off MainPID=0"]);
+        assert.deepEqual(afterPresses(), ["reset-failed off MainPID=0", "start off MainPID=0"]);
     });
 
     test("a shutdown stops the unit once its run has ended", async () => {
         assert.equal(await run("off"), 0);
-        assert.deepEqual(calls(), ["press", "press", "stop off MainPID=0", "reset-failed off MainPID=0"]);
+        assert.deepEqual(afterPresses(), ["stop off MainPID=0", "reset-failed off MainPID=0"]);
     });
 
     test("a unit that cannot be queried is not taken for one that has ended", async () => {

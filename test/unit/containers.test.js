@@ -277,7 +277,7 @@ Port=tcp:18080:80
 
     test("what is written is read back as it was", () => {
         const cases = [
-            settings({ image: "alpine", command: ["/bin/sh", "-c", "echo \"dq\" 'sq' $X \\ back"], network: "host" }),
+            settings({ image: "alpine", command: ["/bin/sh", "-c", "echo \"dq\" 'sq' $X \\ back"], network: "host", extra: ["KillSignal=RTMIN"] }),
             settings({
                 image: "a.b_c-d",
                 command: ["/usr/bin/env"],
@@ -305,6 +305,11 @@ Port=tcp:18080:80
             }
         }
     });
+});
+
+test("a program is asked to stop, also when its image names no signal", () => {
+    assert.match(formatSettings(settings({ image: "app", command: ["/app"] }), true), /^KillSignal=SIGTERM$/m);
+    assert.doesNotMatch(formatSettings(settings({ image: "os" }), true), /KillSignal/);
 });
 
 describe("what must not get into the settings file", () => {

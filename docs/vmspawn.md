@@ -89,6 +89,14 @@ request even if the page is closed.
   shuts down later.
 - Force shut down cancels a pending shutdown or reboot.
 
+When the host shuts down or restarts, or something else stops the unit of a VM,
+its power button is pressed as well, for up to three minutes. After that the
+power is cut. `systemd-vmspawn` alone would cut it at once for every guest whose
+systemd it cannot reach. The package does this with a drop-in for
+`systemd-vmspawn@.service`, for all VMs in that unit, also those from before. A
+VM without a system that hears the button, such as one at a boot menu, holds the
+host up for these three minutes.
+
 ## Snapshots
 
 A snapshot is a copy of the image of a VM, its EFI variables, the state of its
