@@ -45,7 +45,7 @@ Requires: gnupg2
 Requires: dosfstools
 Requires: procps-ng
 Requires: e2fsprogs
-Requires: util-linux-core
+Requires: util-linux
 Requires: findutils
 
 %{NPM_PROVIDES}

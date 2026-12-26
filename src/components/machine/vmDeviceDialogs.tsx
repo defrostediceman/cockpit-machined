@@ -18,12 +18,14 @@ import { FileAutoComplete } from "cockpit-components-file-autocomplete";
 import { useDialogs } from 'dialogs.jsx';
 
 import type { Machine } from '../../types';
-import { errorMessage, validDisk } from '../../helpers';
+import { appState } from '../../state';
+import { errorMessage, isVm, validDisk } from '../../helpers';
 import {
     type ExtraDisk, type VmCards, type VmNetwork,
-    getVmSettings, listVlanBridges, listVmBridges, networkdActive, vmAddDisk, vmConfigure, vmOwnsDisk, vmRemoveDisk,
+    getVmSettings, listVlanBridges, listVmBridges, networkdActive, validMachineName, vmAddDisk, vmConfigure, vmOwnsDisk, vmRemoveDisk,
 } from '../../machinedApi/engine';
 import { type VmVlan, freeCardId, normalizeMac, randomMac, validMac, validVlan } from '../../machinedApi/vmcards';
+import { MAX_DELAY, type StartOrder, validDelay } from '../../machinedApi/vmorder';
 import { vmGrowDisk } from '../../machinedApi/vmstorage';
 
 const _ = cockpit.gettext;
@@ -104,6 +106,49 @@ export const SecureBootDialog = ({ machine, current, onDone } : { machine: Machi
             </Alert>
             <Checkbox id="vm-secure-boot" label={secureBootLabel()} description={secureBootHelp()}
                       isChecked={secureBoot} onChange={(_ev, checked) => setSecureBoot(checked)} />
+        </ActionDialog>
+    );
+};
+
+export const StartOrderDialog = ({ machine, current, onDone } : { machine: Machine, current: StartOrder, onDone: () => void }) => {
+    const [after, setAfter] = useState(current.after);
+    const [delay, setDelay] = useState(String(current.delay));
+
+    const others = appState.machines
+            .filter(other => other.connectionName == "system" && other.image && isVm(other) && other.name != machine.name &&
+                             validMachineName(other.name))
+            .map(other => other.name);
+    // one that was deleted can still be taken out
+    const names = [...new Set([...others, ...current.after])].sort();
+    const problem = delay.trim() && validDelay(+delay)
+        ? null
+        : cockpit.format(_("Enter a whole number from 0 to $0"), MAX_DELAY);
+
+    return (
+        <ActionDialog id="vm-start-order-dialog" title={cockpit.format(_("Start order of $0"), machine.name)}
+                      failure={_("The start order could not be saved")} actionLabel={_("Save")} problem={problem} onDone={onDone}
+                      action={() => vmConfigure(machine.name, { order: { after, delay: +delay } })}>
+            <FormGroup label={_("Start after")} role="group" fieldId="vm-start-order-after" hasNoPaddingTop>
+                {names.map(name =>
+                    <Checkbox key={name} id={`vm-start-order-after-${name}`} label={name} isChecked={after.includes(name)}
+                              onChange={(_ev, checked) => setAfter(checked ? [...after, name] : after.filter(other => other != name))} />)}
+                <HelperText>
+                    <HelperTextItem>
+                        {names.length > 0
+                            ? _("Applies when the host boots, to virtual machines with autostart. When it shuts down, the order is reversed.")
+                            : _("There are no other virtual machines.")}
+                    </HelperTextItem>
+                </HelperText>
+            </FormGroup>
+            <FormGroup label={_("Delay (seconds)")} fieldId="vm-start-order-delay">
+                <TextInput id="vm-start-order-delay" type="number" value={delay} validated={problem ? "error" : "default"}
+                           onChange={(_ev, value) => setDelay(value)} />
+                <HelperText>
+                    <HelperTextItem variant={problem ? "error" : "default"}>
+                        {problem ?? _("How long virtual machines that start after this one wait at boot, for its system to be ready.")}
+                    </HelperTextItem>
+                </HelperText>
+            </FormGroup>
         </ActionDialog>
     );
 };
