@@ -629,17 +629,17 @@ vm-check *args:
         page tnetw.mjs dropin
         soon "the route is added in a drop-in for the file of the image, beside its own" 'ip route show 10.125.0.0/16 | grep -q "via 172.31.230.254 .*metric 7" && ip route show 10.126.0.0/16 | grep -q 172.31.230.254 && grep -q "Metric=7" /etc/systemd/network/10-cmtest-img.network.d/50-cockpit-routes.conf'
         page tnetw.mjs dropclear
-        soon "the drop-in is gone with its route, the route of the image stays" '! ip route show 10.125.0.0/16 | grep -q . && ! ls -d /etc/systemd/network/10-cmtest-img.network.d 2>/dev/null && ip route show 10.126.0.0/16 | grep -q 172.31.230.254'
+        soon "the drop-in is gone with its route, the route of the image stays" '! ip route show 10.125.0.0/16 | grep -q . && ! ls -d /etc/systemd/network/10-cmtest-img.network.d 2>/dev/null | grep . && ip route show 10.126.0.0/16 | grep -q 172.31.230.254'
         vm 'mv /usr/lib/systemd/network/10-cmtest-img.network /usr/lib/systemd/network/60-cmtest-img.network && printf "\nIPv6AcceptRA=no\n" | sed "s/^IPv6/[Network]\nIPv6/" >> /usr/lib/systemd/network/60-cmtest-img.network && networkctl reload' < /dev/null
         soon "cmtest-im0 uses a file that comes after those of the page" 'networkctl status cmtest-im0 | grep -q 60-cmtest-img.network'
         page tnetw.mjs addroute
         soon "a route alone goes into a drop-in, and the file of the image stays in use" 'ip route show 10.127.0.0/16 | grep -q "via 172.31.230.254 .*metric 9" && networkctl status cmtest-im0 | grep -q 60-cmtest-img.network && ls /etc/systemd/network/60-cmtest-img.network.d/50-cockpit-routes.conf >/dev/null && ! ls /etc/systemd/network/50-cockpit-cmtest-im0.network 2>/dev/null'
         page tnetw.mjs replace
-        soon "with another change it has a file of its own, with all routes, and no drop-in is left" 'ip link show cmtest-im0 | grep -q "mtu 1400" && ip route show 10.127.0.0/16 | grep -q "metric 9" && ip route show 10.126.0.0/16 | grep -q 172.31.230.254 && ls /etc/systemd/network/50-cockpit-cmtest-im0.network >/dev/null && ! ls -d /etc/systemd/network/60-cmtest-img.network.d 2>/dev/null'
+        soon "with another change it has a file of its own, with all routes, and no drop-in is left" 'ip link show cmtest-im0 | grep -q "mtu 1400" && ip route show 10.127.0.0/16 | grep -q "metric 9" && ip route show 10.126.0.0/16 | grep -q 172.31.230.254 && ls /etc/systemd/network/50-cockpit-cmtest-im0.network >/dev/null && ! ls -d /etc/systemd/network/60-cmtest-img.network.d 2>/dev/null | grep .'
         vm 'rm -f /etc/systemd/network/50-cockpit-cmtest-im0.network; printf "[Match]\nName=cmtest-im*\n\n[Network]\nAddress=172.31.230.1/24\n" > /usr/lib/systemd/network/10-cmtest-img.network; networkctl reload' < /dev/null
         soon "cmtest-im0 uses a file for several interfaces" 'networkctl status cmtest-im0 | grep -q 10-cmtest-img.network'
         page tnetw.mjs sharedfile
-        host "no routes were added for all interfaces of that file" '! ls -d /etc/systemd/network/10-cmtest-img.network.d 2>/dev/null'
+        host "no routes were added for all interfaces of that file" '! ls -d /etc/systemd/network/10-cmtest-img.network.d 2>/dev/null | grep .'
         vm 'rm -f /usr/lib/systemd/network/*cmtest-img.*; networkctl reload; ip link del cmtest-im0' < /dev/null
         [ "$(files)" = "$before" ] || die "files of the tests are left: $(files)"
 
@@ -811,15 +811,15 @@ vm-check *args:
         host "nothing is left of the previous version" '! ls -A /var/lib/machines/.cockpit-previous | grep -q .'
         page tcont.mjs "stop rename start restart env forcestop"
         page tcont.mjs "fail delbad delete"
-        host "the containers are gone with their settings" '! ls -d /var/lib/machines/cmtest-c1* /var/lib/machines/cmtest-bad* /etc/systemd/nspawn/cmtest-c1.nspawn /etc/systemd/system/systemd-nspawn@cmtest-c1.service.d 2>/dev/null'
+        host "the containers are gone with their settings" '! ls -d /var/lib/machines/cmtest-c1* /var/lib/machines/cmtest-bad* /etc/systemd/nspawn/cmtest-c1.nspawn /etc/systemd/system/systemd-nspawn@cmtest-c1.service.d 2>/dev/null | grep .'
         vm 'rm -f /run/systemd/network/10-cmtest-ctbr.* && networkctl reload && ip link del cmtest-ctbr' < /dev/null
         page tcont.mjs "repull imgdelete"
-        host "the image is gone" '! ls -d /var/lib/machines/cmtest-alpine* /var/lib/cockpit-machined/images/cmtest-alpine 2>/dev/null'
+        host "the image is gone" '! ls -d /var/lib/machines/cmtest-alpine* /var/lib/cockpit-machined/images/cmtest-alpine 2>/dev/null | grep .'
 
         page tboot.mjs "pull create look"
         host "cmtest-b1 boots and starts at boot" 'machinectl show cmtest-b1 -p State --value | grep -qx running && systemctl -q is-enabled systemd-nspawn@cmtest-b1.service'
         page tforce.mjs
-        host "cmtest-b1 is gone" '! ls -d /var/lib/machines/cmtest-b1* /etc/systemd/nspawn/cmtest-b1.nspawn 2>/dev/null && ! systemctl -q is-enabled systemd-nspawn@cmtest-b1.service 2>/dev/null'
+        host "cmtest-b1 is gone" '! ls -d /var/lib/machines/cmtest-b1* /etc/systemd/nspawn/cmtest-b1.nspawn 2>/dev/null | grep . && ! systemctl -q is-enabled systemd-nspawn@cmtest-b1.service 2>/dev/null'
         page tcontclean.mjs clean
 
         vm 'systemd-run --quiet --unit=cmtest-lock flock /var/lib/machines/.cockpit-machined.lock sleep 600' < /dev/null
@@ -828,13 +828,13 @@ vm-check *args:
         host "both downloads wait in scopes of their own, with the page closed" \
             'for n in cmtest-bg cmtest-bgc; do systemctl -q is-active "$(cat /run/cockpit-machined/downloads/$n/unit)" || exit 1; done; ! machinectl show-image cmtest-bg 2>/dev/null'
         page tpullbg.mjs "waiting cancel"
-        soon "the cancelled download left nothing" '! ls -d /run/cockpit-machined/downloads/cmtest-bgc /var/lib/machines/cmtest-bgc* 2>/dev/null && ! systemctl list-units --no-legend "cockpit-machined-download-cmtest-bgc-*" | grep -q .'
+        soon "the cancelled download left nothing" '! ls -d /run/cockpit-machined/downloads/cmtest-bgc /var/lib/machines/cmtest-bgc* 2>/dev/null | grep . && ! systemctl list-units --no-legend "cockpit-machined-download-cmtest-bgc-*" | grep -q .'
         vm 'systemctl stop cmtest-lock' < /dev/null
         for i in $(seq 120); do vm 'machinectl show-image cmtest-bg' < /dev/null >/dev/null 2>&1 && break; sleep 1; done
         host "cmtest-bg came while no page was open, and where it came from is kept" \
             'machinectl show-image cmtest-bg >/dev/null && [ "$(head -n 1 /var/lib/cockpit-machined/images/cmtest-bg)" = docker.io/library/alpine:latest ]'
         page tpullbg.mjs "look delete"
-        host "cmtest-bg is gone, and its download is off the list" '! machinectl show-image cmtest-bg 2>/dev/null && ! ls -d /run/cockpit-machined/downloads/cmtest-* 2>/dev/null'
+        host "cmtest-bg is gone, and its download is off the list" '! machinectl show-image cmtest-bg 2>/dev/null && ! ls -d /run/cockpit-machined/downloads/cmtest-* 2>/dev/null | grep .'
     }
 
     vms() {
@@ -901,7 +901,7 @@ vm-check *args:
             'test "$(systemctl show -P ActiveState cmtest-g-alp)" = inactive && l=$(losetup -rfP --show /var/lib/machines/cmtest-alp.raw) && udevadm settle && e=$(dumpe2fs -h $(blkid -t TYPE=ext4 -o device ${l}p*) 2>/dev/null); losetup -d $l; grep -q "^Filesystem state: *clean" <<< "$e" && ! grep -q needs_recovery <<< "$e"'
         vm 'rm -f /etc/systemd/system/cmtest-g-alp.service && systemctl daemon-reload' < /dev/null
         page talp2.mjs delete
-        host "cmtest-alp is gone with its disks and settings" '! ls -d /var/lib/machines/cmtest-alp* /var/lib/cockpit-machined/snapshots/cmtest-alp /etc/systemd/system/systemd-vmspawn@cmtest-alp.service.d /etc/systemd/network/50-cockpit-vm-cmtest-alp.network 2>/dev/null'
+        host "cmtest-alp is gone with its disks and settings" '! ls -d /var/lib/machines/cmtest-alp* /var/lib/cockpit-machined/snapshots/cmtest-alp /etc/systemd/system/systemd-vmspawn@cmtest-alp.service.d /etc/systemd/network/50-cockpit-vm-cmtest-alp.network 2>/dev/null | grep .'
         vm 'rm -f /run/systemd/network/10-cmtest-vmbr.* /run/systemd/network/50-vm-vt-unmanaged.network && networkctl reload && ip link del cmtest-vmbr' < /dev/null
 
         vm 'mkdir -p /run/cmtest && rm -f /run/cmtest/fu-key* && ssh-keygen -q -t ed25519 -N "" -f /run/cmtest/fu-key' < /dev/null
@@ -964,7 +964,7 @@ vm-check *args:
         soon "the third card has no VLAN with a tag any more" \
             'ip link show vt-cmtest-fu+3 | grep -q "master cmtest-br3" && bridge -j vlan show dev vt-cmtest-fu+3 | jq -e ".[0].vlans == [{vlan:1,flags:[\"PVID\",\"Egress Untagged\"]}]"'
         page tcards.mjs "remove restart"
-        vm 'rm /run/systemd/network/10-cmtest-br3.*; networkctl reload; ip link delete cmtest-br4' < /dev/null
+        vm 'rm /run/systemd/network/10-cmtest-br3.*; networkctl reload; ip link delete cmtest-br4; ip link delete cmtest-br3' < /dev/null
         guest "eth0 52:54:00:aa:00:01 eth1 52:54:00:aa:00:03 "
         host "the interface of the removed card is gone" '! ip link show vt-cmtest-fu+2 2>/dev/null && ip link show vt-cmtest-fu+3 >/dev/null'
         vm 'mkdir -p /var/tmp/cmtest-share /var/tmp/cmtest-share-ro && echo from-the-host | tee /var/tmp/cmtest-share/a > /var/tmp/cmtest-share-ro/b' < /dev/null
@@ -989,13 +989,13 @@ vm-check *args:
         page tfirst.mjs delete
         vm 'networkctl delete cmtest-br3' < /dev/null
         host "the shared directories are left alone" 'test -s /var/tmp/cmtest-share/a && test -s /var/tmp/cmtest-share-ro/b && rm -r /var/tmp/cmtest-share /var/tmp/cmtest-share-ro'
-        host "cmtest-fu is gone with its seed" '! ls -d /var/lib/machines/cmtest-fu* /var/lib/cockpit-machined/disks/cmtest-fu /etc/systemd/system/systemd-vmspawn@cmtest-fu.service.d 2>/dev/null'
+        host "cmtest-fu is gone with its seed" '! ls -d /var/lib/machines/cmtest-fu* /var/lib/cockpit-machined/disks/cmtest-fu /etc/systemd/system/systemd-vmspawn@cmtest-fu.service.d 2>/dev/null | grep .'
 
         vm 'curl -fsS -o /var/tmp/cmtest-image.qcow2 '"$CMTEST_IMAGE_URL" < /dev/null
         export CMTEST_IMAGE=/var/tmp/cmtest-image.qcow2
         page t6.mjs "cancel-import import-edit import-runs force-off-delete"
         host "cmtest-imp is gone, and so is what the cancelled import began, with its settings" \
-            '! ls -d /var/lib/machines/cmtest-imp* /var/lib/machines/cmtest-can2* /etc/systemd/system/systemd-vmspawn@cmtest-can2.service.d /etc/systemd/system/systemd-vmspawn@cmtest-imp.service.d 2>/dev/null'
+            '! ls -d /var/lib/machines/cmtest-imp* /var/lib/machines/cmtest-can2* /etc/systemd/system/systemd-vmspawn@cmtest-can2.service.d /etc/systemd/system/systemd-vmspawn@cmtest-imp.service.d 2>/dev/null | grep .'
         page t7.mjs delete
     }
 
@@ -1024,7 +1024,7 @@ vm-check *args:
     systemd-sysext refresh
     EOF
         merged() { host "$1" "grep -qx '$3' /usr/share/cmtest/$2"; }
-        absent() { host "$1" "! ls -d $2 2>/dev/null"; }
+        absent() { host "$1" "! ls -d $2 2>/dev/null | grep ."; }
         merged "cmtest-good is merged" cmtest-good good
         absent "cmtest-old is not" /usr/share/cmtest/cmtest-old
         page text.mjs "look off"

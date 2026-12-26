@@ -211,6 +211,9 @@ describe("the way of a packet", () => {
         assert.equal(blocks(typicalHost(), { ...here, address: "fd00::2", peer: "fd00::50" }), null);
         assert.equal(blocks(typicalHost(), { ...here, link: "lo", port: 1234 }), null);
         assert.deepEqual(blocks(typicalHost(), { ...here, port: 1234 }), { action: "drop", chain: "input", rule: null });
+        // or loading it can cut the connection of this page
+        const rules = typicalHost().chains[0].rules;
+        assert.ok(rules.findIndex(r => r.services?.includes("cockpit")) < rules.findIndex(r => r.ct == "invalid"));
     });
 
     test("no firewall, and one that only looks at others", () => {

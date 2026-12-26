@@ -61,7 +61,7 @@ describe("the place of a rule", () => {
         const open = make(typicalHost(), { services: "http" }).ruleset;
         assert.equal(lines(open, "input").at(-1), "tcp dport 80 accept");
         const closed = make(open, { from: address("10.0.0.5"), action: "reject" }).ruleset;
-        assert.deepEqual(lines(closed, "input").slice(0, 4), [REPLIES, "ct state invalid drop", 'iifname "lo" accept', "ip saddr 10.0.0.5 reject with icmpx type admin-prohibited"]);
+        assert.deepEqual(lines(closed, "input").slice(0, 4), [REPLIES, 'iifname "lo" accept', "ip saddr 10.0.0.5 reject with icmpx type admin-prohibited", "meta l4proto { icmp, ipv6-icmp } accept"]);
         // and that is what happens
         const at = { link: "eth0", address: "192.168.1.2", port: 22, peer: "10.0.0.5" };
         assert.equal(blocks(open, at), null);

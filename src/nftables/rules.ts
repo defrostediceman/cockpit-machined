@@ -500,11 +500,15 @@ export const typicalHost = (): Ruleset => ({
         name: "input",
         policy: "drop",
         rules: [
-            ...REPLIES,
+            REPLIES[0],
             { iif: ["lo"], action: { type: "accept" } },
             { services: [ICMP], action: { type: "accept" } },
             { to: ["fe80::/10"], services: ["dhcpv6-client"], action: { type: "accept" } },
+            // Before the invalid ones go: the kernel takes a connection for
+            // invalid when it still knows an earlier one with the same port,
+            // and that can be the connection of this page
             { services: ["ssh", "cockpit"], action: { type: "accept" } },
+            REPLIES[1],
         ],
     }],
 });
