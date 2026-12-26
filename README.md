@@ -24,7 +24,8 @@ not instead of it.
   systemd-sysupdate, added and removed. Shows their files, and which of those
   in `/etc` the host has changed.
 - **Backups**: encrypted backups of virtual machines with restic, on a schedule,
-  also while they run, and their restore.
+  also while they run, and their restore. Sends a notification when a backup or
+  a system update fails.
 - **Customised units**: what was added, overridden, extended or masked on
   the host, with its files and state.
 - **System image**: on bootc hosts, check for a newer image, download it,

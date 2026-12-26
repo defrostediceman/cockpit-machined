@@ -321,7 +321,7 @@ vm-check *args:
     systemctl daemon-reload
     systemctl reset-failed 'cmtest-*' 'cockpit-*-rollback.*' 'systemd-nspawn@cmtest-*' 'systemd-vmspawn@cmtest-*' 2>/dev/null
     for d in /run/cockpit-machined/downloads/cmtest-*; do [ -d "$d" ] && systemctl stop "$(cat "$d/unit")" 2>/dev/null; rm -rf "$d"; done
-    rm -rf /run/cmtest /run/cmtest-fwnet2 /etc/pki/rpm-gpg/RPM-GPG-KEY-fedora-99-primary
+    rm -rf /run/cmtest /run/cmtest-fwnet2 /var/lib/cockpit-machined/notify.json /etc/pki/rpm-gpg/RPM-GPG-KEY-fedora-99-primary
     [ ! -e /etc/pki/ca-trust/source/anchors/cmtest.pem ] || { rm /etc/pki/ca-trust/source/anchors/cmtest.pem; update-ca-trust; }
     true
     EOF
@@ -934,6 +934,42 @@ vm-check *args:
         host "cmtest-rst starts at boot, as chosen" 'systemctl -q is-enabled systemd-vmspawn@cmtest-rst && systemctl -q disable systemd-vmspawn@cmtest-alp systemd-vmspawn@cmtest-rst'
         host "cmtest-rst has the disks and the settings of cmtest-alp" 'cd /var/lib && cmp machines/cmtest-alp.raw machines/cmtest-rst.raw && cmp cockpit-machined/disks/cmtest-{alp,rst}/disk1.raw && d=/etc/systemd/system/systemd-vmspawn@cmtest &&
             diff <(sed "s/cmtest-alp/cmtest-rst/g; /^Environment=SYSTEMD_VMSPAWN_NETWORK_MAC/d" $d-alp.service.d/50-cockpit.conf) <(sed "/^Environment=SYSTEMD_VMSPAWN_NETWORK_MAC/d" $d-rst.service.d/50-cockpit.conf)'
+        vm bash -s <<'EOF' || die "failed and good backups are not reported as they should be"
+    set -euo pipefail
+    b=/usr/libexec/cockpit-machined-backup n=/usr/libexec/cockpit-machined-notify log=/run/cmtest/notify.log
+    fail() { echo "notify: $*" >&2; cat $log >&2; exit 1; }
+    mkdir -p /run/cmtest; : > $log
+    cat > /run/cmtest/listener.py <<'PY'
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            body = self.rfile.read(int(self.headers.get("Content-Length") or 0)).decode()
+            with open("/run/cmtest/notify.log", "a") as log:
+                print(self.command, self.path, self.headers.get("Authorization"), self.headers.get("Title"), body, sep="|", file=log)
+            self.send_response(200)
+            self.end_headers()
+        do_POST = do_GET
+        log_message = lambda *_: None
+    HTTPServer(("127.0.0.1", 8009), Handler).serve_forever()
+    PY
+    systemd-run --quiet --unit=cmtest-listener python3 /run/cmtest/listener.py
+    $n setup <<< '{"address":"http://127.0.0.1:8009/cmtest-topic","token":"cmtest-token","good":"http://127.0.0.1:8009/cmtest-good"}'
+    backup() { $b start; while [ "$(systemctl show -P ActiveState cockpit-machined-backup.service)" = activating ]; do sleep 1; done; }
+    arrives() { for i in $(seq 60); do ! grep -q "$1" $log || return 0; sleep 1; done; fail "no $1"; }
+    mv /var/tmp/cmtest-backup /var/tmp/cmtest-gone
+    backup
+    arrives "^POST|/cmtest-topic|Bearer cmtest-token|$(hostname): cockpit-machined-backup.service failed|.*exit-code"
+    ! grep -q "^GET" $log || fail "a failed backup was reported as good"
+    mv /var/tmp/cmtest-gone /var/tmp/cmtest-backup
+    backup
+    arrives "^GET|/cmtest-good|None|"
+    [ "$(wc -l < $log)" = 2 ] || fail "more than two calls"
+    ! journalctl -b --no-pager | grep -v listener | grep -E "cmtest-(topic|token|good)" || fail "the journal has an address or the token"
+    ! ausearch -m avc -ts boot 2>/dev/null | grep denied || fail "SELinux refused something"
+    $n off
+    systemctl stop cmtest-listener
+    EOF
+        echo "ok        a failed backup sends a message, and a good one calls the other address"
         page tbackups.mjs "delete off"
         host "the backups stay when they are turned off" 'test -d /var/tmp/cmtest-backup/snapshots && ! ls -d /var/lib/cockpit-machined/backup /etc/systemd/system/cockpit-machined-backup.* 2>/dev/null | grep .'
         vm 'rm -rf /var/tmp/cmtest-backup /var/lib/machines/cmtest-rst.raw* /var/lib/cockpit-machined/disks/cmtest-rst /etc/systemd/system/systemd-vmspawn@cmtest-rst.service.d /etc/systemd/network/50-cockpit-vm-cmtest-rst*; systemctl daemon-reload' < /dev/null

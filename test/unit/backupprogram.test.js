@@ -172,6 +172,20 @@ describe("the program for backups", () => {
         assert.deepEqual(fs.readdirSync(file("root/var/lib/machines")).filter(f => f.startsWith(".")), []);
     });
 
+    test("only a run in which all are good is reported as such", async () => {
+        const reported = () => read("systemctl").split("\n")
+                .filter(line => line == "start --no-block cockpit-machined-notify@good.service").length;
+        await setup();
+        assert.equal(await start(), 0);
+        assert.equal(reported(), 1);
+        assert.equal(await start("vm-web"), 0);
+        // nothing is due
+        assert.equal((await run("run")).status, 0);
+        write("less", "3");
+        assert.equal(await start(), 1);
+        assert.equal(reported(), 1);
+    });
+
     test("only files and directories come out of a backup", async () => {
         await setup();
         await start();

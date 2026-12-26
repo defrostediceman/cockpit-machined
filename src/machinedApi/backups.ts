@@ -18,8 +18,8 @@ import { parseOrder, validDelay } from './vmorder';
 const _ = cockpit.gettext;
 
 const SERVICE = "cockpit-machined-backup.service";
-/* It is in the second place when it was installed from source */
-const RUN = 'PATH=/usr/libexec:/usr/local/libexec:$PATH; exec cockpit-machined-backup "$@"';
+/* They are in the second place when they were installed from source */
+const RUN = 'PATH=/usr/libexec:/usr/local/libexec:$PATH; exec "$@"';
 const DISKS = "/var/lib/cockpit-machined/disks";
 
 export const DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
@@ -133,7 +133,7 @@ function run(command: string[], name = "", input = ""): Promise<unknown> {
     });
 }
 
-const program = (...args: string[]) => ["sh", "-c", RUN, "sh", ...args];
+const program = (...args: string[]) => ["sh", "-c", RUN, "sh", "cockpit-machined-backup", ...args];
 
 export const readStatus = () => run(program("status")) as Promise<Status>;
 export const listBackups = async (): Promise<Backup[]> =>
@@ -148,6 +148,21 @@ export const turnOff = () => run(program("off"));
 /* The password stays as it is when it is not given.  Only "create" makes a new place for backups. */
 export const saveSettings = (settings: Settings, secrets: { password: string, env: string[], create: boolean }) =>
     run(program("setup"), "", JSON.stringify({ ...settings, ...secrets }));
+
+/* Where failures are reported to, by packaging/cockpit-machined-notify.  Of the addresses only the servers are known here. */
+export interface Notifications {
+    server: string;
+    token: boolean;
+    /* where backups without a failure are reported to */
+    good: string | null;
+}
+
+const notify = (command: string) => ["sh", "-c", RUN, "sh", "cockpit-machined-notify", command];
+
+export const readNotifications = () => run(notify("status")) as Promise<Notifications | null>;
+export const saveNotifications = (settings: { address: string, token: string, good: string }) => run(notify("setup"), "", JSON.stringify(settings));
+export const testNotifications = () => run(notify("test"));
+export const turnOffNotifications = () => run(notify("off"));
 
 /* 160 bits, in groups that can be read out */
 export const newPassword = (): string =>

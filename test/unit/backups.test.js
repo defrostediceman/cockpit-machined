@@ -10,7 +10,7 @@ import { beforeEach, describe, test } from 'node:test';
 import cockpit from 'cockpit';
 
 import {
-    DAYS, backupHealth, listBackups, newPassword, problemText, readHost, recoverySheet, restoreBackup, restoredConfig, saveSettings,
+    DAYS, backupHealth, listBackups, newPassword, problemText, readHost, recoverySheet, restoreBackup, restoredConfig, saveNotifications, saveSettings,
 } from '../../src/machinedApi/backups';
 
 const { cockpitStub } = globalThis;
@@ -113,6 +113,10 @@ describe("set-up", () => {
         assert.equal(options.superuser, "require");
         assert.doesNotMatch(argv.join(" "), /s3cret|t0ken/);
         assert.deepEqual(JSON.parse(input), { ...SETTINGS, password: "s3cret", env: ["KEY=t0ken"], create: true });
+
+        await saveNotifications({ address: "https://ntfy.example.com/s3cret", token: "t0ken", good: "" });
+        assert.equal(cockpitStub.spawns[1].argv.at(-2), "cockpit-machined-notify");
+        assert.doesNotMatch(cockpitStub.spawns[1].argv.join(" "), /s3cret|t0ken/);
     });
 
     test("passwords are long, different and easy to read out", () => {

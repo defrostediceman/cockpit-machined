@@ -81,6 +81,22 @@ await steps(t, 'backups', {
             throw new Error('the backup is still in the list');
     },
     off: async () => {
+        // nothing listens there, and the address is not shown
+        await f.click('#notifications-change');
+        await f.fill('#notifications-address', 'http://127.0.0.1:9/cmtest-topic');
+        await f.fill('#notifications-token', 'cmtest-token');
+        await f.click('#notifications-settings-apply');
+        await gone('#notifications-settings');
+        await f.locator('#notifications', { hasText: 'Reported to 127.0.0.1, with an access token' }).waitFor({ timeout: 10000 });
+        await f.click('#notifications-test');
+        await f.locator('#notifications-result', { hasText: 'The test message could not be sent' }).waitFor({ timeout: 30000 });
+        await shot('backups-notifications');
+        if (/cmtest-to/.test(await f.locator('#notifications').innerText()))
+            throw new Error('the card shows the address or the token');
+        await f.click('#notifications-turn-off');
+        await f.click('#notifications-off-apply');
+        await gone('#notifications-off');
+        await f.locator('#notifications', { hasText: 'Off. A failed backup' }).waitFor({ timeout: 10000 });
         await f.click('#backups-turn-off');
         await f.click('#backups-off-apply');
         await gone('#backups-off');

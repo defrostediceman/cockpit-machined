@@ -47,6 +47,8 @@ ESLint enforces that.
 - `nft` for the firewall.
 - `cockpit-machined-backup`, a program of this repository, for backups. It also
   runs without the page, from a systemd timer.
+- `cockpit-machined-notify`, also of this repository, sends notifications with
+  `curl`. systemd starts it with `OnFailure=` of the units that it watches.
 
 ## System and session
 

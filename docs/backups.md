@@ -60,6 +60,53 @@ cannot give it, before anything is restored.
 - The page also lists what other hosts have in the same place, so a new host can
   take over the virtual machines of a lost one.
 
+## Notifications
+
+A failed backup or system update shows on the Overview page of Cockpit. To be
+told without opening a page, set an address up in the card "Notifications". It
+gets one sentence for each failure, such as "Backup of virtual machines failed on
+host1 (cockpit-machined-backup.service, exit-code)."
+
+- **Address**: a topic of [ntfy](https://ntfy.sh), such as
+  `https://ntfy.example.com/topic`, or any other webhook that takes plain text.
+  It is sent with POST, and with the header `Title`. Services that need JSON do
+  not work.
+- **Access token**: optional, sent as `Authorization: Bearer`. Only use it with an
+  `https` address.
+- **Address for good backups**: optional. It is called with GET after each backup
+  of all virtual machines in which none failed. A service such as
+  [healthchecks](https://healthchecks.io) can then tell you when the calls stop,
+  also when this host is off. "Back up" for a single VM does not call it, and
+  "Send a test message" does not either.
+
+These units are watched, on hosts that have them: `cockpit-machined-backup`,
+`bootc-fetch-apply-updates`, `systemd-sysupdate` and `podman-auto-update`. Updates
+that are started on a page are not. To watch another one, give it a drop-in with
+`OnFailure=cockpit-machined-notify@%n.service` in the section `[Unit]`.
+
+- A backup that is stopped by hand counts as failed.
+- `podman-auto-update` does not fail when a container did not start with its new
+  image and went back to the old one. Nothing is sent then; the journal of the
+  service says `rolled back`.
+- A message that cannot be sent is tried again for some minutes. After that
+  `cockpit-machined-notify@UNIT.service` fails, which the Overview page shows.
+- The addresses and the token are in `/var/lib/cockpit-machined/notify.json`, which
+  only root can read. The page only shows the names of the servers. The file is not
+  in `/etc`, as that goes back to an older state when the system image is
+  rolled back.
+
+Without the page:
+
+```sh
+n=/usr/libexec/cockpit-machined-notify
+sudo $n setup <<'EOT'
+{ "address": "https://ntfy.example.com/topic", "token": "", "good": "" }
+EOT
+sudo $n test               # send a test message
+sudo $n status             # the servers
+sudo $n off                # forget the addresses and the token
+```
+
 ## Set up without the page
 
 `setup` reads the settings from standard input:
@@ -146,3 +193,6 @@ are read-only: `chmod 600` them. `guest.json` has the settings.
 | `/var/lib/cockpit-machined/backup` | Settings, password, results, and the cache of restic |
 | `/etc/systemd/system/cockpit-machined-backup.service` | Makes the backups |
 | `/etc/systemd/system/cockpit-machined-backup.timer` | The schedule |
+| `/var/lib/cockpit-machined/notify.json` | The addresses and the token for notifications |
+| `/usr/lib/systemd/system/cockpit-machined-notify@.service` | Sends a notification |
+| `/usr/lib/systemd/system/*.service.d/50-cockpit-machined-notify.conf` | Starts it when a unit fails |

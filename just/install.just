@@ -20,6 +20,12 @@ install: install-machined install-image install-nftables
 [group('install')]
 install-machined: (_install "machined" "dist" metainfo_machined)
     install -D -m 755 packaging/cockpit-machined-backup {{ quote(destdir + prefix) }}/libexec/cockpit-machined-backup
+    install -D -m 755 packaging/cockpit-machined-notify {{ quote(destdir + prefix) }}/libexec/cockpit-machined-notify
+    install -D -m 644 packaging/cockpit-machined-notify@.service {{ quote(destdir + unitdir) }}/cockpit-machined-notify@.service
+    sed -i {{ quote("s|/usr/libexec|" + prefix + "/libexec|") }} {{ quote(destdir + unitdir) }}/cockpit-machined-notify@.service
+    for unit in cockpit-machined-backup bootc-fetch-apply-updates systemd-sysupdate podman-auto-update; do \
+        install -D -m 644 packaging/cockpit-machined-notify.conf {{ quote(destdir + unitdir) }}/$unit.service.d/50-cockpit-machined-notify.conf; \
+    done
 
 [group('install')]
 install-image: (_install "extensions" "dist-image/extensions" metainfo_image "image") (_install "system-image" "dist-image/system-image" metainfo_image "image")
