@@ -14,12 +14,20 @@
  * in the order of their numbers when one of them is removed.
  */
 
+/* On a bridge that keeps VLANs apart: the one that a card is on, without
+ * knowing of it, or all of them, with tags, as a router needs them
+ */
+export type VmVlan = number | "all";
+
+export const validVlan = (vlan: number): boolean => Number.isInteger(vlan) && vlan >= 1 && vlan <= 4094;
+
 export interface VmCard {
     /* 2 to MAX_CARDS; the first card is not one of these */
     id: number;
     mac: string;
     /* the bridge of the host, or null for what systemd-networkd does with such interfaces */
     bridge: string | null;
+    vlan?: VmVlan | undefined;
 }
 
 export const MAX_CARDS = 8;
@@ -47,7 +55,7 @@ export const freeCardId = (cards: Pick<VmCard, "id">[]): number | null => {
 };
 
 /* "tap" gives the name of the interface on the host */
-export function cardArgs(cards: Omit<VmCard, "bridge">[], tap: (id: number) => string): string[] {
+export function cardArgs(cards: Pick<VmCard, "id" | "mac">[], tap: (id: number) => string): string[] {
     // the guest only looks for the others when there is something at the first port
     const ports = cards.length > 0 ? [2, ...cards.map(card => card.id).filter(id => id != 2)] : [];
     return [
@@ -64,7 +72,7 @@ const MAC_VARIABLE = "Environment=SYSTEMD_VMSPAWN_NETWORK_MAC=";
 export const macSetting = (mac: string): string => MAC_VARIABLE + mac;
 
 /* What the drop-in of a VM has of these */
-export function parseCards(dropin: string | null): { mac: string | null, cards: Omit<VmCard, "bridge">[] } {
+export function parseCards(dropin: string | null): { mac: string | null, cards: Pick<VmCard, "id" | "mac">[] } {
     const text = dropin ?? "";
     return {
         mac: text.split("\n").find(line => line.startsWith(MAC_VARIABLE))

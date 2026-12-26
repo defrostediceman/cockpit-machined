@@ -20,11 +20,27 @@ For systemd-networkd only:
 - Shows the `.netdev`, `.network` and `.link` files of an interface, and the
   leases of its DHCP server.
 - Adds bridges, with an optional DHCP server and NAT for what is attached,
-  plus bonds and VLANs.
+  plus bonds and VLANs. A bridge can keep VLANs apart.
 - Takes over an interface that no one managed, keeping its addresses and
   routes.
 - Edits, adds and deletes configuration files directly, for anything without
   a dialog.
+
+## VLANs on a bridge
+
+With "Keep VLANs apart", a bridge made on this page tells VLANs apart as a
+switch does (`VLANFiltering=yes`), and each interface of a virtual machine can
+be put on one of them.
+
+- **Tagged VLANs** are what the ports of the bridge carry, usually one physical
+  interface that is connected to a switch. The bridge itself carries them as
+  well, so the host can have an address on one: add a VLAN with the bridge as its
+  parent.
+- Traffic without a tag is VLAN 1. That is where the bridge has its own address,
+  and where everything is that was not put on a VLAN.
+- Name each port. A pattern such as `vt-*` would come before the setting of a
+  virtual machine, so its own VLAN would have no effect.
+- Turning it off puts everything on the bridge into one network again.
 
 ## Routes
 

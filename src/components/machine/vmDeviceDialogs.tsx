@@ -21,16 +21,16 @@ import type { Machine } from '../../types';
 import { errorMessage, validDisk } from '../../helpers';
 import {
     type ExtraDisk, type VmCards, type VmNetwork,
-    getVmSettings, listBridges, networkdActive, vmAddDisk, vmConfigure, vmOwnsDisk, vmRemoveDisk,
+    getVmSettings, listBridges, listVlanBridges, networkdActive, vmAddDisk, vmConfigure, vmOwnsDisk, vmRemoveDisk,
 } from '../../machinedApi/engine';
-import { freeCardId, normalizeMac, randomMac, validMac } from '../../machinedApi/vmcards';
+import { type VmVlan, freeCardId, normalizeMac, randomMac, validMac, validVlan } from '../../machinedApi/vmcards';
 import { vmGrowDisk } from '../../machinedApi/vmstorage';
 
 const _ = cockpit.gettext;
 
 export const AfterShutdown = ({ machine, bridge } : { machine: Machine, bridge?: boolean }) => machine.running &&
     <Alert variant="warning" isInline title={_("Changes will take effect after shutting down the VM")}>
-        {bridge && _("The bridge changes at once, which can interrupt the connections of the virtual machine.")}
+        {bridge && _("The bridge and the VLAN change at once, which can interrupt the connections of the virtual machine.")}
     </Alert>;
 
 export const secureBootLabel = () => _("Only start systems signed for Microsoft's keys");
@@ -200,7 +200,12 @@ export const networkHelp = (): Record<VmNetwork, string> => ({
     none: _("No network interface."),
 });
 
-export const bridgeLabel = (bridge: string) => cockpit.format(_("Bridge $0"), bridge);
+export const bridgeLabel = (bridge: string, vlan?: VmVlan) =>
+    vlan === undefined
+        ? cockpit.format(_("Bridge $0"), bridge)
+        : vlan == "all"
+            ? cockpit.format(_("Bridge $0, all VLANs"), bridge)
+            : cockpit.format(_("Bridge $0, VLAN $1"), bridge, vlan);
 
 export const bridgeHelp = () =>
     _("The VM is connected to a bridge of the host. If a physical interface is a port of the bridge, the VM is on that network. Bridges are created on the Networking page.");
@@ -226,6 +231,9 @@ export const VmNetworkDialog = ({ machine, settings, id, onDone } : VmCardDialog
     const [network, setNetwork] = useState<VmNetwork>(first ? settings.network : "tap");
     const [bridge, setBridge] = useState<string | null>(current.bridge);
     const [bridges, setBridges] = useState<string[]>(current.bridge ? [current.bridge] : []);
+    const [vlanBridges, setVlanBridges] = useState<string[] | null>(null);
+    const [vlanMode, setVlanMode] = useState(typeof current.vlan == "number" ? "one" : current.vlan ?? "none");
+    const [vlanText, setVlanText] = useState(typeof current.vlan == "number" ? String(current.vlan) : "");
     const [macText, setMacText] = useState(current.mac ?? "");
     const [networkd, setNetworkd] = useState(true);
 
@@ -233,6 +241,7 @@ export const VmNetworkDialog = ({ machine, settings, id, onDone } : VmCardDialog
         networkdActive().then(setNetworkd);
         listBridges().then(found => setBridges(found.includes(current.bridge ?? "") || !current.bridge ? found : [current.bridge, ...found]),
                            () => null);
+        listVlanBridges().then(setVlanBridges, () => null);
     }, [current]);
 
     const inBridge = network == "tap" && bridge !== null;
@@ -241,20 +250,32 @@ export const VmNetworkDialog = ({ machine, settings, id, onDone } : VmCardDialog
                description={networkHelp()[type]}
                isChecked={network == type && bridge === null} onChange={() => { setNetwork(type); setBridge(null) }} />;
 
+    // a setting that has no effect is shown until it is taken back
+    const separates = bridge !== null && !!vlanBridges?.includes(bridge);
+    const showVlan = inBridge && (separates || (bridge == current.bridge && current.vlan !== undefined));
+    const vlan: VmVlan | undefined = !showVlan || vlanMode == "none" ? undefined : vlanMode == "all" ? "all" : Number(vlanText);
+    const noEffect = vlanBridges !== null && !separates && vlan !== undefined;
+    const vlanProblem = typeof vlan == "number" && !validVlan(vlan) ? _("Enter a number from 1 to 4094.") : null;
+    const vlanHelp: Record<string, string> = {
+        none: _("The virtual machine is on the network of the traffic without a tag."),
+        one: _("The virtual machine only reaches this VLAN, and does not see the tag."),
+        all: _("For a virtual machine that is a router or a firewall. It reaches every VLAN of the bridge."),
+    };
+
     const mac = normalizeMac(macText);
-    const problem = network == "tap" && !(first && mac == "") && !validMac(mac)
+    const macProblem = network == "tap" && !(first && mac == "") && !validMac(mac)
         ? _("Enter six pairs of hexadecimal digits, such as 52:54:00:12:34:56. The first pair must be an even number.")
         : null;
 
     async function save(): Promise<void> {
         if (first)
-            return vmConfigure(machine.name, { network, bridge: inBridge ? bridge : null, mac: network == "tap" && mac ? mac : null });
+            return vmConfigure(machine.name, { network, bridge: inBridge ? bridge : null, vlan, mac: network == "tap" && mac ? mac : null });
         // as they are now: somebody else can have changed them
         const { cards } = await getVmSettings(machine);
         const free = id ?? freeCardId(cards);
         if (free === null)
             throw new Error(_("The virtual machine has as many network interfaces as it can have"));
-        const card = { id: free, mac, bridge };
+        const card = { id: free, mac, bridge, vlan };
         return vmConfigure(machine.name, { cards: [...cards.filter(other => other.id != card.id), card].sort((a, b) => a.id - b.id) });
     }
 
@@ -262,8 +283,8 @@ export const VmNetworkDialog = ({ machine, settings, id, onDone } : VmCardDialog
         <ActionDialog id="vm-network-dialog"
                       title={cockpit.format(id === null ? _("Add network interface to $0") : _("$0 network interface"), machine.name)}
                       failure={_("Network interface could not be saved")} actionLabel={id === null ? _("Add") : _("Save")}
-                      problem={problem} onDone={onDone} action={save}>
-            <AfterShutdown machine={machine} bridge={id !== null && (inBridge ? bridge : null) != current.bridge} />
+                      problem={macProblem ?? vlanProblem} onDone={onDone} action={save}>
+            <AfterShutdown machine={machine} bridge={id !== null && ((inBridge ? bridge : null) != current.bridge || vlan != current.vlan)} />
             {network == "tap" && !networkd &&
                 <Alert id="vm-network-warning" variant="warning" isInline title={networkdWarning()} />}
             <FormGroup label={_("Type")} role="radiogroup" hasNoPaddingTop>
@@ -279,13 +300,31 @@ export const VmNetworkDialog = ({ machine, settings, id, onDone } : VmCardDialog
                 {first && radio("user")}
                 {first && radio("none")}
             </FormGroup>
+            {showVlan &&
+                <FormGroup label={_("VLAN")} fieldId="vm-network-vlan">
+                    <FormSelect id="vm-network-vlan" value={vlanMode} onChange={(_ev, value) => setVlanMode(value)}>
+                        <FormSelectOption value="none" label={_("Without a tag")} />
+                        <FormSelectOption value="one" label={_("One VLAN")} />
+                        <FormSelectOption value="all" label={_("All VLANs, tagged")} />
+                    </FormSelect>
+                    {vlanMode == "one" &&
+                        <TextInput id="vm-network-vlan-id" aria-label={_("VLAN ID")} value={vlanText} placeholder="10"
+                                   validated={vlanProblem ? "error" : "default"} onChange={(_ev, value) => setVlanText(value)} />}
+                    <HelperText>
+                        <HelperTextItem variant={vlanProblem ? "error" : noEffect ? "warning" : "default"}>
+                            {vlanProblem ?? (noEffect
+                                ? cockpit.format(_("$0 does not keep VLANs apart, so this has no effect. Change that on the Networking page."), bridge)
+                                : vlanHelp[vlanMode])}
+                        </HelperTextItem>
+                    </HelperText>
+                </FormGroup>}
             {network == "tap" &&
                 <FormGroup label={_("MAC address")} fieldId="vm-network-mac">
                     <TextInput id="vm-network-mac" value={macText} placeholder={first ? _("Automatic") : ""}
-                               validated={problem ? "error" : "default"} onChange={(_ev, value) => setMacText(value)} />
+                               validated={macProblem ? "error" : "default"} onChange={(_ev, value) => setMacText(value)} />
                     <HelperText>
-                        <HelperTextItem variant={problem ? "error" : "default"}>
-                            {problem ?? (first
+                        <HelperTextItem variant={macProblem ? "error" : "default"}>
+                            {macProblem ?? (first
                                 ? _("Leave this empty to use an address that is derived from this host and the name of the virtual machine.")
                                 : _("A DHCP server can use this to always assign the same IP address."))}
                         </HelperTextItem>

@@ -1,6 +1,6 @@
 // Network cards of the virtual machine cmtest-fu that tfirst.mjs makes: a MAC address for the first, and two more.
 // just vm-check looks into the guest for them.
-// Steps (CMTEST_STEPS): bad first add restart look remove
+// Steps (CMTEST_STEPS): bad first add restart look vlan trunk untagged remove
 import { start, steps } from './lib.mjs';
 import { id, state, GUEST } from './vmlib.mjs';
 const t = await start();
@@ -8,6 +8,13 @@ const { page, f, shot } = t;
 const n = 'cmtest-fu'; const K = id(n); const D = '#vm-network-dialog';
 const gone = dialog => f.locator(dialog).waitFor({ state: 'detached', timeout: 30000 });
 const mac = (card, address) => f.locator(`${K}-network${card}-mac`, { hasText: address }).waitFor({ timeout: 15000 });
+const setVlan = async (vlan, text) => {
+    await f.click(K + '-network-3-edit');
+    await f.selectOption('#vm-network-vlan', vlan);
+    await f.click(D + '-apply');
+    await gone(D);
+    await f.locator(K + '-network-3-type', { hasText: text }).waitFor({ timeout: 15000 });
+};
 await f.click(K + '-name');
 await steps(t, 'cards', {
     bad: async () => {
@@ -55,6 +62,21 @@ await steps(t, 'cards', {
         await shot('cards');
         return await f.locator(K + '-networks').innerText();
     },
+    // onto a bridge that keeps VLANs apart, which just vm-check makes
+    vlan: async () => {
+        await f.click(K + '-network-3-edit');
+        await f.click('#vm-network-bridge');
+        await f.selectOption('#vm-network-bridge-name', 'cmtest-br3');
+        await f.selectOption('#vm-network-vlan', 'one');
+        await f.locator(D + '-apply[disabled]').waitFor({ timeout: 5000 });
+        await f.fill('#vm-network-vlan-id', '10');
+        await shot('cards-vlan');
+        await f.click(D + '-apply');
+        await gone(D);
+        await f.locator(K + '-network-3-type', { hasText: 'Bridge cmtest-br3, VLAN 10' }).waitFor({ timeout: 15000 });
+    },
+    trunk: () => setVlan('all', 'Bridge cmtest-br3, all VLANs'),
+    untagged: () => setVlan('none', /^Bridge cmtest-br3$/),
     remove: async () => {
         await f.click(K + '-network-2-remove'); await f.click('#vm-remove-network-dialog-apply');
         await gone('#vm-remove-network-dialog');

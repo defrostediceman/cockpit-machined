@@ -430,6 +430,8 @@ export interface ChangeOptions {
     removed?: string[];
     /* Interfaces that systemd-networkd did not configure so far, and may now */
     takenOver?: string[];
+    /* What else the undo runs, before systemd-networkd reads the old files */
+    restore?: string;
     /* A look at what came of the change.  A failure here undoes it. */
     verify?: () => Promise<void>;
 }
@@ -540,7 +542,7 @@ async function writeFile(path: string, content: string): Promise<void> {
 
 /* Change the configuration of systemd-networkd and make it take effect */
 export async function applyChanges(changes: FileChange[], options: ChangeOptions = {}): Promise<void> {
-    const { created = [], removed = [], takenOver = [], verify } = options;
+    const { created = [], removed = [], takenOver = [], restore = "", verify } = options;
     if (!created.every(validLinkName))
         throw new Error(_("Not a valid interface name"));
     if (!changes.every(c => isWritable(c.path)))
@@ -559,7 +561,8 @@ export async function applyChanges(changes: FileChange[], options: ChangeOptions
         name: "net",
         files: changes.map(c => c.path),
         save: saveStateScript(takenOver),
-        restore: [...created.map(link => `networkctl delete ${quote(link)} 2>/dev/null || true`), reloadScript(takenOver)].join("\n"),
+        restore: [...created.map(link => `networkctl delete ${quote(link)} 2>/dev/null || true`),
+            ...(restore ? [restore] : []), reloadScript(takenOver)].join("\n"),
     }, async () => {
         await cockpit.spawn(["mkdir", "-p", DIRS.permanent, DIRS.transient], root);
         for (const change of changes) {
@@ -797,6 +800,14 @@ export interface LinkSettings {
     nat: boolean;
     /* For a bridge or bond: names or patterns of the interfaces to attach */
     ports: string[];
+    /* For a bridge that keeps VLANs apart: those that it and its ports carry
+     * with a tag, such as "10" or "20-29".  null for one that does not.
+     */
+    vlans: string[] | null;
+    /* What else its file says about VLANs, such as another one for what has
+     * no tag.  There is no field for this.  It is kept as a file has it.
+     */
+    vlanLines: string[];
     /* More routes than the one to the gateway */
     routes: Route[];
 }
@@ -810,7 +821,7 @@ export type NewLink =
 export const BOND_MODES = ["active-backup", "802.3ad", "balance-rr", "balance-xor", "broadcast", "balance-tlb", "balance-alb"];
 
 export const defaultLinkSettings = (): LinkSettings => ({
-    method: "manual", dhcp: "ipv4", addresses: [], gateway: "", dns: [], mtu: "", dhcpServer: false, nat: false, ports: [], routes: []
+    method: "manual", dhcp: "ipv4", addresses: [], gateway: "", dns: [], mtu: "", dhcpServer: false, nat: false, ports: [], vlans: null, vlanLines: UNTAGGED, routes: []
 });
 
 /* The lines of a file that set something.  "index" counts the sections,
@@ -1010,6 +1021,7 @@ export function parseLinkSettings(network: string, port: string): LinkSettings {
         dhcpServer: isYes(one("Network", "DHCPServer")),
         nat: isYes(one("Network", "IPMasquerade")),
         ports: (iniValues(port, "Match", "Name").pop() ?? "").split(/\s+/).filter(Boolean),
+        ...parseVlans(network),
         routes: parseRoutes(network),
     };
 }
@@ -1043,7 +1055,39 @@ export function formatNetdev(name: string, create: NewLink): string {
     return lines.join("\n") + "\n";
 }
 
+const separatesVlans = (netdev: string) => isYes(iniValues(netdev, "Bridge", "VLANFiltering").pop());
+
+/* The file of a bridge with that setting changed.  systemd-networkd leaves
+ * an interface that is there as it is when its file says nothing, so this
+ * writes "no" as well.
+ */
+export function withVlans(netdev: string, on: boolean): string {
+    const rest = netdev.replace(/^[ \t]*VLANFiltering[ \t]*=.*\n?/gm, "").replace(/\n*$/, "\n");
+    const line = `[Bridge]\nVLANFiltering=${on ? "yes" : "no"}\n`;
+    return /^\[Bridge\]$/m.test(rest) ? rest.replace(/^\[Bridge\]\n/m, line) : `${rest}\n${line}`;
+}
+
+/* What a bridge that keeps VLANs apart lets through, for itself and for its
+ * ports.  What has no tag is VLAN 1 there, as the kernel has it.  This has to
+ * be said: systemd-networkd removes what is not in the file.
+ */
+const UNTAGGED = ["PVID=1", "EgressUntagged=1"];
+
+const formatVlans = ({ vlans, vlanLines }: LinkSettings) =>
+    vlans ? ["", "[BridgeVLAN]", ...vlanLines, ...vlans.map(vlan => "VLAN=" + vlan)] : [];
+
+function parseVlans(network: string): Pick<LinkSettings, "vlans" | "vlanLines"> {
+    const entries = iniEntries(network).filter(e => e.section == "BridgeVLAN");
+    const lines = entries.filter(e => e.key != "VLAN").map(e => `${e.key}=${e.value}`);
+    return {
+        vlans: entries.length > 0 ? iniValues(network, "BridgeVLAN", "VLAN") : null,
+        vlanLines: lines.length > 0 ? lines : UNTAGGED,
+    };
+}
+
 const fullName = (port: string) => !port.endsWith("*");
+/* A pattern that the interface of a virtual machine can match */
+const mayBeVm = (port: string) => port.startsWith("vt-") || "vt-".startsWith(port.slice(0, -1));
 
 /* "kind" is what the interface is: "bridge", "bond", "vlan" and so on, or
  * "" for one that is not virtual and has a cable to wait for.
@@ -1088,15 +1132,23 @@ export function formatNetwork(name: string, settings: LinkSettings, kind: string
         for (const route of settings.routes)
             lines.push("", "[Route]", ...routeLines(route));
     }
+    if (kind == "bridge")
+        lines.push(...formatVlans(settings));
     return lines.join("\n") + "\n";
 }
+
+/* "10" or "20-29".  systemd takes a number with a zero in front as octal. */
+const validVlans = (text: string) => {
+    const [, first, last = first] = /^([1-9]\d{0,3})(?:-([1-9]\d{0,3}))?$/.exec(text) ?? [];
+    return first !== undefined && Number(first) <= Number(last) && Number(last) <= 4094;
+};
 
 /* "key" is what the ports join: "Bridge" or "Bond".  A port does not hold
  * up the boot: whether the host is online is for its bridge or bond to say.
  */
-export function formatPort(key: string, master: string, ports: string[]): string {
+export function formatPort(key: string, master: string, ports: string[], settings = defaultLinkSettings()): string {
     return [MARK, "[Match]", "Name=" + ports.join(" "), "", "[Link]", "RequiredForOnline=no", "",
-        "[Network]", `${key}=${master}`, "LinkLocalAddressing=no"].join("\n") + "\n";
+        "[Network]", `${key}=${master}`, "LinkLocalAddressing=no", ...formatVlans(settings)].join("\n") + "\n";
 }
 
 /* The settings of a file that are gone when it is written again from what
@@ -1335,6 +1387,13 @@ export function settingsErrors(settings: LinkSettings): Record<string, string> {
         errors.ports = _("Names of interfaces. A * at the end matches the rest of a name.");
     if (settings.mtu && !(/^\d+$/.test(settings.mtu) && Number(settings.mtu) >= 68 && Number(settings.mtu) <= 65535))
         errors.mtu = _("68 to 65535");
+    if (settings.vlans && !settings.vlans.every(validVlans))
+        errors.vlans = _("Numbers from 1 to 4094, and ranges such as 20-29");
+    else if (settings.vlans && settings.ports.some(p => !fullName(p) && (settings.vlans?.length || mayBeVm(p))))
+        // this file would come before the one that puts a virtual machine on its VLAN
+        errors.ports = settings.vlans.length > 0
+            ? _("Name each interface when the bridge carries tagged VLANs. Virtual machines are attached on their own page.")
+            : _("Leave out virtual machines (vt-*) when the bridge keeps VLANs apart. They are attached on their own page.");
     return errors;
 }
 
@@ -1351,6 +1410,9 @@ export interface LinkForm {
     dhcpServer: boolean;
     nat: boolean;
     ports: string;
+    vlanAware: boolean;
+    vlans: string;
+    vlanLines?: string[] | undefined;
     routes: string;
 }
 
@@ -1379,6 +1441,8 @@ export function readLinkForm(
         dhcpServer: form.dhcpServer,
         nat: form.nat,
         ports: kind == "bridge" || kind == "bond" ? words(form.ports) : [],
+        vlans: kind == "bridge" && form.vlanAware ? words(form.vlans) : null,
+        vlanLines: form.vlanLines ?? UNTAGGED,
         routes: routes ?? [],
     };
     const errors = settingsErrors(settings);
@@ -1412,13 +1476,21 @@ export interface FoundSettings {
     lost: string[];
 }
 
+/* What this page wrote to make an interface, or "" */
+const readNetdev = async (name: string) =>
+    await readFile(ourFile("transient", name, ".netdev")).catch(() => "") ||
+    await readFile(ourFile("permanent", name, ".netdev")).catch(() => "");
+
 /* The settings of an interface for the dialog: what this page wrote for it
  * earlier, or else what the file of someone else says that configures it,
  * or else what it has now.
  */
 export async function readLinkSettings(link: Link): Promise<FoundSettings> {
+    // the file that made the bridge can say so alone
+    const vlans = link.kind == "bridge" && separatesVlans(await readNetdev(link.name)) ? [] : null;
     const found = (text: string, port: string, persistence: Persistence, file: string, ours: boolean) => {
         const settings = parseLinkSettings(text, port);
+        settings.vlans ??= vlans;
         return { settings, persistence, file, ours, lost: lostSettings(text, formatNetwork(link.name, settings, link.kind), ours) };
     };
     for (const persistence of BOTH) {
@@ -1435,7 +1507,7 @@ export async function readLinkSettings(link: Link): Promise<FoundSettings> {
     if (other)
         return found(other, "", "permanent", link.networkFile, false);
     return {
-        settings: settingsFromState(link, await currentGateway(link.name)),
+        settings: { ...settingsFromState(link, await currentGateway(link.name)), vlans },
         persistence: "permanent",
         file: "",
         ours: false,
@@ -1487,10 +1559,12 @@ export async function saveLink(
     const hasPorts = (kind == "bridge" || kind == "bond") && settings.ports.length > 0;
     const changes: FileChange[] = [
         { path: network, content: formatNetwork(name, settings, kind) },
-        { path: port, content: hasPorts ? formatPort(kind == "bond" ? "Bond" : "Bridge", name, settings.ports) : null },
+        { path: port, content: hasPorts ? formatPort(kind == "bond" ? "Bond" : "Bridge", name, settings.ports, settings) : null },
     ];
+    let restore = "";
     if (create) {
-        changes.push({ path: ourFile(persistence, name, ".netdev"), content: formatNetdev(name, create) });
+        const made = formatNetdev(name, create);
+        changes.push({ path: ourFile(persistence, name, ".netdev"), content: settings.vlans ? withVlans(made, true) : made });
         if (create.kind == "vlan") {
             const parent = links.find(l => l.name == create.parent.name) ?? create.parent;
             const file = parent.networkFile;
@@ -1511,6 +1585,12 @@ export async function saveLink(
             }
         }
     }
+    const netdev = create ? "" : await readNetdev(name);
+    if (kind == "bridge" && netdev && separatesVlans(netdev) != !!settings.vlans) {
+        changes.push({ path: ourFile(persistence, name, ".netdev"), content: withVlans(netdev, !!settings.vlans) });
+        // the old file may say nothing about it, and then systemd-networkd leaves it as it is
+        restore = `ip link set dev ${quote(name)} type bridge vlan_filtering ${settings.vlans ? 0 : 1} || true`;
+    }
     // Ports that are there for good do not go away with a file for until the next boot
     if (persistence == "transient") {
         const kept = parseLinkSettings("", await readFile(ourFile("permanent", name, "-port.network")).catch(() => "")).ports;
@@ -1520,9 +1600,9 @@ export async function saveLink(
     // What is permanent now should not have something older on top of it.
     // An interface that was made until the next boot stays as well.
     if (persistence == "permanent") {
-        const netdev = await readFile(ourFile("transient", name, ".netdev")).catch(() => "");
-        if (netdev)
-            changes.push({ path: ourFile("permanent", name, ".netdev"), content: netdev });
+        const temporary = await readFile(ourFile("transient", name, ".netdev")).catch(() => "");
+        if (temporary && !restore)
+            changes.push({ path: ourFile("permanent", name, ".netdev"), content: temporary });
         for (const suffix of [".network", "-port.network", ".netdev"])
             changes.push({ path: ourFile("transient", name, suffix), content: null });
         // and so does what asks for it as a VLAN, in a drop-in for the interface below
@@ -1552,6 +1632,7 @@ export async function saveLink(
     await applyChanges(changes, {
         created: create ? [name] : [],
         takenOver: [...new Set([...(create ? [] : [name]), ...ports])].filter(foreign),
+        restore,
         verify: () => settle(now => linkOutcome(now, { name, created: !!create, network, port, ports })),
     });
 }
@@ -1608,8 +1689,8 @@ const sameRoute = (a: Route, b: Route) => formatRouteList([a]) == formatRouteLis
  * itself, or nothing: then the interface needs a file of its own.
  */
 export function routesToAdd(before: LinkSettings, after: LinkSettings, found: FoundRoutes): Route[] | null {
-    const rest = ({ method, dhcp, addresses, gateway, dns, mtu, dhcpServer, nat, ports }: LinkSettings) =>
-        JSON.stringify([method, dhcp, addresses, gateway, dns, mtu, dhcpServer, nat, ports]);
+    const rest = ({ method, dhcp, addresses, gateway, dns, mtu, dhcpServer, nat, ports, vlans }: LinkSettings) =>
+        JSON.stringify([method, dhcp, addresses, gateway, dns, mtu, dhcpServer, nat, ports, vlans]);
     if (found.shared || rest(before) != rest(after) || !found.fixed.every(r => after.routes.some(a => sameRoute(a, r))))
         return null;
     const added = after.routes.filter(r => !found.fixed.some(f => sameRoute(f, r)));

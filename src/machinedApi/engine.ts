@@ -19,7 +19,7 @@ import type { ConnectionInfo, ConnectionName, Consoles, GuestUnit, ImageInfo, Ma
 import { errorMessage, errorName, isVm, logDebug } from '../helpers';
 import { call, get, getAll, known, machined, num, str, systemd } from './client';
 import { forceStopUnit, guestRank, guestUnitOf, guestUsesImage, isMachineScope, listGuestUnits, restartUnit, stopUnit } from './guestunits';
-import { type VmCard, cardArgs, macSetting, parseCards, randomMac, validMac } from './vmcards';
+import { type VmCard, type VmVlan, cardArgs, macSetting, parseCards, randomMac, validMac, validVlan } from './vmcards';
 import { GONE, NO_REACTION, STILL_ACTIVE, cancelVmPower, runVmPower } from './vmpower';
 import { ownsImage, vmSnapshotsForget } from './vmstorage';
 
@@ -97,6 +97,7 @@ export interface VmCards {
      * bridge and its MAC address, null for the one that systemd-vmspawn gives it
      */
     bridge: string | null;
+    vlan?: VmVlan | undefined;
     mac: string | null;
     /* the others, by their number */
     cards: VmCard[];
@@ -110,6 +111,14 @@ export async function listBridges(): Promise<string[]> {
     return (JSON.parse(output) as { ifname: string }[]).map(l => l.ifname).filter(validBridgeName);
 }
 
+/* Those that keep VLANs apart */
+export async function listVlanBridges(): Promise<string[]> {
+    const output = await cockpit.spawn(["ip", "-j", "-d", "link", "show", "type", "bridge"], { err: "message" });
+    return (JSON.parse(output) as { ifname: string, linkinfo?: { info_data?: { vlan_filtering?: number } } }[])
+            .filter(l => l.linkinfo?.info_data?.vlan_filtering)
+            .map(l => l.ifname);
+}
+
 /* A VM in a bridge of the host: systemd-networkd puts its tap interface into
  * the bridge, by a file of its own.  The name sorts before the file of
  * systemd for the tap interfaces of VMs, 80-vm-vt.network, and before files
@@ -119,9 +128,13 @@ const vmNetworkFiles = (name: string) => `/etc/systemd/network/50-cockpit-vm-${n
 // no machine has an "@" in its name
 const vmNetworkFile = (name: string, id = 1) => vmNetworkFiles(name) + (id == 1 ? "" : "@" + id) + ".network";
 
-export function vmNetworkFileContent(name: string, bridge: string, id = 1): string {
+export function vmNetworkFileContent(name: string, bridge: string, id = 1, vlan?: VmVlan): string {
     if (!validBridgeName(bridge))
         throw new Error(cockpit.format(_("$0 is not a valid bridge name"), JSON.stringify(bridge)));
+    if (vlan !== undefined && vlan != "all" && !validVlan(vlan))
+        throw new Error(cockpit.format(_("$0 is not a valid VLAN"), vlan));
+    // what has no tag is VLAN 1 on a bridge
+    const untagged = vlan == "all" ? 1 : vlan;
     return [
         `# The network of the virtual machine ${name}, written by cockpit-machined`,
         "[Match]",
@@ -133,7 +146,23 @@ export function vmNetworkFileContent(name: string, bridge: string, id = 1): stri
         "[Network]",
         `Bridge=${bridge}`,
         "",
+        ...(vlan === undefined
+            ? []
+            : [
+                "[BridgeVLAN]",
+                `PVID=${untagged}`,
+                `EgressUntagged=${untagged}`,
+                ...(vlan == "all" ? ["VLAN=1-4094"] : []),
+                "",
+            ]),
     ].join("\n");
+}
+
+export function parseVmVlan(text: string | null): VmVlan | undefined {
+    if (/^VLAN=1-4094$/m.test(text ?? ""))
+        return "all";
+    const vlan = Number(/^PVID=(\d+)$/m.exec(text ?? "")?.[1]);
+    return validVlan(vlan) ? vlan : undefined;
 }
 
 /* The bridge in such a file, null when there is none */
@@ -336,14 +365,17 @@ export async function getVmSettings(machine: Pick<Machine, "connectionName" | "n
     // with a strict umask only root can read them, and taking that for "none" would lose them at the next change
     const read = (path: string) => cockpit.file(path, { superuser: "try" }).read()
             .catch((ex: unknown) => { logDebug("could not read", path, ex); return null });
-    const bridge = async (id: number) => parseVmBridge(await read(vmNetworkFile(machine.name, id)));
+    const network = async (id: number) => {
+        const text = await read(vmNetworkFile(machine.name, id));
+        return { bridge: parseVmBridge(text), vlan: parseVmVlan(text) };
+    };
     const { mac, cards } = parseCards(await read(vmConfigDir(machine.name) + CONFIG_FILE));
     const tap = settings.network == "tap";
     return {
         ...settings,
-        bridge: tap ? await bridge(1) : null,
+        ...(tap ? await network(1) : { bridge: null }),
         mac: tap ? mac : null,
-        cards: await Promise.all(cards.map(async card => ({ ...card, bridge: await bridge(card.id) }))),
+        cards: await Promise.all(cards.map(async card => ({ ...card, ...await network(card.id) }))),
     };
 }
 
@@ -965,13 +997,14 @@ export async function imageClone(machine: Machine, newName: string): Promise<voi
     // an older systemd runs the copy as it runs the original, without a configuration of this page
     if (machine.connectionName == "system" && canConfigureVms(systemVersion)) {
         try {
-            const { vcpus, memoryTotal, network, bridge, cards, secureBoot } = await getVmSettings(machine);
+            const { vcpus, memoryTotal, network, bridge, vlan, cards, secureBoot } = await getVmSettings(machine);
             await vmConfigure(newName, {
                 ...(vcpus ? { cpus: vcpus } : {}),
                 ...(memoryTotal ? { memory: Math.round(memoryTotal / 1024 ** 2) } : {}),
                 // a VM without a network must not get a copy with one
                 network,
                 bridge,
+                vlan,
                 secureBoot,
                 // in the same networks, but with MAC addresses of its own
                 cards: cards.map(card => ({ ...card, mac: randomMac() })),
@@ -1163,6 +1196,7 @@ export interface VmConfig {
     network?: VmNetwork;
     /* the bridge of the host for a tap interface; none when not given */
     bridge?: string | null;
+    vlan?: VmVlan | undefined;
     /* the MAC address for a tap interface; null for that of systemd-vmspawn */
     mac?: string | null;
     /* all network cards after the first */
@@ -1305,20 +1339,34 @@ async function vmForget(name: string): Promise<void> {
 }
 
 /* Put the tap interfaces of a VM into these bridges, by the number of the card, or take them out */
-async function setVmBridges(name: string, bridges: [number, string | null][]): Promise<void> {
+async function setVmBridges(name: string, bridges: Omit<VmCard, "mac">[]): Promise<void> {
     let changed = false;
-    for (const [id, bridge] of bridges) {
+    const again: string[] = [];
+    for (const { id, bridge, vlan } of bridges) {
         const file = cockpit.file(vmNetworkFile(name, id), { superuser: "require" });
-        const content = bridge === null ? null : vmNetworkFileContent(name, bridge, id);
-        if (await file.read() === content)
+        const content = bridge === null ? null : vmNetworkFileContent(name, bridge, id, vlan);
+        const old = await file.read();
+        if (old === content)
             continue;
         await file.replace(content);
+        if (content !== null && vlan === undefined && parseVmVlan(old) !== undefined)
+            again.push(vmTapName(name, id));
         changed = true;
     }
-    // a host without systemd-networkd has nothing to reload
-    if (changed)
-        await cockpit.spawn(["networkctl", "reload"], { err: "message", superuser: "require" })
-                .catch((ex: unknown) => logDebug("networkctl reload failed", ex));
+    if (!changed)
+        return;
+    try {
+        await cockpit.spawn(["networkctl", "reload"], { err: "message", superuser: "require" });
+        // Without VLANs in the file, systemd-networkd leaves those that an
+        // interface has.  One that is taken out of its bridge is put back
+        // at once, by the files that systemd-networkd has read: only now.
+        for (const dev of again)
+            await cockpit.spawn(["ip", "link", "set", "dev", dev, "nomaster"], { err: "message", superuser: "require" })
+                    .catch((ex: unknown) => logDebug("no interface now", dev, ex));
+    } catch (ex) {
+        // a host without systemd-networkd has nothing to reload
+        logDebug("networkctl reload failed", ex);
+    }
 }
 
 /* Two cards with the same MAC address in one network take each other's
@@ -1463,9 +1511,11 @@ export async function vmConfigure(name: string, config: VmConfig, fresh: boolean
     }
     const { cards } = config;
     await setVmBridges(name, [
-        ...(config.network !== undefined ? [[1, config.network == "tap" ? config.bridge ?? null : null] as [number, string | null]] : []),
-        ...(cards ? before.cards.filter(old => !cards.some(card => card.id == old.id)).map(old => [old.id, null] as [number, null]) : []),
-        ...(cards ?? []).map(card => [card.id, card.bridge] as [number, string | null]),
+        ...(config.network !== undefined
+            ? [{ id: 1, bridge: config.network == "tap" ? config.bridge ?? null : null, vlan: config.vlan }]
+            : []),
+        ...(cards ? before.cards.filter(old => !cards.some(card => card.id == old.id)).map(old => ({ id: old.id, bridge: null })) : []),
+        ...(cards ?? []),
     ]);
 }
 
