@@ -1,7 +1,7 @@
 // A virtual machine cmtest-fu with a first user for cloud-init, from a downloaded image.  Needs CMTEST_IMAGE_URL
 // (see vmlib.mjs), and CMTEST_SSH_KEY for the user to log in with.  What the seed holds, and whether the user can log
 // in and become root, is checked by just vm-check: "address" writes the IPv4 address of the VM into first-ip.txt.
-// Steps (CMTEST_STEPS): refused create address delete
+// Steps (CMTEST_STEPS): refused create address delete, and console for its screen when it does not answer
 import fs from 'node:fs';
 import { start, steps } from './lib.mjs';
 import { D, id, need, dialogGone, remove, sshKey, state, GUEST } from './vmlib.mjs';
@@ -51,6 +51,12 @@ await steps(t, 'first', {
         fs.writeFileSync('/w/first-ip.txt', address + '\n');
         await f.click('.machines-listing-breadcrumb a');
         return address;
+    },
+    // what is on its screen, for when it does not answer
+    console: async () => {
+        await f.click(id(n) + '-name');
+        await page.waitForTimeout(5000);
+        await shot('first-screen');
     },
     delete: async () => {
         await remove(page, f, n);

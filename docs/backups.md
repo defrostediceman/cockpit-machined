@@ -27,6 +27,9 @@ follow within seconds.
   it, for up to a day, and the page says so. Stopping it takes about 30 seconds.
 - A VM from before this version has to be saved in its settings, shut down and
   started once before it can be backed up while it runs.
+- With a drop-in of yours that hides `/run` or `/var/lib/cockpit-machined` from its
+  unit, or makes the latter read-only, as `ProtectSystem=strict` does, a VM can only be
+  backed up while it is shut off.
 
 ## What a backup of a container has
 
