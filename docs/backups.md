@@ -1,11 +1,11 @@
 # Backups
 
-The "Backups" page backs virtual machines up with
+The "Backups" page backs virtual machines and containers up with
 [restic](https://restic.net), which encrypts them and stores each block once.
 Nothing happens until it is set up. The work is done by a program,
 `/usr/libexec/cockpit-machined-backup`, which also runs without the page.
 
-## What a backup has
+## What a backup of a VM has
 
 - The image of the VM, its EFI variables, the state of its TPM, the disks that
   the "Virtual machines" page made for it, and its settings, with its start at
@@ -28,7 +28,60 @@ follow within seconds.
 - A VM from before this version has to be saved in its settings, shut down and
   started once before it can be backed up while it runs.
 
-## Restore
+## What a backup of a container has
+
+"Include containers" in the settings turns this on. A host that was set up before
+there was such a setting has it off.
+
+| | Containers of the "Containers" page | Services of Podman |
+| --- | --- | --- |
+| Which | Those that the page made | Containers that run in a systemd unit, as those of quadlets do, of root and of users who are logged in or have lingering on |
+| Name | `ct-NAME` | `podman-UNIT`, or `podman-UNIT@USER` for a user. An instance of root has an `@` at its end: `podman-app@one@` |
+| Data | Its own files, the layers of its image, and the directories that it can write to | The directories and named volumes that its containers can write to |
+| Settings | The `.nspawn` file, the drop-ins of its unit, and where its image came from | The quadlet file, and the YAML and environment files that it names |
+
+- What is left out and could be missed is named: directories that it can only
+  read, volumes without a name or that are not there, network file systems, a
+  directory below another one that is a mount of its own, and directories of the
+  whole system such as `/etc`, `/var/lib` or `/home`.
+- **Shut off**, or without a directory to write to, it is read in one go.
+- **While it runs**, all is read once, and then the container is paused and what has
+  changed since is read again. That is as after a power cut, like a VM. The pause
+  is often a few seconds, as each file is looked at, and never more than a minute.
+  Connections stay open.
+- When a minute is not enough, or the container cannot be paused, it goes on, and the
+  first reading is kept. The page then says "While running, files from different
+  moments". A database in such a backup can be damaged: export it on a schedule into
+  a directory that is backed up.
+- Files with settings are saved as they are, with the passwords in them. They are
+  looked for at each backup and cannot be left out. One in a directory that is
+  saved comes with that directory.
+- The containers of one service are paused together. Two services that use the same
+  directory are each saved at another moment.
+- A service of Podman has no containers while it is stopped, so its directories
+  are remembered from the last time it ran. One that never ran since backups were set
+  up is not listed. Start it once, and open the settings of the backups.
+- A service that starts, stops or is replaced meanwhile is read once more. For one of a
+  user that nothing else needs, such as a timer, a start and stop within the
+  reading is not noticed.
+- When Podman of a user does not answer, the others are backed up and the backup
+  counts as failed. When it does not resume a container, the page says so,
+  and other services of this user are not backed up until it does.
+
+Not in a backup:
+
+- Containers of Podman without a systemd unit.
+- What changed inside of a container of Podman outside of its volumes, and its
+  image. Only the name and digest of the image are saved. Podman downloads it again, but
+  not one that was built on this host.
+- Secrets of Podman, and other quadlet files, such as `.volume`, `.network` and
+  `.pod`, drop-ins, and what is below `/usr` or `/run`.
+- A link to a file with settings, as with a quadlet file that is kept elsewhere. The file
+  that it points to is saved, and the link is named. Make it again after a restore.
+- File systems that are mounted below a saved directory.
+- The version of a container from before its last update.
+
+## Restore a virtual machine
 
 **Restore** makes a new virtual machine from a backup and never replaces one.
 It gets the CPUs, memory, disks, Secure Boot setting, network, SSH keys, start
@@ -60,12 +113,40 @@ cannot give it, before anything is restored.
 - The page also lists what other hosts have in the same place, so a new host can
   take over the virtual machines of a lost one.
 
+## Restore a container
+
+A restore never replaces a file, and it starts and stops nothing.
+
+**Only restore backups of hosts that you trust.** The files and settings go back as
+they are, to any path that the backup names, and can run programs as root.
+Whoever has the password of a repository can write such a backup.
+
+- A directory that is not there, or is empty, goes back to its place. One that is
+  there stays, and the one of the backup goes beside it, as
+  `DIRECTORY.restored-ID`. The same goes for single files, named volumes, and the
+  files of the container itself. A disk that is mounted counts as one that is there.
+- Files with settings that are missing go back to their places. Those that are there stay.
+  One in a saved directory comes back with that directory, so also beside.
+- Owners, modes and SELinux labels are those of the backup. The directories above are
+  not in it. Those that are missing are made, above data for their owner only (0700).
+- To use what is beside, stop the service, swap the directories and start
+  the service. Do this for `NAME.mstack.restored-ID` before you update or delete
+  other containers, as that deletes layers that only this one uses.
+- **You start the service**, once you have checked the files. For the start at boot of
+  a container of the "Containers" page, turn that on again.
+- A user has to be there with the same ID, or the restore is refused. The
+  subordinate IDs in `/etc/subuid` and `/etc/subgid` have to be the same as well,
+  which is not checked.
+- Everything goes to the path that it had, without following links. When a
+  directory above it is a link on this host, the restore is refused.
+- Another name is not possible.
+
 ## Notifications
 
 A failed backup or system update shows on the Overview page of Cockpit. To be
 told without opening a page, set an address up in the card "Notifications". It
-gets one sentence for each failure, such as "Backup of virtual machines failed on
-host1 (cockpit-machined-backup.service, exit-code)."
+gets one sentence for each failure, such as "Backup of virtual machines and
+containers failed on host1 (cockpit-machined-backup.service, exit-code)."
 
 - **Address**: a topic of [ntfy](https://ntfy.sh), such as
   `https://ntfy.example.com/topic`, or any other webhook that takes plain text.
@@ -74,9 +155,9 @@ host1 (cockpit-machined-backup.service, exit-code)."
 - **Access token**: optional, sent as `Authorization: Bearer`. Only use it with an
   `https` address.
 - **Address for good backups**: optional. It is called with GET after each backup
-  of all virtual machines in which none failed. A service such as
+  of all virtual machines and containers in which none failed. A service such as
   [healthchecks](https://healthchecks.io) can then tell you when the calls stop,
-  also when this host is off. "Back up" for a single VM does not call it, and
+  also when this host is off. "Back up" for a single one does not call it, and
   "Send a test message" does not either.
 
 These units are watched, on hosts that have them: `cockpit-machined-backup`,
@@ -121,6 +202,7 @@ sudo /usr/libexec/cockpit-machined-backup setup <<'EOT'
   "host": "host1",
   "env": [],
   "exclude": [],
+  "containers": true,
   "schedule": { "time": "02:00", "days": ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"] },
   "keep": { "last": 3, "daily": 7, "weekly": 4, "monthly": 6 }
 }
@@ -140,7 +222,9 @@ EOT
 - `create` is `false` for a repository that is there already. Only `setup`
   creates one: when a share is not mounted, a backup fails instead of
   filling the empty directory.
-- `exclude` has the VMs to leave out, as `vm-NAME`. New ones are included.
+- `exclude` has what to leave out: `vm-NAME`, the name of a container as above, or
+  one directory of a container, as `ct-NAME:/srv/data`. New ones are included.
+- `containers` is `false`, or missing, to back up virtual machines only.
 - `schedule` is `null` for backups on request only.
 - `keep` are the backups of each VM that stay, as in `restic forget`. With 0
   everywhere all of them stay, for a server that does not allow deleting.
@@ -151,20 +235,22 @@ EOT
 b=/usr/libexec/cockpit-machined-backup
 sudo $b start              # back up now, or: start vm-web
 sudo $b status             # settings, results and progress
+sudo $b look               # the containers, with their directories
 sudo $b list               # all backups
-sudo $b show ID            # what is known of a VM, with its settings
+sudo $b show ID            # what is known of a guest, and the settings of a VM
 sudo $b restore ID web2    # as the disks of a new VM
+sudo $b restore ID         # a container; "target" in show ID is where each path goes
 sudo $b forget ID          # delete a backup
 sudo $b off                # forget the settings; the backups stay
 ```
 
 - A backup on schedule that this host was off for is made 15 minutes after it
   starts. One that was cut short is repeated then.
-- When a VM could not be backed up, `cockpit-machined-backup.service` fails,
+- When a VM or container could not be backed up, `cockpit-machined-backup.service` fails,
   which Cockpit's Overview shows. The others are backed up all the same.
 - Once a week, space that no backup needs is freed, and a thirteenth of the
   data is read back and checked.
-- `restore` never replaces a VM. It puts the disks in the places of a new one,
+- For a VM, `restore` never replaces one. It puts the disks in the places of a new one,
   which starts with the default settings. Those of the old one are in the
   output of `show ID`. `restore ID web2 autostart` also makes it start at boot.
 
@@ -185,6 +271,13 @@ restic dump ID /guest.json
 `efinvramstate` and `tpmstate` to `NAME.raw.efinvramstate` and
 `NAME.raw.tpmstate` beside it. Files from a backup that was made while the VM ran
 are read-only: `chmod 600` them. `guest.json` has the settings.
+
+A container has each directory and each file with settings at its place below `data`. This keeps the owners
+when root runs it:
+
+```sh
+restic restore ID:/data/srv --target /var/tmp/web --include /app
+```
 
 ## Files
 

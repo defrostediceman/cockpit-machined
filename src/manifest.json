@@ -43,7 +43,7 @@
         "order": 65,
         "keywords": [
             {
-                "matches": ["backup", "restore", "restic", "vm"]
+                "matches": ["backup", "restore", "restic", "vm", "container"]
             }
         ]
      },

@@ -1,15 +1,18 @@
 // The Backups page: set up, back up and restore the virtual machine cmtest-alp, which is shut off.
-// Steps (CMTEST_STEPS): setup missing run restore delete off
+// Steps (CMTEST_STEPS): setup missing run restore delete off, and containers beside for the containers that
+// just vm-check has made, on a host that was set up before there was a choice to include them.
 import { start, steps } from './lib.mjs';
 const t = await start('machined/backups');
 const { page, f, shot } = t;
 const D = '#backups-settings';
 const PLACE = '/var/tmp/cmtest-backup';
-const row = f.locator('#backups-list tbody', { has: f.locator('[data-row-name="cmtest-alp"]') }).first();
+const rowOf = name => f.locator('#backups-list tbody', { has: f.locator(`[data-row-name="${name}"]`) }).first();
+const row = rowOf('cmtest-alp');
 const gone = (dialog, timeout = 60000) => f.locator(dialog).waitFor({ state: 'detached', timeout });
 const health = (text, timeout = 180000) => f.locator('#backups-health', { hasText: text }).waitFor({ timeout });
-const open = async () => {
-    if (await row.locator('.backups-restore-button').count() == 0)
+const open = async (row = rowOf('cmtest-alp')) => {
+    // those of a row that is closed are there, but hidden
+    if (!await row.locator('.backups-restore-button').first().isVisible())
         await row.locator('.pf-v6-c-table__toggle button').click();
     await row.locator('.backups-restore-button').first()
             .waitFor({ timeout: 30000 });
@@ -45,7 +48,7 @@ await steps(t, 'backups', {
     run: async () => {
         await row.locator('.backups-run-button').click();
         await row.locator('.pf-v6-c-label', { hasText: 'Good' }).waitFor({ timeout: 180000 });
-        await health(/All virtual machines were backed up|Not all virtual machines have a backup/);
+        await health(/All virtual machines and containers were backed up|Not all virtual machines and containers have a backup/);
         await open();
         await shot('backups');
         return await row.innerText();
@@ -101,5 +104,38 @@ await steps(t, 'backups', {
         await f.click('#backups-off-apply');
         await gone('#backups-off');
         await f.getByRole('button', { name: 'Set up backups' }).waitFor({ timeout: 30000 });
+    },
+    // the counters of three containers, that go on meanwhile
+    containers: async () => {
+        await f.click('#backups-add-containers');
+        await f.locator('#backups-containers:not(:checked)').waitFor({ timeout: 10000 });
+        await f.check('#backups-containers');
+        for (const guest of ['ct-cmtest-bkn', 'podman-cmtest-bkp', 'podman-cmtest-bku@admin'])
+            await f.locator(`[id="backups-guest-${guest}"]:checked`).waitFor({ timeout: 90000 });
+        await f.uncheck('[id="backups-guest-podman-cmtest-bkp:/var/tmp/cmtest-out"]');
+        await shot('backups-containers-settings');
+        await f.click(D + '-apply');
+        await gone(D);
+        await f.locator('#backups-no-containers').waitFor({ state: 'detached', timeout: 30000 });
+        await f.click('#backups-run');
+        await health('All virtual machines and containers were backed up', 300000);
+        for (const name of ['cmtest-bkn', 'cmtest-bkp', 'cmtest-bku@admin']) {
+            const container = rowOf(name);
+            await container.locator('.pf-v6-c-label', { hasText: 'Good' }).waitFor({ timeout: 10000 });
+            await open(container);
+            await container.locator('td', { hasText: /^Paused$/ }).waitFor({ timeout: 10000 });
+        }
+        await shot('backups-containers');
+    },
+    beside: async () => {
+        const container = rowOf('cmtest-bku@admin');
+        await open(container);
+        await container.locator('.backups-restore-button').first()
+                .click();
+        const dialog = f.locator('#backups-restore', { hasText: /cmtest-bku\.restored-[0-9a-f]{8}/ });
+        await dialog.waitFor({ timeout: 60000 });
+        await shot('backups-containers-restore');
+        await f.click('#backups-restore-apply');
+        await gone('#backups-restore', 300000);
     },
 }, 'setup missing run restore delete off');

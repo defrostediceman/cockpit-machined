@@ -10,6 +10,7 @@ import { Button } from "@patternfly/react-core/dist/esm/components/Button";
 import { Checkbox } from "@patternfly/react-core/dist/esm/components/Checkbox";
 import { ExpandableSection } from "@patternfly/react-core/dist/esm/components/ExpandableSection";
 import { FormGroup } from "@patternfly/react-core/dist/esm/components/Form";
+import { Label } from "@patternfly/react-core/dist/esm/components/Label";
 import { Progress } from "@patternfly/react-core/dist/esm/components/Progress";
 import { Radio } from "@patternfly/react-core/dist/esm/components/Radio";
 import { TextArea } from "@patternfly/react-core/dist/esm/components/TextArea";
@@ -20,12 +21,22 @@ import * as timeformat from 'timeformat';
 import { errorMessage } from '../helpers';
 import { validMachineName } from '../machinedApi/engine';
 import {
-    type Backup, type BackupDetails, type Host, type Settings, type Status,
-    DAYS, deleteBackup, guestName, newPassword, readBackup, readHost, recoverySheet, restoreBackup, restoreProgress, restoredConfig, saveSettings, turnOff,
+    type Backup, type BackupDetails, type Container, type ContainerDetails, type Host, type Settings, type Status,
+    DAYS, deleteBackup, findContainers, guestName, isVm, newPassword, readBackup, readContainerBackup, readHost, recoverySheet, restoreBackup,
+    restoreContainer, restoreProgress, restoredConfig, saveSettings, turnOff,
 } from '../machinedApi/backups';
 import { ActionDialog } from '../components/machine/vmDeviceDialogs.jsx';
 
 const _ = cockpit.gettext;
+
+export const bytes = (size: number | null | undefined) => size == null ? "" : cockpit.format_bytes(size, { base2: true });
+
+export const ContainerLabel = ({ guest, user }: { guest: string, user: string | undefined }) => isVm(guest)
+    ? null
+    : <>
+        <Label color="grey">{guest.startsWith("ct-") ? _("Container") : _("Podman")}</Label>
+        {user && <>{" "}<Label color="grey">{user}</Label></>}
+    </>;
 
 export const dayNames = (): Record<string, string> => ({
     Mon: _("Monday"), Tue: _("Tuesday"), Wed: _("Wednesday"), Thu: _("Thursday"), Fri: _("Friday"), Sat: _("Saturday"), Sun: _("Sunday"),
@@ -38,6 +49,7 @@ const keepNames = (): Record<keyof Settings["keep"], string> => ({
 const DEFAULTS: Omit<Settings, "host"> = {
     repository: "",
     exclude: [],
+    containers: true,
     schedule: { time: "02:00", days: DAYS },
     keep: { last: 3, daily: 7, weekly: 4, monthly: 6 },
 };
@@ -52,15 +64,24 @@ const download = (name: string, text: string) => {
 
 export const SettingsDialog = ({ status, host, onDone }: { status: Status, host: string, onDone: () => void }) => {
     const old = status.config;
-    const [settings, setSettings] = useState<Settings>(old ?? { ...DEFAULTS, host });
+    const [settings, setSettings] = useState<Settings>(old ? { ...old, containers: !!old.containers } : { ...DEFAULTS, host });
     const [create, setCreate] = useState(true);
     const [generated] = useState(newPassword);
     const [typed, setTyped] = useState("");
     const [env, setEnv] = useState("");
     const [stored, setStored] = useState(false);
-    const { repository, schedule, keep, exclude } = settings;
+    const [found, setFound] = useState<Record<string, Container> | null>(null);
+    const [problem, setProblem] = useState<string | null>(null);
+    const { repository, schedule, keep, exclude, containers } = settings;
     const change = (part: Partial<Settings>) => setSettings({ ...settings, ...part });
+    const include = (item: string, checked: boolean) => change({ exclude: checked ? exclude.filter(other => other != item) : [...exclude, item] });
 
+    useEffect(() => {
+        if (containers)
+            findContainers().then(({ containers, problem }) => { setFound(containers); setProblem(problem) }, ex => setProblem(errorMessage(ex)));
+    }, [containers]);
+
+    const vms = status.guests.filter(isVm);
     // the password only matters for another place
     const moves = repository != old?.repository;
     const password = !moves ? "" : create ? generated : typed;
@@ -122,15 +143,35 @@ export const SettingsDialog = ({ status, host, onDone }: { status: Status, host:
                                        onChange={(_ev, value) => change({ keep: { ...keep, [key]: Math.trunc(Number(value)) } })} />
                         </label>)}
                 </div>
-                <FormHelper helperText={_("Of each virtual machine. The others are deleted after a backup. With 0 everywhere, all backups are kept.")} />
+                <FormHelper helperText={_("Of each virtual machine and container. The others are deleted after a backup. With 0 everywhere, all backups are kept.")} />
             </FormGroup>
-            {status.guests.length > 0 &&
+            {vms.length > 0 &&
                 <FormGroup label={_("Virtual machines")} isStack hasNoPaddingTop>
-                    {status.guests.map(guest =>
+                    {vms.map(guest =>
                         <Checkbox key={guest} id={"backups-guest-" + guest} label={guestName(guest)} isChecked={!exclude.includes(guest)}
-                                  onChange={(_ev, checked) => change({ exclude: checked ? exclude.filter(g => g != guest) : [...exclude, guest] })} />)}
+                                  onChange={(_ev, checked) => include(guest, checked)} />)}
                     <FormHelper helperText={_("New ones are included.")} />
                 </FormGroup>}
+            <FormGroup label={_("Containers")} isStack hasNoPaddingTop>
+                <Checkbox id="backups-containers" label={_("Include containers")} isChecked={!!containers}
+                          description={_("Each running container is paused for up to a minute")}
+                          onChange={(_ev, checked) => change({ containers: checked })} />
+                {containers && problem &&
+                    <Alert variant="warning" isInline title={found ? _("Some containers could not be listed") : _("The containers could not be listed")}>{problem}</Alert>}
+                {containers && (!found
+                    ? !problem && <FormHelper helperText={_("Looking for containers...")} />
+                    : <>
+                        {Object.entries(found).map(([guest, { name, user, paths }]) =>
+                            <Checkbox key={guest} id={"backups-guest-" + guest} isChecked={!exclude.includes(guest)}
+                                      label={<>{name} <ContainerLabel guest={guest} user={user} /></>}
+                                      onChange={(_ev, checked) => include(guest, checked)}
+                                      body={!exclude.includes(guest) && paths.filter(({ kind }) => kind == "data").map(({ path, size }) =>
+                                          <Checkbox key={path} id={`backups-guest-${guest}:${path}`} label={path} description={bytes(size)}
+                                                    isChecked={!exclude.includes(`${guest}:${path}`)}
+                                                    onChange={(_ev, checked) => include(`${guest}:${path}`, checked)} />)} />)}
+                        <FormHelper helperText={_("New ones are included. Podman containers are only backed up when they run as a systemd service, and are listed once that has started.")} />
+                    </>)}
+            </FormGroup>
         </ActionDialog>
     );
 };
@@ -147,6 +188,17 @@ export const DeleteBackupDialog = ({ backup, onDone }: { backup: Backup, onDone:
         <p>{cockpit.format(_("The backup of $0 from $1 is deleted. Its space is freed within a week."), guestName(backup.guest), timeformat.dateTime(backup.time))}</p>
     </ActionDialog>;
 
+/* In percent, while there is one */
+function useRestoreProgress(name: string) {
+    const [percent, setPercent] = useState<number | null>(null);
+    useEffect(() => {
+        const file = cockpit.file(restoreProgress(name), { superuser: "require", syntax: JSON });
+        file.watch((content: { percent: number } | null) => setPercent(content ? Math.round(content.percent * 100) : null));
+        return () => file.close();
+    }, [name]);
+    return percent;
+}
+
 export const RestoreDialog = ({ backup, guests, onDone }: { backup: Backup, guests: string[], onDone: () => void }) => {
     const original = guestName(backup.guest);
     const isBackedUp = guests.includes(backup.guest);
@@ -157,19 +209,13 @@ export const RestoreDialog = ({ backup, guests, onDone }: { backup: Backup, gues
     const [autostart, setAutostart] = useState<boolean | null>(null);
     const [share, setShare] = useState<boolean | null>(null);
     const [problem, setProblem] = useState<string | null>(null);
-    const [percent, setPercent] = useState<number | null>(null);
+    const percent = useRestoreProgress(name);
 
     useEffect(() => {
         readBackup(backup.id)
                 .then(async found => { setHost(await readHost(found)); setDetails(found) })
                 .catch(ex => setProblem(errorMessage(ex)));
     }, [backup.id]);
-
-    useEffect(() => {
-        const file = cockpit.file(restoreProgress(name), { superuser: "require", syntax: JSON });
-        file.watch((content: { percent: number } | null) => setPercent(content ? Math.round(content.percent * 100) : null));
-        return () => file.close();
-    }, [name]);
 
     const isThere = isBackedUp || !!host?.hasOriginal;
     const taken = guests.includes("vm-" + name) || (isThere && name == original);
@@ -211,6 +257,42 @@ export const RestoreDialog = ({ backup, guests, onDone }: { backup: Backup, gues
                 <Alert id="backups-restore-left-out" variant="warning" isInline title={_("Not everything is restored")}>
                     {plan.leftOut.map(text => <div key={text}>{text}</div>)}
                 </Alert>}
+            {percent !== null && <Progress id="backups-restore-progress" aria-label={_("Restoring")} value={percent} />}
+        </ActionDialog>
+    );
+};
+
+const Paths = ({ label, paths }: { label: string, paths: string[] }) => paths.length == 0
+    ? null
+    : <FormGroup label={label} hasNoPaddingTop>{paths.map(path => <div key={path}>{path}</div>)}</FormGroup>;
+
+export const RestoreContainerDialog = ({ backup, onDone }: { backup: Backup, onDone: () => void }) => {
+    const [details, setDetails] = useState<ContainerDetails | null>(null);
+    const [problem, setProblem] = useState<string | null>(null);
+    const percent = useRestoreProgress(backup.id);
+
+    useEffect(() => {
+        readContainerBackup(backup.id).then(setDetails, ex => setProblem(errorMessage(ex)));
+    }, [backup.id]);
+
+    return (
+        <ActionDialog id="backups-restore" title={cockpit.format(_("Restore $0"), guestName(backup.guest))}
+                      failure={_("The restore was not completed")} actionLabel={_("Restore")}
+                      problem={!details} onDone={onDone} action={async () => { await restoreContainer(backup.id) }}>
+            {problem && <Alert variant="danger" isInline title={_("The backup could not be read")}>{problem}</Alert>}
+            <p>
+                {cockpit.format(_("Restores the files of the backup of $0. Nothing on this host is replaced, started or stopped."), timeformat.dateTime(backup.time))}{" "}
+                {details && (details.paths.some(({ path, target }) => target && target != path)
+                    ? _("The container goes on with its current files. To use those of the backup, stop it and swap the directories.")
+                    : _("Start it when you have checked the files."))}
+            </p>
+            <p>{_("Files and settings are restored as they are, and can run programs as root. Only restore backups of hosts that you trust.")}</p>
+            {details && <>
+                <Paths label={_("Back to its place")} paths={details.paths.filter(({ path, kind, target }) => target == path && kind != "settings").map(({ path }) => path)} />
+                <Paths label={_("Beside what is there")} paths={details.paths.flatMap(({ path, target }) => target && target != path ? [target] : [])} />
+                <Paths label={_("Settings files")} paths={details.paths.filter(({ kind, target }) => target && kind == "settings").map(({ path }) => path)} />
+                <Paths label={_("Not in this backup")} paths={details.leftOut} />
+            </>}
             {percent !== null && <Progress id="backups-restore-progress" aria-label={_("Restoring")} value={percent} />}
         </ActionDialog>
     );

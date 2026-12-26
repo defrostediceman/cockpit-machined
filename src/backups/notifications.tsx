@@ -46,7 +46,7 @@ const NotificationsDialog = ({ isSetUp, onDone }: { isSetUp: boolean, onDone: ()
             </FormGroup>
             <FormGroup label={_("Address for good backups")} fieldId="notifications-good">
                 <TextInput id="notifications-good" type="url" autoComplete="off" value={good} onChange={(_ev, value) => setGood(value)} />
-                <FormHelper helperText={_("Optional. It is called after each backup of all virtual machines without a failure, so that a service such as healthchecks can tell when this host is silent.")} />
+                <FormHelper helperText={_("Optional. It is called after each backup of all virtual machines and containers without a failure, so that a service such as healthchecks can tell when this host is silent.")} />
             </FormGroup>
         </ActionDialog>
     );
