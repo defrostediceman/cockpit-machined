@@ -23,6 +23,7 @@ The "Virtual machines" page runs disk images with
 - Switches networking between a tap interface on the host, a bridge of the
   host, QEMU user networking, and none. Sets the MAC address, and adds more
   [interfaces](#networks).
+- Starts VMs when the host boots, in an [order](#start-order).
 - Turns on [Secure Boot](#secure-boot) with the keys of Microsoft.
 - Shares [directories of the host](#shared-directories) with VMs.
 - Opens VNC and serial consoles, and ejects the CD.
@@ -132,6 +133,27 @@ Microsoft: the 2011 and 2023 certificates for Windows and for other systems.
   setting is the same.
 - The option is not there on hosts without such firmware, and only for images in
   `/var/lib/machines`.
+
+## Start order
+
+VMs with autostart start together when the host boots. **Start order**, below
+Autostart on the page of a VM, sets which VMs start before it, such as a router.
+
+- A VM counts as started when QEMU runs, not when its system is ready. Give the
+  router a **delay**: the VMs that start after it wait that long, up to 10
+  minutes, or until the router is off. The boot of the host, `multi-user.target`,
+  is only complete after the delays.
+- The order only holds between VMs that start together. One that is deleted, does
+  not start at boot, or fails to start is not waited for. Starting a VM by hand
+  starts no other, and has no delay.
+- When the host shuts down, the order is reversed.
+- VMs cannot wait for each other in a circle. The page refuses that, also when a
+  part of it is in a drop-in that you wrote.
+- A clone starts without an order, as it does without autostart.
+- It is `After=`, `ExecStartPost=` and `TimeoutStartSec=` in the drop-in of the
+  VM. The delay runs while `machines.target` starts, so
+  `systemctl restart machines.target` has it as well. A shorter
+  `TimeoutStartSec=` in a drop-in of yours ends a VM during its delay.
 
 ## Shared directories
 

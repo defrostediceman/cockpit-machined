@@ -919,6 +919,65 @@ describe("the network cards of a VM", () => {
     });
 });
 
+describe("the start order at boot", () => {
+    /* What systemd says about the order of other units */
+    const ordered = after => {
+        onBusCall = call => call.method == "Get" && call.args[1] == "After"
+            ? [{ v: ["network.target", "machine.slice", ...(after[/@(.+)\.service$/.exec(call.objectPath)[1]] ?? []).map(name => `systemd-vmspawn@${name}.service`)] }]
+            : unitBus(call);
+    };
+
+    test("is in the unit, stays with other settings, and can be taken out", async () => {
+        ordered({ router: ["db.1"] });
+        const order = { after: ["router", "db.1"], delay: 30 };
+        await vmConfigure("web", { order });
+        const lines = stub.replaced[DROPIN].split("\n");
+        assert.deepEqual(lines.slice(1, 5), ["[Unit]", "After=systemd-vmspawn@router.service", "After=systemd-vmspawn@db.1.service", "[Service]"]);
+        assert.ok(lines.includes("TimeoutStartSec=150"));
+        await vmConfigure("web", { cpus: 2 });
+        assert.deepEqual((await getVmSettings(machine())).order, order);
+        await vmConfigure("web", { order: { after: [], delay: 0 } });
+        assert.doesNotMatch(stub.replaced[DROPIN], /After=|TimeoutStartSec=|ExecStartPost=/);
+        assert.deepEqual((await getVmSettings(machine())).order, { after: [], delay: 0 });
+    });
+
+    test("only a start of machines.target waits for the delay", async () => {
+        await vmConfigure("web", { order: { after: [], delay: 30 } });
+        const [, script] = /^ExecStartPost=-sh -c '(.*)'$/m.exec(stub.replaced[DROPIN]);
+        fs.writeFileSync(`${tmp}/bin/waitpid`, "#!/bin/sh\necho $*\n", { mode: 0o755 });
+        const run = job => {
+            fs.writeFileSync(`${tmp}/bin/systemctl`, `#!/bin/sh\n[ "$*" = "show -P Job machines.target" ] && echo "${job}"\n`);
+            return spawnSync("sh", ["-c", script.replaceAll("$$", "$")], { encoding: "utf8", env: { MAINPID: "42", PATH: `${tmp}/bin:${process.env.PATH}` } }).stdout;
+        };
+        assert.equal(run("123"), "-t 30 42\n");
+        assert.equal(run(""), "");
+    });
+
+    test("a circle is refused, also through others and through what is ordered by hand", async () => {
+        ordered({ db: ["router"], router: ["web", "db"], other: ["db"] });
+        await assert.rejects(vmConfigure("web", { order: { after: ["router"], delay: 0 } }),
+                             /web cannot start after router, because router already starts after web/);
+        await assert.rejects(vmConfigure("web", { order: { after: ["other"], delay: 0 } }), /because other already starts after web/);
+        assert.deepEqual(stub.replaced, {});
+        // one between others is not a problem of this one
+        ordered({ db: ["router"], router: ["db"] });
+        await vmConfigure("web", { order: { after: ["db"], delay: 0 } });
+    });
+
+    test("a name or a delay that does not fit into a unit is refused", async () => {
+        await assert.rejects(vmConfigure("web", { order: { after: ["x\nExecStart=y"], delay: 0 } }), /cannot be configured here/);
+        for (const delay of [-1, 1.5, 601, NaN, "1'; reboot"])
+            await assert.rejects(vmConfigure("web", { order: { after: [], delay } }), /not a valid delay/);
+        assert.deepEqual(stub.replaced, {});
+    });
+
+    test("a copy has none, as it does not start at boot either", async () => {
+        stub.files[DROPIN] = vmDropin("web", TEMPLATE, undefined, { after: ["router"], delay: 30 });
+        await imageClone(machine(), "copy");
+        assert.doesNotMatch(stub.replaced["/etc/systemd/system/systemd-vmspawn@copy.service.d/50-cockpit.conf"], /After=|ExecStartPost=/);
+    });
+});
+
 describe("Secure Boot", () => {
     const NVRAM = "/var/lib/machines/web.raw.efinvramstate";
     beforeEach(() => {
