@@ -56,17 +56,24 @@ const OwnEtc = () => (
     </Alert>
 );
 
-export const RestartDialog = ({ host, onDone }: { host: HostImage, onDone: () => void }) => (
+export const RestartDialog = ({ next, onApply, onDone, children }: {
+    next: string, onApply: () => Promise<void>, onDone: () => void, children?: React.ReactNode
+}) => (
     <ConfirmDialog id="system-image-restart-dialog" variant="warning" title={_("Restart this host?")} apply={_("Restart")}
-                   problem={_("The host could not be restarted")} onApply={() => restartHost(host)} onDone={onDone}>
-        <Content component="p">
-            {host.rollbackQueued
-                ? _("The host starts with the rollback version.")
-                : host.staged ? _("The host starts with the staged version.") : _("The host starts with the booted version again.")}
-        </Content>
+                   problem={_("The host could not be restarted")} onApply={onApply} onDone={onDone}>
+        <Content component="p">{next}</Content>
         <Content component="p">{_("All users are disconnected, and all virtual machines and containers are stopped.")}</Content>
-        {host.rollbackQueued && <OwnEtc />}
+        {children}
     </ConfirmDialog>
+);
+
+export const BootcRestartDialog = ({ host, onDone }: { host: HostImage, onDone: () => void }) => (
+    <RestartDialog onApply={() => restartHost(host)} onDone={onDone}
+                   next={host.rollbackQueued
+                       ? _("The host starts with the rollback version.")
+                       : host.staged ? _("The host starts with the staged version.") : _("The host starts with the booted version again.")}>
+        {host.rollbackQueued && <OwnEtc />}
+    </RestartDialog>
 );
 
 export const RollbackDialog = ({ host, auto, onDone }: { host: HostImage, auto: AutoUpdate | null, onDone: () => void }) => (

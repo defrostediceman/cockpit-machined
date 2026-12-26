@@ -9,7 +9,8 @@
     <p>
       This tool is for hosts that are made of images.  On hosts that boot a
       container image with bootc, it updates the system image, rolls back to
-      the previous version, and lists what in /etc differs from the image.
+      the previous version, and lists what in /etc differs from the image.  It
+      also installs new versions of systems that systemd-sysupdate updates.
     </p>
     <p>
       It also manages system and configuration extensions, the images that

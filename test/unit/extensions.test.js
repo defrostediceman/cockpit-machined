@@ -355,7 +355,7 @@ test("a check for updates tells none from a failure", async () => {
     const answers = async body => {
         stub.reset();
         stub.onSpawn(argv => {
-            const script = argv[2].replace(/\/usr\/lib\/systemd\/systemd-sysupdate -C "\$1" check-new --json=short/, body);
+            const script = argv[2].replace(/\/usr\/lib\/systemd\/systemd-sysupdate "\$@" check-new --json=short/, body);
             const { status, stdout } = spawnSync("sh", ["-c", script, "sh", "tools"], { encoding: "utf8" });
             return status == 0 ? stdout : stub.fail({ exit_status: status });
         });

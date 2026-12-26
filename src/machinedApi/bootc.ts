@@ -82,6 +82,11 @@ export function parseStatus(json: string): HostImage {
     };
 }
 
+/* Asked by the page, as Cockpit shows it on hosts with systemd-sysupdate as well */
+export const isBootcHost = (): Promise<boolean> =>
+    cockpit.spawn(["sh", "-c", "[ -x /usr/bin/bootc ] && { [ -e /run/ostree-booted ] || [ -e /sysroot/composefs ]; }"], { err: "ignore" })
+            .then(() => true, () => false);
+
 export async function readHostImage(): Promise<HostImage> {
     return parseStatus(await cockpit.spawn(["bootc", "status", "--json", "--format-version=1"],
                                            { err: "message", superuser: "require" }));
@@ -202,8 +207,11 @@ export async function checkForUpdate(host: HostImage): Promise<Found> {
  * Updating
  */
 
-const JOB = "/run/cockpit-machined/system-image";
-const JOB_UNIT = "cockpit-machined-system-image.service";
+/* The update of bootc, and the one of systemd-sysupdate: a host can have both */
+export type Updater = "system-image" | "system-update";
+
+const jobDir = (updater: Updater) => `/run/cockpit-machined/${updater}`;
+const jobUnit = (updater: Updater) => `cockpit-machined-${updater}.service`;
 
 /* What bootc says about its progress is kept in a file, of which only the
  * last line matters: whoever opens the page meanwhile sees it as well.
@@ -219,9 +227,10 @@ rm -f "$dir/status" "$dir/progress"
 exit "$(cat "$dir/status")"
 `;
 
+/* systemd-sysupdate tells systemd about its progress instead */
 export const READ_JOB = `
 if systemctl -q is-active "$2"; then echo running; else cat "$1/status" 2>/dev/null || echo none; fi
-head -n 1 "$1/progress" 2>/dev/null || :
+head -n 1 "$1/progress" 2>/dev/null || systemctl show -P StatusText "$2"
 echo
 tail -n 5 "$1/log" 2>/dev/null || :
 `;
@@ -231,7 +240,7 @@ export interface Job {
     // what it is at, and how far in percent when that is known
     task: string | null,
     percent: number | null,
-    // the last lines that bootc printed
+    // the last lines that were printed
     log: string,
 }
 
@@ -246,7 +255,9 @@ export function parseJob(output: string): Job {
         if (typeof done == "number" && typeof total == "number" && total > 0)
             percent = Math.min(100, Math.floor(done / total * 100));
     } catch {
-        // nothing was said yet, or it is being written just now
+        // nothing was said yet, it is being written just now, or it is from systemd-sysupdate
+        const complete = progress.match(/\((\d+)% complete\)/);
+        percent = complete && Number(complete[1]);
     }
     return {
         state: state == "running" || state == "none" ? state : state == "0" ? "done" : "failed",
@@ -256,17 +267,18 @@ export function parseJob(output: string): Job {
     };
 }
 
-export async function readJob(): Promise<Job> {
-    return parseJob(await cockpit.spawn(["sh", "-c", READ_JOB, "sh", JOB, JOB_UNIT], { err: "message", superuser: "require" }));
+export async function readJob(updater: Updater = "system-image"): Promise<Job> {
+    return parseJob(await cockpit.spawn(["sh", "-c", READ_JOB, "sh", jobDir(updater), jobUnit(updater)], { err: "message", superuser: "require" }));
 }
 
-/* Download the newer image and have the next boot start it.  This returns
- * once that has begun; it goes on when the page is closed.
+/* Run a script, which gets the directory for what it says as its first
+ * argument.  "shell" is what systemd-run starts it with, after its options.
+ * This returns once that has begun; it goes on when the page is closed.
  */
-export async function startUpdate(): Promise<void> {
+export async function startJob(updater: Updater, shell: string[], script: string, ...args: string[]): Promise<void> {
     try {
         await cockpit.spawn(["systemd-run", "--system", "--quiet", "--collect", "--service-type=exec", "--expand-environment=no",
-            "--unit=" + JOB_UNIT, "--description=Update of the system image", "--", "/bin/sh", "-c", UPDATE, "sh", JOB],
+            "--unit=" + jobUnit(updater), "--description=Update of the system image", ...shell, "-c", script, "sh", jobDir(updater), ...args],
                             { err: "message", superuser: "require" });
     } catch (ex) {
         // someone else has started it, which the page shows next
@@ -275,18 +287,21 @@ export async function startUpdate(): Promise<void> {
     }
 }
 
+/* Download the newer image and have the next boot start it */
+export const startUpdate = (): Promise<void> => startJob("system-image", ["--", "/bin/sh"], UPDATE);
+
 /* Until the restart nothing of an update is in use, so it can stop anywhere */
-export async function cancelUpdate(): Promise<void> {
+export async function cancelUpdate(updater: Updater = "system-image"): Promise<void> {
     try {
-        await cockpit.spawn(["systemctl", "stop", JOB_UNIT], { err: "message", superuser: "require" });
+        await cockpit.spawn(["systemctl", "stop", jobUnit(updater)], { err: "message", superuser: "require" });
     } catch (ex) {
         throw /not loaded/.test((ex as Error).message) ? new Error(_("The update had already finished.")) : ex;
     }
-    await forgetUpdate();
+    await forgetUpdate(updater);
 }
 
-export async function forgetUpdate(): Promise<void> {
-    await cockpit.spawn(["rm", "-rf", "--", JOB], { err: "message", superuser: "require" });
+export async function forgetUpdate(updater: Updater = "system-image"): Promise<void> {
+    await cockpit.spawn(["rm", "-rf", "--", jobDir(updater)], { err: "message", superuser: "require" });
 }
 
 /* Have the next boot start the previous version, or no longer when that was
@@ -300,10 +315,14 @@ export async function setRollback(queued: boolean): Promise<void> {
     await forgetUpdate();
 }
 
+export async function reboot(): Promise<void> {
+    await cockpit.spawn(["systemctl", "reboot"], { err: "message", superuser: "require" });
+}
+
 export async function restartHost(host: HostImage): Promise<void> {
     if (host.staged?.downloadOnly)
         await cockpit.spawn(["bootc", "upgrade", "--from-downloaded"], { err: "message", superuser: "require" });
-    await cockpit.spawn(["systemctl", "reboot"], { err: "message", superuser: "require" });
+    await reboot();
 }
 
 /*
