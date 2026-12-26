@@ -1,0 +1,898 @@
+#!/usr/bin/python3 -I
+# SPDX-License-Identifier: LGPL-2.1-or-later
+
+"""Backs up the virtual machines of cockpit-machined with restic, and restores them.
+
+The Backups page and cockpit-machined-backup.service run this as root.  What
+it prints is JSON, and a problem is a code that the page has a sentence for.
+See docs/backups.md.
+"""
+
+import contextlib
+import datetime
+import fcntl
+import glob
+import json
+import os
+import re
+import select
+import shutil
+import signal
+import socket
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+
+ROOT = ""
+if sys.argv[1:2] == ["--root"]:  # for the tests
+    ROOT = sys.argv[2]
+    del sys.argv[1:3]
+
+IMAGES = ROOT + "/var/lib/machines"
+DISKS = ROOT + "/var/lib/cockpit-machined/disks"
+DATA = ROOT + "/var/lib/cockpit-machined/backup"
+RUN = ROOT + "/run/cockpit-machined/backup"
+UNITS = ROOT + "/etc/systemd/system"
+NETWORKS = ROOT + "/etc/systemd/network"
+STAGE, EXPORT, COW = RUN + "/stage", RUN + "/export", DATA + "/cow"
+# backups that are no good, until they are deleted
+DISCARD = DATA + "/discard.json"
+
+SERVICE = "cockpit-machined-backup.service"
+TIMER = "cockpit-machined-backup.timer"
+DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+KEEP = ["last", "daily", "weekly", "monthly"]
+NAME = re.compile(r"[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*")
+SNAPSHOT = re.compile(r"[0-9a-f]{8,64}")
+PREFIX = "cockpit-backup-"
+WEEK = 7 * 24 * 3600
+SPARE = 1024 ** 3
+# of what is read into memory from a backup
+LIMIT = 16 * 1024 ** 2
+
+# each disk goes read-only onto its place in the stage, where only restic sees it
+MOUNT = """while [ "$1" != -- ]; do mount --bind -o ro "$1" "$2" || exit; shift 2; done; shift; exec "$@" """
+
+
+class Problem(Exception):
+    def __init__(self, code, detail=""):
+        super().__init__(code, detail)
+        self.code, self.detail = code, detail
+
+
+def read_json(path, default=None):
+    try:
+        with open(path) as file:
+            return json.load(file)
+    except (FileNotFoundError, ValueError):
+        return default
+
+
+def write(path, text, mode=0o600):
+    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+    with open(path + ".new", "w") as file:
+        os.fchmod(file.fileno(), mode)
+        file.write(text)
+        file.flush()
+        os.fsync(file.fileno())
+    os.rename(path + ".new", path)
+
+
+def write_json(path, value):
+    write(path, json.dumps(value))
+
+
+def remove(path):
+    if os.path.isdir(path) and not os.path.islink(path):
+        shutil.rmtree(path)
+    else:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(path)
+
+
+def output(*command):
+    return subprocess.run(command, check=True, stdout=subprocess.PIPE, text=True).stdout
+
+
+def load_config():
+    config = read_json(DATA + "/config.json")
+    if config is None:
+        raise Problem("NOT_SET_UP")
+    return config
+
+
+# restic
+
+def restic_command(*args):
+    path = shutil.which("restic")
+    if path is None:
+        raise Problem("NO_RESTIC")
+    return [path, "--json", "--retry-lock", "10m", *args]
+
+
+def restic_env(config, secrets=DATA):
+    env = {name: os.environ[name] for name in ("PATH", "HOME", "TMPDIR", "GOMAXPROCS") if name in os.environ}
+    env.setdefault("HOME", "/root")
+    with contextlib.suppress(FileNotFoundError), open(secrets + "/env") as file:
+        env.update(line.split("=", 1) for line in file.read().splitlines())
+    return {**env, "RESTIC_REPOSITORY": config["repository"], "RESTIC_PASSWORD_FILE": secrets + "/password",
+            "RESTIC_CACHE_DIR": DATA + "/cache", "RESTIC_PROGRESS_FPS": "1"}
+
+
+def objects(text):
+    """The JSON of restic, which has lines of plain text in between"""
+    for line in text.splitlines():
+        with contextlib.suppress(ValueError):
+            value = json.loads(line)
+            if isinstance(value, dict):
+                yield value
+
+
+def restic_problem(status, errors):
+    codes = {3: "INCOMPLETE", 10: "MISSING", 11: "LOCKED", 12: "PASSWORD"}
+    lines = [value.get("message") or (value.get("error") or {}).get("message") for value in objects(errors)]
+    lines = [line for line in lines if line] or errors.strip().splitlines()
+    return Problem(codes.get(status, "RESTIC"), lines[-1] if lines else f"restic: {status}")
+
+
+def restic(config, *args, secrets=DATA):
+    done = subprocess.run(restic_command(*args), env=restic_env(config, secrets), capture_output=True, text=True)
+    if done.returncode != 0:
+        raise restic_problem(done.returncode, done.stderr)
+    return done.stdout
+
+
+def restic_watched(config, command, cwd, progress, summary, watch=lambda: None):
+    """Runs restic with its progress in a file, and calls "watch" every second.
+
+    "summary" gets what restic says at its end, also when this fails.
+    """
+    with tempfile.TemporaryFile("w+") as errors, \
+            subprocess.Popen(command, cwd=cwd, env=restic_env(config), stdout=subprocess.PIPE, stderr=errors) as child:
+        rest, percent = b"", None
+
+        def read():
+            """False once there is no more to come"""
+            nonlocal rest, percent
+            if not select.select([child.stdout], [], [], 1)[0]:
+                return True
+            data = os.read(child.stdout.fileno(), 65536)
+            *lines, rest = (rest + data).split(b"\n")
+            for value in objects(b"\n".join(lines).decode(errors="replace")):
+                if value.get("message_type") == "status" and value.get("percent_done", 0) != percent:
+                    percent = value.get("percent_done", 0)
+                    progress(percent)
+                elif value.get("message_type") == "summary":
+                    summary.update(value)
+            return bool(data)
+
+        try:
+            while read():
+                watch()
+        except BaseException:
+            # it can have made the backup all the same, and then says so.  With a share that does not answer it never ends.
+            child.terminate()
+            end = time.monotonic() + 30
+            while time.monotonic() < end and read():
+                pass
+            child.kill()
+            raise
+        if child.wait() != 0:
+            errors.seek(0)
+            raise restic_problem(child.returncode, errors.read())
+
+
+def open_repository(config):
+    """Never makes one: a folder whose share is not mounted looks like an empty place"""
+    if json.loads(restic(config, "cat", "config"))["id"] != config["id"]:
+        raise Problem("OTHER")
+    restic(config, "unlock")
+
+
+# virtual machines
+
+def unit_of(name):
+    return f"systemd-vmspawn@{name}.service"
+
+
+def tag_of(name):
+    return "vm-" + name
+
+
+def is_running():
+    return output("systemctl", "show", "-P", "ActiveState", SERVICE).strip() == "activating"
+
+
+def is_off(name):
+    return output("systemctl", "show", "-P", "ActiveState", unit_of(name)).strip() in ("inactive", "failed")
+
+
+def names():
+    found = (os.path.basename(path)[:-len(".raw")] for path in glob.glob(glob.escape(IMAGES) + "/*.raw"))
+    return sorted(name for name in found if NAME.fullmatch(name) and not os.path.islink(f"{IMAGES}/{name}.raw"))
+
+
+def command_line(name):
+    """What the unit starts, also with the drop-ins of the administrator"""
+    value = output("busctl", "--json=short", "call", "org.freedesktop.systemd1", "/org/freedesktop/systemd1",
+                   "org.freedesktop.systemd1.Manager", "LoadUnit", "s", unit_of(name))
+    unit = json.loads(value)["data"][0]
+    value = output("busctl", "--json=short", "get-property", "org.freedesktop.systemd1", unit,
+                   "org.freedesktop.systemd1.Service", "ExecStart")
+    commands = json.loads(value)["data"]
+    if not commands:
+        raise Problem("ERROR", "the unit has no command")
+    return commands[0][1]
+
+
+def drives(argv):
+    """The paths of --extra-drive=, in order.  A CD is one as well."""
+    paths = []
+    for arg, following in zip(argv, [*argv[1:], ""]):
+        value = following if arg == "--extra-drive" else arg.removeprefix("--extra-drive=") if arg.startswith("--extra-drive=") else ""
+        if value:
+            paths.append(value[value.index("/"):] if "/" in value else value)
+    return paths
+
+
+def own_disks(name, argv):
+    """Image first.  The other disks are those that the page made for it, all of them raw."""
+    paths = drives([arg for arg in argv if not arg.startswith("--extra-drive=qcow2:")])
+    return [f"{IMAGES}/{name}.raw", *(p for p in paths if os.path.dirname(p) == f"{DISKS}/{name}")]
+
+
+class Qmp:
+    def __init__(self, name):
+        self.socket = socket.socket(socket.AF_UNIX)
+        self.socket.settimeout(30)
+        self.lines = self.socket.makefile("r")
+        try:
+            self.socket.connect(f"{ROOT}/run/cockpit-vm-{name}/qmp")
+            self.answer()
+            self("qmp_capabilities")
+        except FileNotFoundError as ex:
+            raise Problem("RESTART_NEEDED") from ex
+        except (TimeoutError, BlockingIOError) as ex:
+            raise Problem("QEMU", "another program uses the QMP socket") from ex
+        except OSError as ex:
+            raise Problem("CHANGED", "QEMU has ended") from ex
+
+    def close(self):
+        self.lines.close()
+        self.socket.close()
+
+    def answer(self):
+        line = self.lines.readline()
+        if not line:
+            raise Problem("CHANGED", "QEMU has ended")
+        return json.loads(line)
+
+    def __call__(self, command, **arguments):
+        arguments = {key.replace("_", "-"): value for key, value in arguments.items()}
+        try:
+            self.socket.sendall(json.dumps({"execute": command, "arguments": arguments}).encode() + b"\n")
+            while True:
+                answer = self.answer()
+                if "error" in answer:
+                    raise Problem("QEMU", f"{command}: {answer['error']['desc']}")
+                if "return" in answer:
+                    return answer["return"]
+        except ConnectionError as ex:
+            raise Problem("CHANGED", "QEMU has ended") from ex
+        except OSError as ex:
+            raise Problem("QEMU", f"{command}: {ex}") from ex
+
+    def nodes(self):
+        return {node["node-name"]: node["image"]["virtual-size"] for node in self("query-named-block-nodes", flat=True)}
+
+    def wait(self, done):
+        for _ in range(300):
+            if done():
+                return
+            time.sleep(0.1)
+        raise Problem("QEMU", "QEMU did not finish")
+
+    def jobs(self):
+        return [job for job in self("query-jobs") if job["id"].startswith(PREFIX)]
+
+    def thaw(self):
+        """Takes back all of freeze(), also what an earlier run has left"""
+        def exports():
+            return [export["id"] for export in self("query-block-exports") if export["id"].startswith(PREFIX)]
+        for export in exports():
+            self("block-export-del", id=export, mode="hard")
+        self.wait(lambda: not exports())
+        for node in self.nodes():
+            if re.fullmatch(PREFIX + r"\d+", node):
+                self("blockdev-del", node_name=node)
+        for job in self.jobs():
+            if job["status"] != "concluded":
+                self("block-job-cancel", device=job["id"])
+        self.wait(lambda: all(job["status"] == "concluded" for job in self.jobs()))
+        for job in self.jobs():
+            self("job-dismiss", id=job["id"])
+        for node in self.nodes():
+            if re.fullmatch(PREFIX + r"\d+-cow", node):
+                self("blockdev-del", node_name=node)
+
+    def freeze(self, disks):
+        """Files with the disks as they are now, all at one moment.
+
+        What the guest overwrites from now on is copied away first.  When
+        there is no space for that the files break, and not the guest.
+        "disks" are pairs of the number of a disk for systemd-vmspawn and its path.
+        """
+        sizes = self.nodes()
+        actions = []
+        for number, path in disks:
+            size = os.stat(path).st_size
+            if sizes.get(f"vmspawn-{number}-storage") != size:
+                raise Problem("QEMU", f"{path} has {size} bytes, and QEMU has {sizes}")
+            copy = f"{COW}/{number}"
+            with open(copy, "w") as file:
+                file.truncate(size)
+            self("blockdev-add", driver="file", filename=copy, node_name=f"{PREFIX}{number}-cow")
+            actions.append({"type": "blockdev-backup", "data": {
+                "job-id": f"{PREFIX}{number}", "device": f"vmspawn-{number}-storage", "target": f"{PREFIX}{number}-cow",
+                "sync": "none", "filter-node-name": f"{PREFIX}{number}-cbw", "on-cbw-error": "break-snapshot", "auto-dismiss": False}})
+        self("transaction", actions=actions)
+        for number, _path in disks:
+            node, file = f"{PREFIX}{number}", f"{EXPORT}/{number}"
+            write(file, "")
+            self("blockdev-add", driver="snapshot-access", file=node + "-cbw", node_name=node)
+            self("block-export-add", type="fuse", id=node, node_name=node, mountpoint=file, writable=False, allow_other="off")
+        return [f"{EXPORT}/{number}" for number, _path in disks]
+
+
+def running_command_line(name):
+    pid = int(output("systemctl", "show", "-P", "MainPID", unit_of(name)))
+    try:
+        with open(f"/proc/{pid}/cmdline") as file:
+            return file.read().split("\0")[:-1]
+    except FileNotFoundError as ex:
+        raise Problem("CHANGED", "started or stopped") from ex
+
+
+def copy_state(name, target):
+    """The EFI variables and the TPM.  Again when they change meanwhile."""
+    for suffix in ("efinvramstate", "tpmstate"):
+        source, copy = f"{IMAGES}/{name}.raw.{suffix}", f"{target}/{suffix}"
+        for _ in range(5):
+            before = describe(source)
+            remove(copy)
+            if before:
+                subprocess.run(["cp", "-a", "-T", "--", source, copy], check=True)
+            if describe(source) == before:
+                break
+        else:
+            raise Problem("CHANGED", source)
+
+
+def describe(path):
+    """Changes when the file does, or one below it"""
+    found = []
+    for file in [path, *glob.glob(glob.escape(path) + "/**", recursive=True)]:
+        with contextlib.suppress(FileNotFoundError):
+            s = os.stat(file)
+            found.append((file, s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns))
+    return found
+
+
+def stage_vm(name, how, argv, disks, left_out):
+    """Everything of a VM in one directory, with empty files where its disks go"""
+    remove(STAGE)
+    os.makedirs(STAGE + "/image", mode=0o700)
+    os.makedirs(STAGE + "/disks")
+    copy_state(name, STAGE + "/image")
+    config = {}
+    for file in [*glob.glob(f"{glob.escape(UNITS)}/{unit_of(name)}.d/*"),
+                 f"{NETWORKS}/50-cockpit-vm-{name}.network", *glob.glob(f"{glob.escape(NETWORKS)}/50-cockpit-vm-{name}@*.network")]:
+        if os.path.isfile(file):
+            with open(file, errors="replace") as text:
+                config[os.path.basename(file)] = text.read()
+    files = []
+    for path in disks:
+        s = os.stat(path)
+        file = "image/disk.raw" if path == disks[0] else "disks/" + os.path.basename(path)
+        write(f"{STAGE}/{file}", "")
+        files.append({"file": file, "size": s.st_size, "allocated": s.st_blocks * 512})
+    with open(ROOT + "/etc/machine-id") as file:
+        machine_id = file.read().strip()
+    enabled = subprocess.run(["systemctl", "-q", "is-enabled", unit_of(name)]).returncode == 0
+    write_json(STAGE + "/guest.json", {
+        "format": 1, "kind": "vm", "name": name, "taken": int(time.time()), "how": how, "argv": argv,
+        "machineId": machine_id, "autostart": enabled, "files": files, "leftOut": left_out, "config": config})
+    others = sum(os.path.getsize(path) for path in glob.glob(STAGE + "/**", recursive=True, include_hidden=True) if os.path.isfile(path))
+    return [f"{STAGE}/{file['file']}" for file in files], others + sum(file["size"] for file in files)
+
+
+def back_up(config, name, progress):
+    off = is_off(name)
+    if off and os.path.exists(f"{ROOT}/run/systemd/machines/{name}"):
+        raise Problem("OTHER_UNIT")
+    argv = command_line(name) if off else running_command_line(name)
+    if any(re.match(r"-[qh]*[iDx]|--(image|directory|ephemeral)(=|$)", arg) and arg != f"--image={IMAGES}/{name}.raw" for arg in argv[1:]):
+        raise Problem("OTHER_IMAGE")
+    paths = drives(argv)
+    disks = own_disks(name, argv)
+    left_out = [path for path in paths if path not in disks]
+    how = "off" if off else "running"
+    places, size = stage_vm(name, how, argv, disks, left_out)
+    before = [describe(path) for path in disks]
+    os.makedirs(COW, exist_ok=True)
+    qmp = None if off else Qmp(name)
+
+    def watch():
+        if is_off(name) != off:
+            raise Problem("CHANGED", "started or stopped")
+        if qmp and shutil.disk_usage(COW).free < SPARE:
+            raise Problem("LOCAL_SPACE")
+
+    summary = {}
+    try:
+        watch()
+        # the disk that systemd-vmspawn gives the number 0 is the image
+        sources = qmp.freeze([(0, disks[0]), *((i, path) for i, path in enumerate(paths, 1) if path in disks)]) if qmp else disks
+        mounts = [path for pair in zip(sources, places) for path in pair]
+        restic_watched(config, ["unshare", "--mount", "--propagation", "slave", "/bin/sh", "-c", MOUNT, "sh", *mounts, "--", *restic_command(
+            "backup", "--host", config["host"], "--tag", tag_of(name), "--tag", how, "--group-by", "host,tags", ".")], STAGE, progress, summary, watch)
+        watch()
+        if off and [describe(path) for path in disks] != before:
+            raise Problem("CHANGED", "the disks")
+        # QEMU that ends takes its files along, and restic then reads empty ones without an error
+        if summary.get("total_bytes_processed") != size:
+            raise Problem("INCOMPLETE", f"{summary.get('total_bytes_processed')} of {size} bytes")
+    except BaseException as ex:
+        if "snapshot_id" in summary:
+            write_json(DISCARD, [*read_json(DISCARD, []), summary["snapshot_id"]])
+        if qmp and isinstance(ex, Problem):
+            qmp("query-status")  # CHANGED when QEMU has ended, which its unit says later
+        raise
+    finally:
+        if qmp:
+            qmp.close()
+    return {"snapshot": summary["snapshot_id"], "how": how, "added": summary.get("data_added_packed", 0),
+            "leftOut": [path for path in left_out if not any(arg.endswith("scsi-cd:" + path) for arg in argv)]}
+
+
+def lock_restore():
+    """Only one at a time.  None when there is one."""
+    os.makedirs(RUN, mode=0o700, exist_ok=True)
+    lock = open(RUN + "/restore.lock", "w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        lock.close()
+        return None
+    return lock
+
+
+def cleanup():
+    """After each guest, and what is left of a run or a restore that was cut short"""
+    for path in glob.glob(ROOT + "/run/cockpit-vm-*/qmp"):
+        with contextlib.suppress(Problem), contextlib.closing(Qmp(path.split("/")[-2].removeprefix("cockpit-vm-"))) as qmp:
+            qmp.thaw()
+    with open("/proc/self/mounts") as file:
+        for mount in (line.split(" ")[1] for line in file):
+            if mount.startswith(EXPORT + "/"):
+                subprocess.run(["umount", "-l", mount])
+    for path in (STAGE, EXPORT, COW, RUN + "/progress.json"):
+        remove(path)
+    lock = lock_restore()
+    if lock:
+        with lock:
+            for left in (glob.escape(IMAGES) + "/.cockpit-restore-*", glob.escape(DISKS) + "/.cockpit-restore-*", RUN + "/restore-*.json"):
+                for path in glob.glob(left):
+                    remove(path)
+
+
+# schedule
+
+def last_slot(schedule, now):
+    """When the last run was due"""
+    hour, minute = map(int, schedule["time"].split(":"))
+    day = datetime.datetime.fromtimestamp(now).replace(hour=hour, minute=minute, second=0, microsecond=0)
+    while day.timestamp() > now or DAYS[day.weekday()] not in schedule["days"]:
+        day -= datetime.timedelta(days=1)
+    return day.timestamp()
+
+
+def discard(config):
+    bad = read_json(DISCARD, [])
+    if bad:
+        try:
+            restic(config, "forget", *bad)
+            remove(DISCARD)
+        except Problem:
+            # they stay out of the list when the server does not allow deleting
+            if any(config["keep"].values()):
+                raise
+
+
+def retention(config, name, snapshot):
+    keep = [f"--keep-{key}={config['keep'][key]}" for key in KEEP if config["keep"][key] > 0]
+    if keep:
+        which = ("--host", config["host"], "--tag", tag_of(name))
+        # after a clock that was wrong, the backup that was just made can be the oldest, and would be deleted
+        if [found["id"] for found in json.loads(restic(config, "snapshots", *which, "--latest", "1"))] != [snapshot]:
+            raise Problem("CLOCK", name)
+        restic(config, "forget", *which, "--group-by", "", *keep)
+
+
+def maintenance(config, state):
+    """Once a week: free what no backup needs any more, and read a part of the rest"""
+    now = time.time()
+    if 0 <= now - state.get("checked", 0) < WEEK:
+        return
+    if any(config["keep"].values()):
+        restic(config, "prune")
+    part = state.get("part", 0) % 13 + 1
+    restic(config, "check", f"--read-data-subset={part}/13")
+    # one that fails is read again the next time
+    state.update(checked=int(now), part=part)
+
+
+def included(config):
+    return [name for name in names() if tag_of(name) not in config["exclude"]]
+
+
+def run():
+    cleanup()
+    config = load_config()
+    state = read_json(DATA + "/state.json", {})
+    request = read_json(RUN + "/request.json")
+    remove(RUN + "/request.json")
+    slot = last_slot(config["schedule"], time.time()) if config["schedule"] else None
+    if request is None and slot in (None, state.get("slot")):
+        return 0
+
+    present = included(config)
+    guests = {tag: value for tag, value in state.get("guests", {}).items() if tag in map(tag_of, present)}
+    state.update(guests=guests, started=int(time.time()), ended=None, problem=None)
+
+    def save():
+        # unless other backups were set up meanwhile
+        if read_json(DATA + "/config.json", {}).get("id") == config["id"]:
+            write_json(DATA + "/state.json", state)
+
+    save()
+    try:
+        write_json(RUN + "/progress.json", {})
+        open_repository(config)
+        queue = [name for name in present
+                 if (tag_of(name) in (request["guests"] or [tag_of(name)]) if request else not slot <= guests.get(tag_of(name), {}).get("good", 0) <= time.time())]
+        total, again, done = len(queue), set(), []
+        while queue:
+            name = queue.pop(0)
+            tag, began = tag_of(name), int(time.time())
+            if name not in names():  # deleted meanwhile
+                guests.pop(tag, None)
+                continue
+            place = {"guest": tag, "index": total - len(queue), "count": total}
+            result = {"tried": began, "code": None, "detail": ""}
+            try:
+                result |= back_up(config, name, lambda percent: write_json(RUN + "/progress.json", {**place, "percent": percent}))
+                result |= {"good": began, "seconds": int(time.time()) - began}
+                done.append(name)
+            except Problem as problem:
+                print(f"{name}: {problem.code} {problem.detail}", file=sys.stderr)
+                if problem.code == "CHANGED" and name not in again:
+                    again.add(name)
+                    queue.append(name)
+                    time.sleep(3)  # until its unit has started or stopped
+                    continue
+                result |= {"code": problem.code, "detail": problem.detail}
+            except (OSError, subprocess.CalledProcessError, ValueError) as ex:
+                result |= {"code": "ERROR", "detail": str(ex)}
+            finally:
+                cleanup()
+            guests[tag] = {**guests.get(tag, {}), **result}
+            save()
+        if request is None:
+            state["slot"] = slot
+        discard(config)
+        for name in done:
+            try:
+                retention(config, name, guests[tag_of(name)]["snapshot"])
+            except Problem as problem:
+                if problem.code != "CLOCK":
+                    raise
+                state["problem"] = {"code": problem.code, "detail": problem.detail}
+        maintenance(config, state)
+    except Problem as problem:
+        state["problem"] = {"code": problem.code, "detail": problem.detail}
+    state["ended"] = int(time.time())
+    save()
+    status = 1 if state["problem"] or any(guest["code"] for guest in guests.values()) else 0
+    # the timer could do nothing while this ran
+    return max(status, run()) if request or state.get("slot") == slot else status
+
+
+# set-up
+
+def check_settings(wish):
+    repository, schedule, keep, password = wish["repository"], wish["schedule"], wish["keep"], wish["password"]
+    lines = [repository, wish["host"], password, *wish["env"]]
+    good = (
+        # the service has another working directory
+        re.match(r"/|(?!local:)[a-z0-9]+:", repository) and wish["host"] and not any(re.search(r"[\x00-\x1f\x7f]", line) for line in lines) and
+        all(re.match(r"[A-Za-z_][A-Za-z0-9_]*=", line) for line in wish["env"]) and
+        sorted(keep) == sorted(KEEP) and all(isinstance(n, int) and 0 <= n <= 9999 for n in keep.values()) and
+        (schedule is None or (re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", schedule["time"]) and schedule["days"] and set(schedule["days"]) <= set(DAYS)))
+    )
+    # restic leaves out blanks at the ends of a password, and "off" deletes all in DATA
+    if not good or password != password.strip() or (os.path.realpath(repository) + "/").startswith(os.path.realpath(DATA) + "/"):
+        raise Problem("SETTINGS")
+
+
+def unit_text(repository):
+    program = os.path.realpath(__file__)
+    path = re.sub(r'[\\"]', r"\\\g<0>", os.path.normpath(repository).replace("%", "%%"))
+    mounted = f'WantsMountsFor="{path}"\n' if repository.startswith("/") else ""
+    return f"""# Written by Cockpit
+[Unit]
+Description=Backup of virtual machines
+Wants=network-online.target
+After=network-online.target
+{mounted}
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I {program} run
+ExecStopPost=/usr/bin/python3 -I {program} cleanup
+Environment=HOME=/root TMPDIR=/var/tmp GOMAXPROCS=2
+TimeoutStartSec=1d
+Nice=10
+IOSchedulingClass=idle
+"""
+
+
+def timer_text(schedule):
+    return f"""# Written by Cockpit
+[Unit]
+Description=Backup of virtual machines
+
+[Timer]
+OnCalendar={",".join(day for day in DAYS if day in schedule["days"])} *-*-* {schedule["time"]}:00
+# a run that this host was off for, or that was cut short
+OnBootSec=15min
+
+[Install]
+WantedBy=timers.target
+"""
+
+
+def setup():
+    """The settings come on standard input.  Without a password only they change, and not where the backups are."""
+    wish = json.load(sys.stdin)
+    check_settings(wish)
+    if is_running():
+        raise Problem("RUNNING")
+    old = read_json(DATA + "/config.json")
+    config = {key: wish[key] for key in ("repository", "host", "exclude", "schedule", "keep")}
+    if wish["password"]:
+        trial = DATA + "/new"
+        remove(trial)
+        write(trial + "/password", wish["password"] + "\n")
+        write(trial + "/env", "".join(line + "\n" for line in wish["env"]))
+        try:
+            if wish["create"]:
+                restic(config, "init", secrets=trial)
+            config["id"] = json.loads(restic(config, "cat", "config", secrets=trial))["id"]
+            for file in ("password", "env"):
+                os.rename(f"{trial}/{file}", f"{DATA}/{file}")
+        finally:
+            remove(trial)
+        # a disk that fails would take both.  Two file systems can still be on one disk.
+        disks = {subprocess.run(["findmnt", "-nvo", "SOURCE", "-T", path], capture_output=True).stdout for path in (config["repository"], IMAGES)}
+        config["sameDisk"] = config["repository"].startswith("/") and len(disks) == 1
+    elif old and old["repository"] == config["repository"] and not wish["env"]:
+        config |= {key: old[key] for key in ("id", "sameDisk")}
+    else:
+        raise Problem("PASSWORD")
+    write_json(DATA + "/config.json", config)
+    state = read_json(DATA + "/state.json", {}) if old and old["id"] == config["id"] else {}
+    if config["schedule"]:
+        # or the first run would start at once
+        state["slot"] = last_slot(config["schedule"], time.time())
+    write_json(DATA + "/state.json", state)
+
+    write(f"{UNITS}/{SERVICE}", unit_text(config["repository"]), 0o644)
+    if config["schedule"]:
+        write(f"{UNITS}/{TIMER}", timer_text(config["schedule"]), 0o644)
+        output("systemctl", "daemon-reload")
+        output("systemctl", "enable", TIMER)
+        output("systemctl", "restart", TIMER)
+    else:
+        drop_timer()
+
+
+def drop_timer():
+    if os.path.exists(f"{UNITS}/{TIMER}"):
+        output("systemctl", "disable", "--now", TIMER)
+        remove(f"{UNITS}/{TIMER}")
+    output("systemctl", "daemon-reload")
+
+
+def turn_off():
+    """Forgets the settings and the password.  The backups stay where they are."""
+    if os.path.exists(f"{UNITS}/{SERVICE}"):
+        output("systemctl", "stop", SERVICE)
+        remove(f"{UNITS}/{SERVICE}")
+    drop_timer()
+    remove(DATA)
+
+
+def start(*tags):
+    if not set(tags) <= set(map(tag_of, included(load_config()))):
+        raise Problem("SETTINGS")
+    if is_running():
+        raise Problem("RUNNING")
+    write_json(RUN + "/request.json", {"guests": list(tags)})
+    output("systemctl", "start", "--no-block", SERVICE)
+
+
+# the backups
+
+def status():
+    """Without a look at the backups, as a share that does not answer would hold this up"""
+    config, state = read_json(DATA + "/config.json"), read_json(DATA + "/state.json", {})
+    schedule = config and config["schedule"]
+    progress = read_json(RUN + "/progress.json")
+    if progress is not None:
+        with contextlib.suppress(FileNotFoundError):
+            progress["still"] = int(time.time() - os.stat(RUN + "/progress.json").st_mtime)
+    return {
+        "restic": shutil.which("restic") is not None,
+        "config": config,
+        "state": state,
+        "progress": progress,
+        "running": config is not None and is_running(),
+        "overdue": bool(schedule) and state.get("slot", 0) < last_slot(schedule, time.time() - 3600),
+        "guests": [tag_of(name) for name in names()],
+    }
+
+
+def backups():
+    config = load_config()
+    bad = read_json(DISCARD, [])
+    found = []
+    for snapshot in json.loads(restic(config, "snapshots")):
+        tags = snapshot.get("tags") or []
+        guest = next((tag for tag in tags if tag.startswith("vm-")), None)
+        if guest and snapshot["id"] not in bad:
+            found.append({"id": snapshot["id"], "time": snapshot["time"], "host": snapshot["hostname"], "guest": guest,
+                          "how": "running" if "running" in tags else "off",
+                          "size": (snapshot.get("summary") or {}).get("total_bytes_processed")})
+    return found
+
+
+def check_snapshot(snapshot):
+    if not SNAPSHOT.fullmatch(snapshot):
+        raise Problem("SETTINGS")
+
+
+def show(snapshot):
+    """What is known of a backup, with the settings of the guest as text.  All of it comes from outside."""
+    check_snapshot(snapshot)
+    with tempfile.TemporaryFile("w+") as errors:
+        with subprocess.Popen(restic_command("dump", snapshot, "/guest.json"), env=restic_env(load_config()),
+                              stdout=subprocess.PIPE, stderr=errors) as child:
+            text = child.stdout.read(LIMIT + 1)
+            if len(text) > LIMIT:
+                child.kill()
+                raise Problem("FORMAT")
+        if child.returncode != 0:
+            errors.seek(0)
+            raise restic_problem(child.returncode, errors.read())
+    guest = json.loads(text)
+    if guest["format"] != 1 or not all(re.fullmatch(r"image/disk\.raw|disks/(?!\.\.?$)[^/]+", file["file"]) for file in guest["files"]):
+        raise Problem("FORMAT")
+    return guest
+
+
+def forget(*snapshots):
+    for snapshot in snapshots:
+        check_snapshot(snapshot)
+    config = load_config()
+    # a command that was cut off leaves its lock
+    restic(config, "unlock")
+    restic(config, "forget", *snapshots)
+
+
+def make_private(directory):
+    """Files and directories, for root only, whatever the backup says: no links, devices or set-uid programs"""
+    for folder, folders, files in os.walk(directory):
+        for path in (os.path.join(folder, entry) for entry in folders + files):
+            mode = os.lstat(path).st_mode
+            if not stat.S_ISDIR(mode) and not stat.S_ISREG(mode):
+                raise Problem("FORMAT")
+            os.chown(path, os.geteuid(), os.getegid())
+            os.chmod(path, 0o700 if stat.S_ISDIR(mode) else 0o600)
+
+
+def restore(snapshot, name):
+    """The disks of a backup, as those of a VM that is not there yet.  Its settings are for the page to write."""
+    config, guest = load_config(), show(snapshot)
+    if not NAME.fullmatch(name) or len(name) > 64:
+        raise Problem("SETTINGS")
+    image, disks = f"{IMAGES}/{name}.raw", f"{DISKS}/{name}"
+
+    def check_free():
+        if os.path.lexists(image) or os.path.lexists(disks):
+            raise Problem("EXISTS")
+
+    check_free()
+    parts = [(part, f"{directory}/.cockpit-restore-{name}", [file for file in guest["files"] if file["file"].startswith(part + "/")])
+             for part, directory in (("image", IMAGES), ("disks", DISKS))]
+    parts = [part for part in parts if part[2]]
+    lock = lock_restore()
+    if not lock:
+        raise Problem("RESTORING")
+    progress_file = f"{RUN}/restore-{name}.json"
+    needed = {}
+    try:
+        for part, target, files in parts:
+            remove(target)
+            os.makedirs(target, mode=0o700)
+            # mostly one file system for both
+            device = os.stat(target).st_dev
+            needed[device] = needed.get(device, SPARE) + sum(file["allocated"] for file in files)
+            if shutil.disk_usage(target).free < needed[device]:
+                raise Problem("RESTORE_SPACE")
+        for index, (part, target, files) in enumerate(parts):
+            restic_watched(config, restic_command("restore", f"{snapshot}:/{part}", "--target", target, "--sparse",
+                                                  "--exclude-xattr", "security.selinux"),
+                           "/", lambda percent: write_json(progress_file, {"percent": (index + percent) / len(parts)}), {})
+            make_private(target)
+            for file in files:
+                path = f"{target}/{os.path.basename(file['file'])}"
+                if not os.path.isfile(path) or os.path.getsize(path) != file["size"]:
+                    raise Problem("INCOMPLETE", file["file"])
+            subprocess.run(["sync", "-f", target], check=True)
+        # it took a while
+        check_free()
+        new = parts[0][1]
+        if len(parts) > 1:
+            os.rename(parts[1][1], disks)
+        # the image last: without it there is no VM
+        for suffix in ("efinvramstate", "tpmstate"):
+            remove(f"{image}.{suffix}")
+            if os.path.exists(f"{new}/{suffix}"):
+                os.rename(f"{new}/{suffix}", f"{image}.{suffix}")
+        os.link(f"{new}/disk.raw", image)
+    finally:
+        for _part, target, _files in parts:
+            remove(target)
+        remove(progress_file)
+        lock.close()
+
+
+COMMANDS = {"setup": setup, "off": turn_off, "start": start, "run": run, "cleanup": cleanup, "status": status, "list": backups,
+            "show": show, "forget": forget, "restore": restore}
+
+
+def main():
+    for number in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(number, lambda *_: sys.exit(1))
+    os.umask(0o077)
+    command, args = sys.argv[1:2], sys.argv[2:]
+    if not command or command[0] not in COMMANDS:
+        sys.exit("usage: cockpit-machined-backup " + "|".join(COMMANDS))
+    try:
+        result = COMMANDS[command[0]](*args)
+    except Problem as problem:
+        print(json.dumps({"code": problem.code, "detail": problem.detail}))
+        return 1
+    except Exception as ex:
+        print(json.dumps({"code": "ERROR", "detail": f"{type(ex).__name__}: {ex}"}))
+        return 1
+    if isinstance(result, int):
+        return result
+    print(json.dumps(result))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,128 @@
+# Backups
+
+The "Backups" page backs virtual machines up with
+[restic](https://restic.net), which encrypts them and stores each block once.
+Nothing happens until it is set up. The work is done by a program,
+`/usr/libexec/cockpit-machined-backup`, which also runs without the page.
+
+## What a backup has
+
+- The image of the VM, its EFI variables, the state of its TPM, the disks that
+  the "Virtual machines" page made for it, and its settings.
+- Disks from elsewhere and block devices are not included. The page names them.
+  ISO files and shared directories are not included either.
+- A restored VM does not start at boot and has no start order until you set them.
+- Virtual machines [in other units](vmspawn.md#virtual-machines-in-other-units),
+  or with another image than `/var/lib/machines/NAME.raw`, are not backed up.
+
+**Shut off**, a VM is backed up exactly as it is. **While it runs**, all of its
+disks are read as they were at one moment, as after a power cut: file systems
+and databases recover from that when they start. The EFI variables and the TPM
+follow within seconds.
+
+- The VM is not paused. What it overwrites during the backup is copied to
+  `/var/lib/cockpit-machined/backup` first. When less than 1 GiB is free there,
+  the backup is given up, and the VM goes on.
+- When the disk or server with the backups stops answering, the backup waits for
+  it, for up to a day, and the page says so. Stopping it takes about 30 seconds.
+- A VM from before this version has to be saved in its settings, shut down and
+  started once before it can be backed up while it runs.
+
+## Restore
+
+**Restore** makes a new virtual machine from a backup and never replaces one.
+It gets the CPUs, memory, disks, Secure Boot setting and network of the backup.
+
+- While the original is on this host, the new one has another name and other MAC
+  addresses. Without the original it keeps those that were set.
+- An interface on a bridge that this host lacks is left out.
+- Shared directories, ISO files, disks from elsewhere and other options of a
+  unit are not set up again. The dialog names what is missing.
+- The page also lists what other hosts have in the same place, so a new host can
+  take over the virtual machines of a lost one.
+
+## Set up without the page
+
+`setup` reads the settings from standard input:
+
+```sh
+sudo mkdir -p /var/mnt/backup/host1
+sudo /usr/libexec/cockpit-machined-backup setup <<'EOT'
+{
+  "repository": "/var/mnt/backup/host1",
+  "password": "a long password",
+  "create": true,
+  "host": "host1",
+  "env": [],
+  "exclude": [],
+  "schedule": { "time": "02:00", "days": ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"] },
+  "keep": { "last": 3, "daily": 7, "weekly": 4, "monthly": 6 }
+}
+EOT
+```
+
+- **Store the password outside of this host.** Without it nobody can read the
+  backups.
+- `repository` is a directory, such as a mounted NFS share, or any other
+  [address of restic](https://restic.readthedocs.io/en/stable/030_preparing_a_new_repo.html),
+  such as `sftp:backup@192.0.2.7:/srv/backup`. SFTP uses the SSH key of root.
+  `env` is for the credentials of others, such as `AWS_ACCESS_KEY_ID=...`.
+- Use one repository for each host. Whoever has the password can read all that
+  is in it.
+- To change other settings, run `setup` again with an empty `password`, an empty
+  `env`, and `create` as `false`.
+- `create` is `false` for a repository that is there already. Only `setup`
+  creates one: when a share is not mounted, a backup fails instead of
+  filling the empty directory.
+- `exclude` has the VMs to leave out, as `vm-NAME`. New ones are included.
+- `schedule` is `null` for backups on request only.
+- `keep` are the backups of each VM that stay, as in `restic forget`. With 0
+  everywhere all of them stay, for a server that does not allow deleting.
+
+## Use without the page
+
+```sh
+b=/usr/libexec/cockpit-machined-backup
+sudo $b start              # back up now, or: start vm-web
+sudo $b status             # settings, results and progress
+sudo $b list               # all backups
+sudo $b restore ID web2    # as the disks of a new VM
+sudo $b forget ID          # delete a backup
+sudo $b off                # forget the settings; the backups stay
+```
+
+- A backup on schedule that this host was off for is made 15 minutes after it
+  starts. One that was cut short is repeated then.
+- When a VM could not be backed up, `cockpit-machined-backup.service` fails,
+  which Cockpit's Overview shows. The others are backed up all the same.
+- Once a week, space that no backup needs is freed, and a thirteenth of the
+  data is read back and checked.
+- `restore` never replaces a VM. It puts the disks in the places of a new one,
+  which starts with the default settings. Those of the old one are in the
+  output of `show ID`.
+
+## Restore without this program
+
+The backups only need restic and the password. `restic snapshots` lists them,
+with the name of the VM as `vm-NAME`:
+
+```sh
+export RESTIC_REPOSITORY=/var/mnt/backup/host1
+restic snapshots
+restic restore ID:/image --target /var/tmp/web --sparse --exclude-xattr security.selinux
+restic restore ID:/disks --target /var/tmp/web-disks --sparse --exclude-xattr security.selinux
+restic dump ID /guest.json
+```
+
+`disk.raw` is the image. Move it to `/var/lib/machines/NAME.raw`, and
+`efinvramstate` and `tpmstate` to `NAME.raw.efinvramstate` and
+`NAME.raw.tpmstate` beside it. Files from a backup that was made while the VM ran
+are read-only: `chmod 600` them. `guest.json` has the settings.
+
+## Files
+
+| Path | What |
+| --- | --- |
+| `/var/lib/cockpit-machined/backup` | Settings, password, results, and the cache of restic |
+| `/etc/systemd/system/cockpit-machined-backup.service` | Makes the backups |
+| `/etc/systemd/system/cockpit-machined-backup.timer` | The schedule |
