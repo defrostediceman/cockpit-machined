@@ -1,0 +1,12 @@
+# Shipped by cockpit-machined
+[Unit]
+Description=Notification about %i
+Documentation=https://github.com/defrostediceman/cockpit-machined
+ConditionPathExists=/var/lib/cockpit-machined/notify.json
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I /usr/libexec/cockpit-machined-notify send %i
+TimeoutStartSec=15min

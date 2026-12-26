@@ -31,6 +31,7 @@ import {
     DAYS, backupHealth, guestName, listBackups, problemText, readStatus, startBackup, stopBackup,
 } from '../machinedApi/backups';
 import { DeleteBackupDialog, RestoreDialog, SettingsDialog, TurnOffDialog, dayNames } from './dialogs';
+import { NotificationsCard } from './notifications';
 
 const _ = cockpit.gettext;
 
@@ -239,6 +240,7 @@ const BackupsPage = ({ status, settings, backups, problem, listProblem, host, re
                                           rows={rows} />
                         </CardBody>
                     </Card>
+                    <NotificationsCard />
                 </Stack>
             </PageSection>
         </Page>
@@ -277,6 +279,7 @@ export const BackupsApp = () => {
                             : !status.restic
                                 ? <EmptyStatePanel title={_("restic is not installed")} paragraph={_("Install the package, or add it to the image of this host.")} />
                                 : <SetUp {...{ status, host, reload }} />}
+                    {status && <NotificationsCard />}
                 </PageSection>
             </Page>
         </WithDialogs>

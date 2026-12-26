@@ -105,7 +105,8 @@ rpm-check dir:
         fail() { echo "rpm-check: $1" >&2; exit 1; }
         unit=/usr/lib/systemd/system/cockpit-nftables.service
         dropin=/usr/lib/systemd/system/nftables.service.d/50-cockpit-nftables.conf
-        backup=/usr/libexec/cockpit-machined-backup
+        machined=$(printf "%s\n" /usr/libexec/cockpit-machined-{backup,notify} /usr/lib/systemd/system/cockpit-machined-notify@.service \
+            /usr/lib/systemd/system/{cockpit-machined-backup,bootc-fetch-apply-updates,systemd-sysupdate,podman-auto-update}.service.d{,/50-cockpit-machined-notify.conf})
         wanted=/etc/systemd/system/sysinit.target.wants/cockpit-nftables.service
         check_files() {
             local package=$1 metainfo=${1#cockpit-} page=$2 files more f
@@ -113,7 +114,7 @@ rpm-check dir:
             files=$(rpm -qpl --nosignature /rpms/"$package"-[0-9]*.noarch.rpm)
             more=$(grep -Evx "/usr/share/cockpit/($page)(/.*)?|/usr/share/(doc|licenses)/$package(/.*)?|/usr/share/metainfo/io\.github\.defrostediceman\.cockpit_$metainfo\.metainfo\.xml" <<<"$files" || true)
             [[ "$package" != cockpit-nftables ]] || more=$(grep -vxF -e "$unit" -e "$dropin" -e "${dropin%/*}" <<<"$more" || true)
-            [[ "$package" != cockpit-machined ]] || more=$(grep -vxF "$backup" <<<"$more" || true)
+            [[ "$package" != cockpit-machined ]] || more=$(grep -vxF "$machined" <<<"$more" || true)
             [[ -z "$more" ]] || fail "$package holds more than its own pages: $more"
             for f in "$@"; do
                 grep -Eqx "/usr/share/cockpit/($page)/$f" <<<"$files" || fail "$package lacks $f"
@@ -122,7 +123,8 @@ rpm-check dir:
         check_files cockpit-machined machined manifest.json index.html index.js.gz containers.html containers.js.gz network.html network.js.gz units.html units.js.gz backups.html backups.js.gz
         check_files cockpit-image "extensions|system-image" manifest.json index.html extensions.js.gz system-image.js.gz
         check_files cockpit-nftables nftables manifest.json index.html nftables.js.gz
-        rpm -qpl --nosignature /rpms/cockpit-machined-[0-9]*.noarch.rpm | grep -qx "$backup" || fail "cockpit-machined lacks its program for backups"
+        files=$(rpm -qpl --nosignature /rpms/cockpit-machined-[0-9]*.noarch.rpm)
+        for f in $machined; do grep -qxF "$f" <<<"$files" || fail "cockpit-machined lacks $f"; done
         rpm -qpl --nosignature /rpms/cockpit-nftables-[0-9]*.noarch.rpm | grep -qx "$unit" || fail "cockpit-nftables lacks its unit"
         rpm -qpl --nosignature /rpms/cockpit-nftables-[0-9]*.noarch.rpm | grep -qx "$dropin" || fail "cockpit-nftables lacks its drop-in for nftables.service"
 
@@ -136,7 +138,8 @@ rpm-check dir:
             [[ "$got" == "$want" ]] || fail "${raw[0]} does not hold the files of ${rpm[0]}:"$'\''\n'\''"$(diff <(echo "$want") <(echo "$got") || true)"
             release=$(unsquashfs -cat "${raw[0]}" "$id")
             want=$'\''ID=fedora\nVERSION_ID='\''"$fedora"$'\''\nSYSEXT_SCOPE=system'\''
-            [[ "$package" != cockpit-nftables ]] || want+=$'\''\nEXTENSION_RELOAD_MANAGER=1\nEXTENSION_RESTART_UNITS=cockpit-nftables.service'\''
+            [[ "$package" == cockpit-image ]] || want+=$'\''\nEXTENSION_RELOAD_MANAGER=1'\''
+            [[ "$package" != cockpit-nftables ]] || want+=$'\''\nEXTENSION_RESTART_UNITS=cockpit-nftables.service'\''
             [[ "$release" == "$want" ]] || fail "${raw[0]}: $id says: $release"
         done
         echo "rpm-check: each sysext image holds the files of its rpm, for Fedora $fedora"
@@ -156,7 +159,7 @@ rpm-check dir:
         rpm -i --nodeps --nosignature /rpms/cockpit-{machined,image,nftables}-[0-9]*.noarch.rpm
         cmp -s /cockpit-nftables.service "$unit" || fail "the unit in cockpit-nftables is not packaging/cockpit-nftables.service"
         [[ "$(systemctl is-enabled cockpit-nftables.service)" == disabled ]] || fail "installing cockpit-nftables enabled its unit"
-        said=$(systemd-analyze verify "$unit" 2>&1) && [[ -z "$said" ]] || fail "systemd-analyze verify: $said"
+        said=$(systemd-analyze verify "$unit" /usr/lib/systemd/system/cockpit-machined-notify@.service 2>&1) && [[ -z "$said" ]] || fail "systemd-analyze verify: $said"
         systemctl -q enable cockpit-nftables.service
         [[ -L "$wanted" ]] || fail "the unit cannot be enabled"
         rpm -e cockpit-nftables

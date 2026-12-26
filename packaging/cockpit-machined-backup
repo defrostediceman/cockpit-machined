@@ -606,6 +606,8 @@ def run():
     state["ended"] = int(time.time())
     save()
     status = 1 if state["problem"] or any(guest["code"] for guest in guests.values()) else 0
+    if status == 0 and not (request and request["guests"]):
+        subprocess.run(["systemctl", "start", "--no-block", "cockpit-machined-notify@good.service"])
     # the timer could do nothing while this ran
     return max(status, run()) if request or state.get("slot") == slot else status
 
