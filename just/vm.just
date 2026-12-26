@@ -609,6 +609,18 @@ vm-check *args:
         [ "$(files)" = "$before" ] || die "files of the tests are left: $(files)"
         echo "ok        the files of systemd-networkd are as they were"
 
+        vm 'ip link add cmtest-p0 type dummy' < /dev/null
+        page tnetw.mjs vlans
+        carries() { echo "bridge -j vlan show dev $1 | jq -e '.[0].vlans == [{vlan:1,flags:[\"PVID\",\"Egress Untagged\"]},$2]'"; }
+        soon "cmtest-br3 keeps VLANs apart" 'ip -d link show cmtest-br3 | grep -q "vlan_filtering 1"'
+        soon "its port carries the VLANs with their tags" "$(carries cmtest-p0 '{vlan:10},{vlan:20},{vlan:21},{vlan:22}')"
+        soon "so does the bridge itself" "$(carries cmtest-br3 '{vlan:10},{vlan:20},{vlan:21},{vlan:22}')"
+        page tnetw.mjs vlansoff
+        soon "cmtest-br3 does not keep VLANs apart any more" 'ip -d link show cmtest-br3 | grep -q "vlan_filtering 0"'
+        page tnetw.mjs vlanson
+        soon "cmtest-br3 keeps VLANs apart again, with one tag" "ip -d link show cmtest-br3 | grep -q 'vlan_filtering 1' && $(carries cmtest-p0 '{vlan:10}')"
+        vm 'rm -f /run/systemd/network/40-cockpit-cmtest-br3*; networkctl delete cmtest-br3 cmtest-p0; networkctl reload' < /dev/null
+
         vm 'bootc usr-overlay >/dev/null 2>&1 || true
             printf "[NetDev]\nName=cmtest-im0\nKind=dummy\n" > /usr/lib/systemd/network/10-cmtest-img.netdev
             printf "[Match]\nName=cmtest-im0\n\n[Network]\nAddress=172.31.230.1/24\n\n[Route]\nDestination=10.126.0.0/16\nGateway=172.31.230.254\n" > /usr/lib/systemd/network/10-cmtest-img.network
@@ -942,7 +954,20 @@ vm-check *args:
             echo "ok        the guest has these cards: $macs"
         }
         guest "eth0 52:54:00:aa:00:01 eth1 52:54:00:aa:00:02 eth2 52:54:00:aa:00:03 "
+        vm 'printf "[NetDev]\nName=cmtest-br3\nKind=bridge\n\n[Bridge]\nVLANFiltering=yes\n" > /run/systemd/network/10-cmtest-br3.netdev
+            printf "[Match]\nName=cmtest-br3\n\n[Network]\nConfigureWithoutCarrier=yes\nLinkLocalAddressing=no\n" > /run/systemd/network/10-cmtest-br3.network
+            networkctl reload; ip link add cmtest-br4 type bridge' < /dev/null
+        page tcards.mjs vlan
+        soon "the third card is on VLAN 10 of the bridge, without a tag, and on no other" \
+            'test "$(bridge -j vlan show dev vt-cmtest-fu+3 | jq -c ".[0].vlans")" = "[{\"vlan\":10,\"flags\":[\"PVID\",\"Egress Untagged\"]}]"'
+        page tcards.mjs trunk
+        soon "the third card has all VLANs with their tags" \
+            'bridge -j vlan show dev vt-cmtest-fu+3 | jq -e ".[0].vlans | length == 4094 and .[0] == {vlan:1,flags:[\"PVID\",\"Egress Untagged\"]} and .[4093] == {vlan:4094}"'
+        page tcards.mjs untagged
+        soon "the third card has no VLAN with a tag any more" \
+            'ip link show vt-cmtest-fu+3 | grep -q "master cmtest-br3" && bridge -j vlan show dev vt-cmtest-fu+3 | jq -e ".[0].vlans == [{vlan:1,flags:[\"PVID\",\"Egress Untagged\"]}]"'
         page tcards.mjs "remove restart"
+        vm 'rm /run/systemd/network/10-cmtest-br3.*; networkctl reload; ip link delete cmtest-br4' < /dev/null
         guest "eth0 52:54:00:aa:00:01 eth1 52:54:00:aa:00:03 "
         host "the interface of the removed card is gone" '! ip link show vt-cmtest-fu+2 2>/dev/null && ip link show vt-cmtest-fu+3 >/dev/null'
         vm 'mkdir -p /var/tmp/cmtest-share /var/tmp/cmtest-share-ro && echo from-the-host | tee /var/tmp/cmtest-share/a > /var/tmp/cmtest-share-ro/b' < /dev/null

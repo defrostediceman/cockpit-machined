@@ -105,6 +105,8 @@ export const LinkDialog = ({
     const [dhcpServer, setDhcpServer] = useState(false);
     const [nat, setNat] = useState(false);
     const [ports, setPorts] = useState("");
+    const [vlanAware, setVlanAware] = useState(false);
+    const [vlans, setVlans] = useState("");
     const [routes, setRoutes] = useState("");
     const [parent, setParent] = useState(links[0]?.name ?? "");
     const [vlanId, setVlanId] = useState("");
@@ -161,6 +163,8 @@ export const LinkDialog = ({
             setDhcpServer(settings.dhcpServer);
             setNat(settings.nat);
             setPorts(settings.ports.join(" "));
+            setVlanAware(!!settings.vlans);
+            setVlans(settings.vlans?.join(" ") ?? "");
             setRoutes(formatRouteList(settings.routes));
             setReadRoutes(settings.routes);
             setPersistence(read.persistence);
@@ -176,7 +180,7 @@ export const LinkDialog = ({
     else if (link && !loading && !viaDropin)
         blocked = fileInTheWay(link, persistence);
 
-    const form = { name, vlanId, method, dhcp, addresses, gateway, dns, mtu, dhcpServer, nat, ports, routes };
+    const form = { name, vlanId, method, dhcp, addresses, gateway, dns, mtu, dhcpServer, nat, ports, vlanAware, vlans, vlanLines: found?.settings.vlanLines, routes };
     /* The routes for a drop-in, when they are all that is changed for an
      * interface with a file of someone else; or else null
      */
@@ -384,6 +388,19 @@ export const LinkDialog = ({
                                         helperText={what == "bond"
                                             ? _("Names of the interfaces that make up the bond. For the firewall their traffic is that of the bond: a rule has to name the bond, not its ports.")
                                             : _("Names of the interfaces to attach to the bridge. A * at the end matches the rest of a name: vt-* are virtual machines, ve-* containers. For the firewall their traffic is that of the bridge: a rule has to name the bridge, not its ports.")} />
+                        </FormGroup>}
+                    {hasPorts && what == "bridge" && (create || madeHere(link)) &&
+                        <FormGroup label={_("VLANs")} fieldId={id + "-vlan-aware"} hasNoPaddingTop>
+                            <Checkbox id={id + "-vlan-aware"} label={_("Keep VLANs apart")}
+                                      description={_("Each virtual machine can be put on a VLAN of its own. Traffic without a tag is VLAN 1.")}
+                                      isChecked={vlanAware} onChange={(_event, checked) => setVlanAware(checked)} />
+                        </FormGroup>}
+                    {hasPorts && what == "bridge" && vlanAware &&
+                        <FormGroup label={_("Tagged VLANs")} fieldId={id + "-vlans"}>
+                            <TextInput id={id + "-vlans"} value={vlans} placeholder="10 20-29" validated={validated("vlans")}
+                                       onChange={(_event, value) => setVlans(value)} />
+                            <FormHelper helperTextInvalid={errors.vlans}
+                                        helperText={_("The VLANs that the ports above carry with a tag, such as to a switch.")} />
                         </FormGroup>}
                     {showMtu &&
                         <FormGroup label={_("MTU")} fieldId={id + "-mtu"}>

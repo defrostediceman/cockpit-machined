@@ -14,7 +14,7 @@ import { afterEach, beforeEach, describe, test } from 'node:test';
 import cockpit from 'cockpit';
 
 import {
-    canConfigureVms, cloudUserData, downloadWarning, getSpawnahConsoles, getVmSettings, parseVmBridge, vmNetworkFileContent, hashPassword, vmAddFirstLogin, vmConfigureAhead, findVmTap, getVmDiskFiles, getVmLinks, imageClone, imageRemove,
+    canConfigureVms, cloudUserData, downloadWarning, getSpawnahConsoles, getVmSettings, listVlanBridges, parseVmBridge, parseVmVlan, vmNetworkFileContent, hashPassword, vmAddFirstLogin, vmConfigureAhead, findVmTap, getVmDiskFiles, getVmLinks, imageClone, imageRemove,
     imageSetReadOnly, initConnection, listMachines, machineStart, machineTerminate, ownsControlSocket,
     parseSystemdVersion, parseVmConfig, quoteArg, setAutostart, siphash24, startFailure, vmAddDisk,
     shareArg, validMountPoint, vmAddShare, vmCommandLine, vmConfigure, vmControlAddress, vmCreateDisk, vmDropin, vmPause, vmRemoveDisk, vmTapName,
@@ -746,6 +746,24 @@ describe("a VM in a bridge", () => {
         assert.equal(parseVmBridge("[Network]\nBridge=two words\n"), null);
     });
 
+    test("on one VLAN of the bridge, or on all of them with tags", async () => {
+        const plain = vmNetworkFileContent("web", "br0");
+        assert.equal(vmNetworkFileContent("web", "br0", 1, 10), plain + "\n[BridgeVLAN]\nPVID=10\nEgressUntagged=10\n");
+        assert.ok(vmNetworkFileContent("web", "br0", 1, "all").endsWith("[BridgeVLAN]\nPVID=1\nEgressUntagged=1\nVLAN=1-4094\n"));
+        for (const vlan of [undefined, 1, 10, 4094, "all"])
+            assert.equal(parseVmVlan(vmNetworkFileContent("web", "br0", 1, vlan)), vlan);
+        for (const bad of [0, 4095, 1.5, NaN])
+            assert.throws(() => vmNetworkFileContent("web", "br0", 1, bad), /not a valid VLAN/);
+
+        stub.onSpawn(argv => argv[0] == "ip"
+            ? JSON.stringify([
+                { ifname: "br0", linkinfo: { info_data: { vlan_filtering: 1 } } },
+                { ifname: "br1", linkinfo: { info_data: { vlan_filtering: 0 } } },
+            ])
+            : undefined);
+        assert.deepEqual(await listVlanBridges(), ["br0"]);
+    });
+
     test("only the name of a bridge is written", () => {
         for (const bad of ["", "br0\nDHCP=yes", "a/b", "-br", "a-name-too-long-x"])
             assert.throws(() => vmNetworkFileContent("web", bad), /not a valid bridge name/);
@@ -797,8 +815,8 @@ describe("a VM in a bridge", () => {
 
 describe("the network cards of a VM", () => {
     const file = id => `/etc/systemd/network/50-cockpit-vm-web@${id}.network`;
-    const SECOND = { id: 2, mac: "52:54:00:00:00:02", bridge: "br0" };
-    const THIRD = { id: 3, mac: "52:54:00:00:00:03", bridge: null };
+    const SECOND = { id: 2, mac: "52:54:00:00:00:02", bridge: "br0", vlan: undefined };
+    const THIRD = { id: 3, mac: "52:54:00:00:00:03", bridge: null, vlan: undefined };
 
     test("the MAC address of the first is for systemd-vmspawn, the others are made by QEMU", async () => {
         await vmConfigure("web", { network: "tap", mac: "52:54:00:00:00:01", cards: [SECOND, THIRD] });
@@ -812,6 +830,24 @@ describe("the network cards of a VM", () => {
 
         const { mac, bridge, cards } = await getVmSettings(machine());
         assert.deepEqual({ mac, bridge, cards }, { mac: "52:54:00:00:00:01", bridge: null, cards: [SECOND, THIRD] });
+    });
+
+    test("each has a VLAN of its own", async () => {
+        const tagged = { ...SECOND, vlan: "all" };
+        await vmConfigure("web", { network: "tap", bridge: "br0", vlan: 10, cards: [tagged, THIRD] });
+        assert.equal(stub.replaced[file(2)], vmNetworkFileContent("web", "br0", 2, "all"));
+        const { bridge, vlan, cards } = await getVmSettings(machine());
+        assert.deepEqual({ bridge, vlan, cards }, { bridge: "br0", vlan: 10, cards: [tagged, THIRD] });
+        await vmConfigure("web", { cpus: 2 });
+        assert.equal((await getVmSettings(machine())).vlan, 10);
+        // systemd-networkd would leave the VLANs of an interface that is in the bridge already
+        const network = () => stub.spawns.map(({ argv }) => argv.join(" ")).filter(line => /^(networkctl|ip) /.test(line));
+        assert.equal(network().some(line => line.includes("nomaster")), false);
+        stub.spawns = [];
+        await vmConfigure("web", { network: "tap", bridge: "br0" });
+        assert.equal((await getVmSettings(machine())).vlan, undefined);
+        // it would put the interface back with the old VLANs before it has read the new file
+        assert.deepEqual(network(), ["networkctl reload", "ip link set dev vt-web nomaster"]);
     });
 
     test("stay with other settings, and in their places when one is removed", async () => {

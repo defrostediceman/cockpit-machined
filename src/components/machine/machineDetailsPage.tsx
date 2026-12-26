@@ -32,11 +32,11 @@ import type { Machine, Runner } from '../../types';
 import { appState } from '../../state';
 import { errorMessage, hasWebgl2, isVm, machineId, rephraseUI } from "../../helpers";
 import {
-    canSecureBoot, getAutostart, getDiskSizes, getVmLinks, getVmSettings, machineShellChannel, networkdActive, setAutostart,
+    canSecureBoot, getAutostart, getDiskSizes, getVmLinks, getVmSettings, listVlanBridges, machineShellChannel, networkdActive, setAutostart,
     vmConfigure, vmConsoleChannel, vmOwnsDisk, vmSerialChannel, vmVncPath,
     type DiskSize, type ExtraDisk, type VmLink, type VmNetwork,
 } from '../../machinedApi/engine';
-import { freeCardId } from '../../machinedApi/vmcards';
+import { type VmVlan, freeCardId } from '../../machinedApi/vmcards';
 import { ownsImage } from '../../machinedApi/vmstorage';
 import { MachineStateLabel } from '../common/stateIcon.jsx';
 import {
@@ -590,11 +590,15 @@ const NetworksCard = ({ machine } : { machine: Machine }) => {
     // by the number of the card
     const [links, setLinks] = useState<Record<number, VmLink> | null>(null);
     const [networkd, setNetworkd] = useState(true);
+    // null while that is not known
+    const [vlanBridges, setVlanBridges] = useState<string[] | null>(null);
     const canEdit = vm && !!machine.image && machine.connectionName == "system";
 
     const loadSettings = () => {
-        if (vm && machine.image)
-            getVmSettings(machine).then(setSettings, ex => console.warn("Failed to get VM settings:", errorMessage(ex)));
+        if (!vm || !machine.image)
+            return;
+        getVmSettings(machine).then(setSettings, ex => console.warn("Failed to get VM settings:", errorMessage(ex)));
+        listVlanBridges().then(setVlanBridges, () => null);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
     useEffect(loadSettings, [machine.name, machine.connectionName, machine.state, vm]);
@@ -607,6 +611,8 @@ const NetworksCard = ({ machine } : { machine: Machine }) => {
         let current = true;
         const ids = cardIds.split(" ").map(Number);
         const load = () => {
+            // the Networking page can have changed them
+            listVlanBridges().then(setVlanBridges, () => null);
             getVmLinks(machine, ids).then(found => { if (current) setLinks(Object.fromEntries(found.map((link, i) => [ids[i], link]))); },
                                           () => { if (current) setLinks({}); });
         };
@@ -638,13 +644,14 @@ const NetworksCard = ({ machine } : { machine: Machine }) => {
         return _("The network interface of this machine was not found on the host");
     };
 
-    const vmRow = (card: number, network: VmNetwork | undefined, bridge: string | null, mac: string | null) => {
+    const vmRow = (card: number, network: VmNetwork | undefined, bridge: string | null, mac: string | null, vlan?: VmVlan) => {
         const prefix = `${id}-network${card == 1 ? "" : "-" + card}`;
         const link = links?.[card];
         const neighbors = link?.neighbors ?? [];
         const addresses = neighbors.map(n => n.ip);
         // one that was set while the machine runs is for its next start
         const pending = mac && neighbors.length > 0 && !neighbors.some(n => n.mac == mac);
+        const noEffect = bridge && vlan !== undefined && vlanBridges && !vlanBridges.includes(bridge);
         const edit = canEdit && settings &&
             <Flex spaceItems={{ default: 'spaceItemsSm' }} justifyContent={{ default: 'justifyContentFlexEnd' }} flexWrap={{ default: 'nowrap' }}>
                 {card != 1 &&
@@ -659,7 +666,10 @@ const NetworksCard = ({ machine } : { machine: Machine }) => {
             </Flex>;
         return {
             columns: [
-                { title: <span id={`${prefix}-type`}>{bridge ? bridgeLabel(bridge) : network ? networkLabels()[network] : "tap"}</span> },
+                {
+                    title: <span id={`${prefix}-type`}>{bridge ? bridgeLabel(bridge, vlan) : network ? networkLabels()[network] : "tap"}
+                        {noEffect && " " + _("(no effect: this bridge does not keep VLANs apart)")}</span>
+                },
                 {
                     title: <span id={`${prefix}-mac`}>{pending
                         ? neighbors[0].mac + " " + cockpit.format(_("($0 after shutting down)"), mac)
@@ -683,9 +693,9 @@ const NetworksCard = ({ machine } : { machine: Machine }) => {
         rows = [
             // a tool that runs a VM in its own way might give it an interface that is not in its settings
             ...(settings ? settings.network != "none" : isUp && vmspawn) || links?.[1]?.dev
-                ? [vmRow(1, settings?.network, settings?.bridge ?? null, settings?.mac ?? null)]
+                ? [vmRow(1, settings?.network, settings?.bridge ?? null, settings?.mac ?? null, settings?.vlan)]
                 : [],
-            ...(settings?.cards ?? []).map(card => vmRow(card.id, "tap", card.bridge, card.mac)),
+            ...(settings?.cards ?? []).map(card => vmRow(card.id, "tap", card.bridge, card.mac, card.vlan)),
         ];
     else
         rows = machine.running?.addresses.length

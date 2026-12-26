@@ -1,6 +1,6 @@
 // The networking page: changes to systemd-networkd, with throwaway cmtest-* interfaces only.
 // Steps (CMTEST_STEPS): add edit dup vlan bond look perm delmore file delfile delete, and by themselves abandon, dropin,
-// dropclear, addroute, replace, sharedfile, shippedfile and changedfile.
+// vlans, vlansoff, vlanson, dropclear, addroute, replace, sharedfile, shippedfile and changedfile.
 // What the host has after them is checked from the host, by just vm-check.
 import { start, steps, hostHas } from './lib.mjs';
 const t = await start('machined/network');
@@ -57,6 +57,42 @@ await steps(t, 'netw', {
         await gone(f.locator(D));
         await row(BR).getByRole('tab', { name: 'Configuration' }).click();
         await f.locator('[data-file="/etc/systemd/network/50-cockpit-cmtest-br1.netdev"]').waitFor({ timeout: 15000 });
+    },
+    // a bridge that keeps VLANs apart: made so, or changed later
+    vlans: async () => {
+        await f.click('#network-add-bridge');
+        await f.fill(D + '-name', 'cmtest-br3');
+        await f.selectOption(D + '-method', 'none');
+        await f.check(D + '-vlan-aware');
+        await f.fill(D + '-ports', 'cmtest-p*');
+        await f.fill(D + '-vlans', '10 20-22');
+        await f.click(D + '-apply');
+        await f.locator(D + ' .pf-m-error').first().waitFor({ timeout: 5000 });
+        await f.fill(D + '-ports', 'cmtest-p0');
+        await f.click(D + '-keep-transient');
+        await shot('vlans');
+        await f.click(D + '-apply');
+        await gone(f.locator(D));
+        await row('cmtest-br3').waitFor({ timeout: 15000 });
+    },
+    vlansoff: async () => {
+        await expand('cmtest-br3');
+        await f.click('#network-cmtest-br3-edit');
+        await f.locator(D + '-apply:not([disabled])').waitFor();
+        if (await f.inputValue(D + '-vlans') != '10 20-22')
+            throw new Error('the VLANs are not shown');
+        await f.uncheck(D + '-vlan-aware');
+        await f.click(D + '-apply');
+        await gone(f.locator(D));
+    },
+    vlanson: async () => {
+        await expand('cmtest-br3');
+        await f.click('#network-cmtest-br3-edit');
+        await f.locator(D + '-apply:not([disabled])').waitFor();
+        await f.check(D + '-vlan-aware');
+        await f.fill(D + '-vlans', '10');
+        await f.click(D + '-apply');
+        await gone(f.locator(D));
     },
     // the name of an interface that is there cannot be used again
     dup: async () => {

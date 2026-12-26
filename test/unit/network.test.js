@@ -14,7 +14,7 @@ import { afterEach, beforeEach, describe, mock, test } from 'node:test';
 
 import {
     applyChanges, containersOnBridge, defaultLinkSettings, fileInTheWay, filePath, filesOutcome, findFile, formatNetdev,
-    formatNetwork, formatPort, formatRouteList, hasSettingsHere, holdsSecret, iniValues, isNetplan, isWritable,
+    formatNetwork, formatPort, withVlans, formatRouteList, hasSettingsHere, holdsSecret, iniValues, isNetplan, isWritable,
     linkOutcome, linkUsers, listFiles, listLinks, lostSettings, madeHere, matchesOnly, matchUnclear, mayMatch, parseLinkSettings, parseRouteList,
     parseRoutes, persistenceOf, portFiles, readLinkForm, readLinkSettings, relativePath, reloadScript, removeLink, saveFile,
     saveLink, saveStateScript, SECRET_MODE_LINK, SECRET_MODE_SCRIPT, settingsErrors, settingsFromState, unusedFiles, validAddress, validLinkName,
@@ -52,6 +52,10 @@ const link = (name, more = {}) => ({
     leases: null,
     ...more,
 });
+
+/* A bridge that this page made, and settings with an address */
+const BRIDGE = { kind: "bridge", networkFile: ETC + "/50-cockpit-br0.network", files: [ETC + "/50-cockpit-br0.netdev"] };
+const addressed = more => settings({ addresses: ["192.0.2.1/24"], ...more });
 
 /*
  * The files
@@ -196,6 +200,64 @@ Bridge=br0
 LinkLocalAddressing=no
 `);
         assert.ok(formatPort("Bond", "bd0", ["enp1s0"]).includes("\nBond=bd0\n"));
+    });
+});
+
+describe("a bridge that keeps VLANs apart", () => {
+    test("it and its ports carry the VLANs, and what has no tag stays VLAN 1", () => {
+        const all = addressed({ ports: ["enp1s0"], vlans: ["10", "20-29"] });
+        const lines = "\n\n[BridgeVLAN]\nPVID=1\nEgressUntagged=1\nVLAN=10\nVLAN=20-29\n";
+        const network = formatNetwork("br0", all, "bridge");
+        const port = formatPort("Bridge", "br0", all.ports, all);
+        assert.ok(network.endsWith(lines) && port.endsWith(lines));
+        assert.deepEqual(parseLinkSettings(network, port), all);
+        const none = addressed({ vlans: [] });
+        assert.deepEqual(parseLinkSettings(formatNetwork("br0", none, "bridge"), ""), none);
+        assert.doesNotMatch(formatNetwork("enp1s0", all, ""), /BridgeVLAN/);
+    });
+
+    test("only numbers and ranges, and no patterns that would let every VM into all of them", () => {
+        const errors = more => settingsErrors(addressed(more));
+        assert.deepEqual(errors({ vlans: ["1", "4094", "20-29"], ports: ["enp1s0"] }), {});
+        for (const bad of ["0", "4095", "29-20", "10,20", "10\nPVID=5", "a", "", "010", "10-020"])
+            assert.ok(errors({ vlans: [bad] }).vlans, bad);
+        assert.ok(errors({ vlans: ["10"], ports: ["enp1s0", "vt-*"] }).ports);
+        // their own files, which come later, would have no effect
+        for (const port of ["vt-*", "vt-a*", "v*"])
+            assert.ok(errors({ vlans: [], ports: [port] }).ports, port);
+        assert.deepEqual(errors({ vlans: [], ports: ["ve-*"] }), {});
+        assert.deepEqual(errors({ ports: ["vt-*"] }), {});
+    });
+
+    test("the file that made the bridge is changed, with what else it says", () => {
+        const own = formatNetdev("br0", { kind: "bridge" });
+        assert.equal(withVlans(own, true), own + "\n[Bridge]\nVLANFiltering=yes\n");
+        assert.equal(withVlans(own + "\n[Bridge]\nSTP=yes\nVLANFiltering = yes\n", false), own + "\n[Bridge]\nVLANFiltering=no\nSTP=yes\n");
+    });
+
+    test("another VLAN for what has no tag stays", () => {
+        const text = "[Match]\nName=br0\n\n[Network]\nDHCP=ipv4\n\n[BridgeVLAN]\nPVID=10\nEgressUntagged=10\nVLAN=20\n";
+        const read = parseLinkSettings(text, "");
+        assert.deepEqual(read.vlans, ["20"]);
+        assert.ok(formatNetwork("br0", read, "bridge").endsWith("\n[BridgeVLAN]\nPVID=10\nEgressUntagged=10\nVLAN=20\n"));
+    });
+
+    test("a change to the VLANs is more than a route", () => {
+        const found = { shared: false, fixed: [], routes: [] };
+        const routes = [{ destination: "198.51.100.0/24", gateway: "192.0.2.9" }];
+        assert.deepEqual(routesToAdd(addressed({ vlans: ["10"] }), addressed({ vlans: ["10"], routes }), found), routes);
+        assert.equal(routesToAdd(addressed({ vlans: ["10"] }), addressed({ vlans: null, routes }), found), null);
+    });
+
+    test("a setting that was typed into the file is shown", async () => {
+        fakeHost([]);
+        stub.files[ETC + "/50-cockpit-br0.network"] = formatNetwork("br0", addressed(), "bridge");
+        stub.files[ETC + "/50-cockpit-br0.netdev"] = withVlans(formatNetdev("br0", { kind: "bridge" }), true);
+        assert.deepEqual((await readLinkSettings(link("br0", BRIDGE))).settings.vlans, []);
+        // also when the settings are in the file of someone else
+        delete stub.files[ETC + "/50-cockpit-br0.network"];
+        stub.files[ETC + "/60-br0.network"] = "[Match]\nName=br0\n\n[Network]\nDHCP=yes\n";
+        assert.deepEqual((await readLinkSettings(link("br0", { ...BRIDGE, networkFile: ETC + "/60-br0.network" }))).settings.vlans, []);
     });
 });
 
@@ -1219,6 +1281,38 @@ describe("changes on the host", () => {
         // it was given five seconds to show up
         assert.equal(elapsed, 7000);
         assert.deepEqual(undoSteps(), ["prepare", "undo"]);
+    });
+
+    test("a new bridge keeps VLANs apart when that is asked for", async () => {
+        const host = fakeHost([]);
+        host.reload = () => host.links.push(link("br0", BRIDGE));
+        const own = formatNetdev("br0", { kind: "bridge" });
+        for (const [vlans, netdev] of [[[], withVlans(own, true)], [null, own]]) {
+            host.links = [];
+            assert.equal((await settle(saveLink("br0", addressed({ vlans }), "permanent", { kind: "bridge" }, "bridge"))).error, undefined);
+            assert.equal(stub.files[ETC + "/50-cockpit-br0.netdev"], netdev);
+        }
+    });
+
+    test("VLANs are kept apart on a bridge that is there, and the undo turns it off again", async () => {
+        fakeHost([link("br0", BRIDGE)]);
+        const own = formatNetdev("br0", { kind: "bridge" });
+        stub.files[ETC + "/50-cockpit-br0.netdev"] = own;
+        assert.equal((await settle(saveLink("br0", addressed({ vlans: ["10"] }), "permanent", null, "bridge"))).error, undefined);
+        assert.equal(stub.replaced[ETC + "/50-cockpit-br0.netdev"], withVlans(own, true));
+        assert.ok(prepared()[4].includes("ip link set dev 'br0' type bridge vlan_filtering 0 || true\nnetworkctl reload"));
+    });
+
+    test("VLANs are kept apart until the next boot, and then for good", async () => {
+        fakeHost([link("br0", { ...BRIDGE, networkFile: RUN + "/40-cockpit-br0.network" })]);
+        const own = formatNetdev("br0", { kind: "bridge" });
+        stub.files[ETC + "/50-cockpit-br0.netdev"] = own;
+        assert.equal((await settle(saveLink("br0", addressed({ vlans: [] }), "transient", null, "bridge"))).error, undefined);
+        assert.equal(stub.replaced[RUN + "/40-cockpit-br0.netdev"], withVlans(own, true));
+        assert.equal(ETC + "/50-cockpit-br0.netdev" in stub.replaced, false);
+        fakeHost([link("br0", BRIDGE)]);
+        assert.equal((await settle(saveLink("br0", addressed({ vlans: [] }), "permanent", null, "bridge"))).error, undefined);
+        assert.equal(stub.files[ETC + "/50-cockpit-br0.netdev"], withVlans(own, true));
     });
 
     test("a port that another file configures: undone, and the file is named", async () => {

@@ -144,6 +144,10 @@ takes effect when the VM is started again, and needs `virtiofsd` on the host.
   VM puts `vt-NAME` into the bridge. Its name sorts before
   `80-vm-vt.network` and before files that leave `vt-*` unmanaged, such as
   `50-vm-vt-unmanaged.network`.
+- **VLAN:** on a bridge that keeps VLANs apart, see
+  [Networking](networking.md#vlans-on-a-bridge), an interface is on one VLAN, or
+  gets all of them with their tags. On one VLAN the VM does not see the tag and
+  reaches nothing else. All VLANs are for a VM that is a router or a firewall.
 - **MAC address:** by default systemd-vmspawn derives it from the host and the
   name of the VM. Set one with **Edit**, for example for a reservation on a
   DHCP server. The page refuses an address that is set for another of its VMs.
@@ -155,7 +159,7 @@ takes effect when the VM is started again, and needs `virtiofsd` on the host.
   names, so match them by MAC address there.
 - A clone has as many interfaces in the same networks, with other addresses.
 - Changes to interfaces take effect when the VM is started again, except for the
-  bridge, which changes at once.
+  bridge and the VLAN, which change at once.
 - Containers join the same bridges with "Private, with a link to bridge" on
   the Containers page, so VMs and containers can share one network.
 
