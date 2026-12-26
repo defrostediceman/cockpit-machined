@@ -521,7 +521,7 @@ async function getRunning(
     // the consoles of VMs that this page did not set up
     const foreign = connectionName == "system" && isVmspawn && state == "running" && !!unit && !ours;
 
-    const [addresses, osRelease, usage, config, paused, spawnah] = await Promise.all([
+    const [addresses, osRelease, usage, config, stopped, spawnah] = await Promise.all([
         getAddresses(connectionName, name),
         // a machine that is still starting has nothing useful to say yet
         state == "running" ? getOSRelease(connectionName, name, key) : Promise.resolve({}),
@@ -531,13 +531,13 @@ async function getRunning(
         isVmspawn && unit
             ? getVmConfig(connectionName, unit)
             : Promise.resolve<Config>({ vcpus: null, memoryTotal: null, consoles: false }),
-        control && pollUsage && state == "running" ? isPaused({ connectionName, name, ...(guest && { guest }) }) : Promise.resolve(false),
+        control && pollUsage && state == "running" ? getStopped({ connectionName, name, ...(guest && { guest }) }) : Promise.resolve(null),
         foreign ? getSpawnahConsoles(name, key, started) : Promise.resolve(NO_CONSOLES),
     ]);
 
     return {
         ...(guest && { guest }),
-        state: state == "opening" || state == "closing" ? state : paused ? "paused" : "running",
+        state: state == "opening" || state == "closing" ? state : stopped ?? "running",
         running: {
             objectPath,
             class: str(props, "Class"),
@@ -835,13 +835,17 @@ const leaderPid = (leader: unknown): number | null =>
             ? (leader as { pid: number }).pid
             : null);
 
-async function isPaused(machine: Pick<Machine, "connectionName" | "name" | "guest">): Promise<boolean> {
+/* Has QEMU stopped the guest?  systemd-vmspawn passes on the status as QEMU
+ * gives it.  By itself, QEMU does that when a write finds no space left.
+ */
+async function getStopped(machine: Pick<Machine, "connectionName" | "name" | "guest">): Promise<"paused" | "io-error" | null> {
     try {
-        return (await vmControl(machine, "Describe"))?.status == "paused";
+        const status = (await vmControl(machine, "Describe"))?.status;
+        return status == "paused" || status == "io-error" ? status : null;
     } catch (ex) {
         // Expected without administrative access, and for older systemd
         logDebug("no status for", machine.name, ex);
-        return false;
+        return null;
     }
 }
 

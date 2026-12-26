@@ -27,8 +27,9 @@ import {
     vmConfigureAhead, vmCreateDisk, vmDiscard, vmImageInstall,
 } from '../../machinedApi/engine';
 import { fedoraImageSha256, isFedoraImage } from '../../machinedApi/fedoraimage';
+import { IMAGES } from '../../machinedApi/vmstorage';
 import { startMachine, vmConfigProblem } from '../machine/machineActions.jsx';
-import { bridgeHelp, bridgeLabel, networkHelp, networkLabels, networkdWarning, secureBootHelp, secureBootLabel } from '../machine/vmDeviceDialogs.jsx';
+import { FreeSpace, bridgeHelp, bridgeLabel, networkHelp, networkLabels, networkdWarning, secureBootHelp, secureBootLabel } from '../machine/vmDeviceDialogs.jsx';
 
 const _ = cockpit.gettext;
 
@@ -295,6 +296,7 @@ export const CreateVmDialog = ({ mode } : { mode: CreateMode }) => {
                         <TextInput id="vm-disk" type="number" value={disk} isDisabled={inProgress}
                                    placeholder={_("Size of the image")}
                                    validated={validated("disk")} onChange={(_ev, value) => setDisk(value)} />
+                        <FreeSpace path={IMAGES} growth={+disk * 1024 ** 3} />
                     </Field>
                     <Field id="vm-cpus" label={_("vCPUs")} problem={problem("cpus")}>
                         <TextInput id="vm-cpus" type="number" value={cpus} isDisabled={inProgress}

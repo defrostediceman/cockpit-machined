@@ -14,6 +14,7 @@ The "Virtual machines" page runs disk images with
 - Sets up access on first boot: SSH keys for root and, for cloud-init images,
   a first user with a password. That user can become root with `sudo` or
   `doas` if the image has one.
+- Shows VMs that a full disk of the host has [stopped](#disk-space), and resumes them.
 - Starts, shuts down, reboots and kills VMs. A reboot shuts the guest down and
   starts the VM again.
 - Edits vCPUs and memory.
@@ -107,6 +108,26 @@ TPM, and the disks that this page made for it. Restoring puts all of them back.
   dialog names them. CPU, memory and network settings are not included either.
 - Snapshots are on the same host as the VM, so they are no backup. See
   [Backups](backups.md).
+
+## Disk space
+
+Raw disks are sparse: a new or larger disk takes no space until the VM writes to
+it, so the disks of a host can have more capacity than there is space.
+
+- The dialogs for a new VM, a new disk, a larger disk and a clone show how much
+  is free on the file system that the disk goes to, and warn when the disk may
+  need more. They do not refuse, and do not count what other disks may still need,
+  or what a disk needs again when it overwrites data that it shares with a
+  snapshot or a clone.
+  The size of a cloud image or an imported image is not known in advance, so
+  there is only a warning for a size that you enter.
+- When a write finds no space on the host, QEMU stops the VM, and the page shows
+  **Stopped by disk error**. The VM keeps its memory and waits. Free some space,
+  then choose **Resume**: the write is tried again, and the guest does not see an
+  error. If there is still no space, the VM stops again.
+- With systemd before 261, without administrative access, or with more than 20
+  VMs and containers running, the page does not ask for the state and shows such
+  a VM as running.
 
 ## Files
 

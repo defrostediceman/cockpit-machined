@@ -313,6 +313,7 @@ vm-check *args:
     for m in $(machinectl list --no-legend 2>/dev/null | awk '$1 ~ /^cmtest-/ {print $1}'); do machinectl terminate "$m" 2>/dev/null; done
     systemctl stop 'systemd-nspawn@cmtest-*' 'systemd-vmspawn@cmtest-*' 2>/dev/null
     systemctl disable 'systemd-nspawn@cmtest-*' 'systemd-vmspawn@cmtest-*' 2>/dev/null
+    ! mountpoint -q /var/lib/cockpit-machined/disks/cmtest-full || umount -l /var/lib/cockpit-machined/disks/cmtest-full
     for f in /var/lib/machines/cmtest-* /var/lib/machines/.#cmtest-*; do [ ! -e "$f" ] || { chattr -i "$f" 2>/dev/null; rm -rf -- "$f"; }; done
     rm -rf /etc/systemd/nspawn/cmtest-*.nspawn /etc/systemd/system/systemd-nspawn@cmtest-*.service.d /etc/systemd/system/systemd-vmspawn@cmtest-*.service.d \
         /var/lib/cockpit-machined/images/cmtest-* /var/lib/cockpit-machined/creating/cmtest-* /var/lib/cockpit-machined/disks/cmtest-* /var/lib/cockpit-machined/snapshots/cmtest-*
@@ -1112,6 +1113,25 @@ vm-check *args:
         vm 'rm -rf /etc/systemd/system/systemd-vmspawn@cmtest-ord[12].service.d && systemctl daemon-reload' < /dev/null
 
         vm 'curl -fsS -o /var/tmp/cmtest-image.qcow2 '"$CMTEST_IMAGE_URL" < /dev/null
+        vm sh -s <<'EOF' || die "cmtest-full could not be started"
+    set -e
+    d=/var/lib/cockpit-machined/disks/cmtest-full
+    truncate -s 600M /var/tmp/cmtest-full.img
+    mkfs.ext4 -q -m 0 /var/tmp/cmtest-full.img
+    mkdir -p $d
+    mount -o loop /var/tmp/cmtest-full.img $d
+    /usr/lib/systemd/systemd-import --class=machine raw /var/tmp/cmtest-image.qcow2 cmtest-full
+    mv /var/lib/machines/cmtest-full.raw $d/disk.raw
+    dd if=/dev/zero of=$d/filler bs=64k status=none 2>/dev/null || true
+    sync
+    restorecon -R $d
+    systemd-run --quiet --unit=cmtest-full systemd-vmspawn --quiet --machine=cmtest-full --image=$d/disk.raw --efi-nvram-state=off --ram=512M --keep-unit --tpm=no --secure-boot=no --pass-ssh-key=no --console=read-only
+    EOF
+        page tfull.mjs stopped
+        vm 'rm /var/lib/cockpit-machined/disks/cmtest-full/filler' < /dev/null
+        page tfull.mjs resume
+        host "cmtest-full goes on without an error" 'sleep 20; systemctl -q is-active cmtest-full && ! journalctl -a -u cmtest-full -o cat --no-pager | grep -iE "I/O error|remounting.*read-only"'
+        vm 'systemctl kill -s KILL cmtest-full; systemctl stop cmtest-full; umount /var/lib/cockpit-machined/disks/cmtest-full && rmdir /var/lib/cockpit-machined/disks/cmtest-full && rm /var/tmp/cmtest-full.img; systemctl reset-failed cmtest-full' < /dev/null
         vm sh -s <<'EOF' || die "the signed image could not be made"
     set -e
     d=/var/tmp/cmtest-fedora

@@ -36,6 +36,7 @@ export const StateIcon = ({
     const stateMap: Record<string, { color?: LabelProps["color"], icon?: React.ReactNode }> = {
         /* VM states */
         running: { color: "green" },
+        'io-error': { color: "red" },
         crashed: { color: "red" },
         dying: { color: "red" },
         'Creating VM': { icon: <PendingIcon /> },
