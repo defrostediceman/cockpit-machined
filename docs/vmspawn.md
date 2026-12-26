@@ -143,7 +143,9 @@ takes effect when the VM is started again, and needs `virtiofsd` on the host.
   the VM is on that network and gets its address from there. The file of the
   VM puts `vt-NAME` into the bridge. Its name sorts before
   `80-vm-vt.network` and before files that leave `vt-*` unmanaged, such as
-  `50-vm-vt-unmanaged.network`.
+  `50-vm-vt-unmanaged.network`. Only bridges with a `.netdev` file are offered:
+  systemd-networkd does not put an interface into one that a container engine or
+  NetworkManager made.
 - **VLAN:** on a bridge that keeps VLANs apart, see
   [Networking](networking.md#vlans-on-a-bridge), an interface is on one VLAN, or
   gets all of them with their tags. On one VLAN the VM does not see the tag and

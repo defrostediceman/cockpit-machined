@@ -66,6 +66,9 @@ await steps(t, 'cards', {
     vlan: async () => {
         await f.click(K + '-network-3-edit');
         await f.click('#vm-network-bridge');
+        // made without systemd-networkd, which would not put the VM into it
+        if (await f.locator('#vm-network-bridge-name option', { hasText: 'cmtest-br4' }).count())
+            throw new Error('a bridge is offered that cannot be used');
         await f.selectOption('#vm-network-bridge-name', 'cmtest-br3');
         await f.selectOption('#vm-network-vlan', 'one');
         await f.locator(D + '-apply[disabled]').waitFor({ timeout: 5000 });

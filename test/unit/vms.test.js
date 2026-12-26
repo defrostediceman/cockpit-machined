@@ -14,7 +14,7 @@ import { afterEach, beforeEach, describe, test } from 'node:test';
 import cockpit from 'cockpit';
 
 import {
-    canConfigureVms, cloudUserData, downloadWarning, getSpawnahConsoles, getVmSettings, listVlanBridges, parseVmBridge, parseVmVlan, vmNetworkFileContent, hashPassword, vmAddFirstLogin, vmConfigureAhead, findVmTap, getVmDiskFiles, getVmLinks, imageClone, imageRemove,
+    canConfigureVms, cloudUserData, downloadWarning, getSpawnahConsoles, getVmSettings, listVlanBridges, listVmBridges, parseVmBridge, parseVmVlan, vmNetworkFileContent, hashPassword, vmAddFirstLogin, vmConfigureAhead, findVmTap, getVmDiskFiles, getVmLinks, imageClone, imageRemove,
     imageSetReadOnly, initConnection, listMachines, machineStart, machineTerminate, ownsControlSocket,
     parseSystemdVersion, parseVmConfig, quoteArg, setAutostart, siphash24, startFailure, vmAddDisk,
     shareArg, validMountPoint, vmAddShare, vmCommandLine, vmConfigure, vmControlAddress, vmCreateDisk, vmDropin, vmPause, vmRemoveDisk, vmTapName,
@@ -744,6 +744,20 @@ describe("a VM in a bridge", () => {
         assert.equal(parseVmBridge(vmNetworkFileContent("web", "sp-lab")), "sp-lab");
         assert.equal(parseVmBridge(null), null);
         assert.equal(parseVmBridge("[Network]\nBridge=two words\n"), null);
+    });
+
+    test("only bridges that systemd-networkd made are offered", async () => {
+        stub.onSpawn(argv => argv[0] == "networkctl"
+            ? JSON.stringify({
+                Interfaces: [
+                    { Name: "br0", Kind: "bridge", NetDevFile: "/etc/systemd/network/br0.netdev" },
+                    { Name: "podman0", Kind: "bridge" },
+                    { Name: "bond0", Kind: "bond", NetDevFile: "/etc/systemd/network/bond0.netdev" },
+                    { Name: "enp1s0" },
+                ]
+            })
+            : undefined);
+        assert.deepEqual(await listVmBridges(), ["br0"]);
     });
 
     test("on one VLAN of the bridge, or on all of them with tags", async () => {
