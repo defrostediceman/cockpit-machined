@@ -14,7 +14,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, test } from 'node:test';
 
 import {
-    IN_USE, MISSING, NOT_LARGER, NO_SPACE, OTHER_KEYS, SCRIPT, getFreeSpace, snapshotId, vmGrowDisk, vmSnapshotCreate, vmSnapshotDelete,
+    BUSY, IN_USE, MISSING, NOT_LARGER, NO_SPACE, OTHER_KEYS, SCRIPT, getFreeSpace, snapshotId, vmGrowDisk, vmSnapshotCreate, vmSnapshotDelete,
     vmSnapshotRestore, vmSnapshots, vmSnapshotsForget,
 } from '../../src/machinedApi/vmstorage.ts';
 
@@ -104,9 +104,22 @@ describe("the script", () => {
         assert.equal(read("seen"), `[Unit]\nAssertPathExists=!${file("units/systemd-vmspawn@web.service.d/90-cockpit-busy.conf")}\n`);
     });
 
-    test("a running VM is refused", () => {
+    test("a running VM is left to the program", () => {
+        program("cockpit-machined-backup", 'printf "%s\\n" "$@" > "$DIR/asked"; exit 98');
+        write("state", "active\n");
+        assert.equal(run("create", ID, "before the update", "disk1.raw"), BUSY);
+        assert.equal(read("asked"), "snapshot\nweb\nbefore the update\n");
+        assert.equal(run("grow", file("disks/web/disk1.raw"), "100000"), BUSY);
+        assert.equal(read("asked"), `grow\nweb\n${file("disks/web/disk1.raw")}\n100000\n`);
+        assert.equal(fs.statSync(file("disks/web/disk1.raw")).size, 6);
+        assertClean();
+    });
+
+    test("one that runs is not restored, and one that starts or stops is refused", () => {
         run("create", ID, "");
-        for (const state of ["active", "activating", "deactivating", ""]) {
+        write("state", "active");
+        assert.equal(run("restore", ID), IN_USE);
+        for (const state of ["activating", "deactivating", ""]) {
             write("state", state);
             assert.equal(run("create", "20261225T120000Z", ""), IN_USE);
             assert.equal(run("restore", ID), IN_USE);
@@ -214,6 +227,12 @@ describe("the requests", () => {
     test("errors are explained", async () => {
         stub.onSpawn(() => stub.fail({ exit_status: NO_SPACE, message: "exited" }));
         await assert.rejects(vmSnapshotCreate("web", "", []), /not enough free space/);
+        // those of the program as well
+        const codes = /^STATUS = (.*)$/m.exec(fs.readFileSync(new URL("../../packaging/cockpit-machined-backup", import.meta.url), "utf8"))[1];
+        for (const [, status] of codes.matchAll(/: (\d+)/g)) {
+            stub.onSpawn(() => stub.fail({ exit_status: +status, message: "exited" }));
+            await assert.rejects(vmSnapshotCreate("web", "", []), ({ message }) => message != "exited");
+        }
     });
 });
 

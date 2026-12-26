@@ -54,7 +54,12 @@ const CreateSnapshotDialog = ({ machine, onDone } : { machine: Machine, onDone: 
                 <TextInput id="vm-snapshot-description" value={description} maxLength={200}
                            onChange={(_ev, value) => setDescription(value)} />
             </FormGroup>
-            <p>{_("The virtual machine cannot be started until the snapshot is complete. On file systems that cannot share data between files, such as ext4, this copies the disks in full.")}</p>
+            {machine.running
+                ? <Alert variant="info" isInline title={_("The snapshot has what is on the disks, not what is in memory")}>
+                    {_("Starting from it is like starting after a power cut: file systems and most databases recover, but work that was not saved is lost. For a clean snapshot, shut the virtual machine down first. Taking the snapshot pauses the virtual machine for a moment, longer if the disks of this host are busy.")}
+                </Alert>
+                : <p>{_("The virtual machine cannot be started until the snapshot is complete.")}</p>}
+            <p>{_("On file systems that cannot share data between files, such as ext4, this copies the disks in full.")}</p>
         </ActionDialog>
     );
 };
@@ -98,7 +103,7 @@ export const SnapshotsCard = ({ machine } : { machine: Machine }) => {
     return (
         <Card id={`${id}-snapshots`} className="snapshots-card">
             <CardHeader actions={{
-                actions: <Button id={`${id}-snapshot-create`} variant="secondary" isDisabled={!off || !!error}
+                actions: <Button id={`${id}-snapshot-create`} variant="secondary" isDisabled={!!error}
                                  onClick={() => Dialogs.show(<CreateSnapshotDialog machine={machine} onDone={load} />)}>
                     {_("Create snapshot")}
                 </Button>
@@ -107,7 +112,7 @@ export const SnapshotsCard = ({ machine } : { machine: Machine }) => {
             </CardHeader>
             {error && <Alert variant="warning" isInline title={_("Snapshots could not be listed")}>{error}</Alert>}
             <ListingTable variant="compact" aria-label={_("Snapshots")}
-                          emptyCaption={off ? _("No snapshots") : _("No snapshots. Shut the virtual machine down to create one.")}
+                          emptyCaption={_("No snapshots")}
                           columns={[_("Created"), _("Description"), _("Size"), { title: "", props: { "aria-label": _("Actions") } }]}
                           rows={(snapshots ?? []).map((snapshot, index) => ({
                               columns: [

@@ -318,6 +318,7 @@ vm-check *args:
     systemctl disable 'systemd-nspawn@cmtest-*' 'systemd-vmspawn@cmtest-*' 2>/dev/null
     ! mountpoint -q /var/lib/cockpit-machined/disks/cmtest-full || umount -l /var/lib/cockpit-machined/disks/cmtest-full
     ! mountpoint -q /var/tmp/cmtest-used || umount -l /var/tmp/cmtest-used
+    ! mountpoint -q /var/lib/cockpit-machined/snapshots/cmtest-alp || umount -l /var/lib/cockpit-machined/snapshots/cmtest-alp
     for f in /var/lib/machines/cmtest-* /var/lib/machines/.#cmtest-*; do [ ! -e "$f" ] || { chattr -i "$f" 2>/dev/null; rm -rf -- "$f"; }; done
     rm -rf /etc/systemd/nspawn/cmtest-*.nspawn /etc/systemd/system/systemd-nspawn@cmtest-*.service.d /etc/systemd/system/systemd-vmspawn@cmtest-*.service.d \
         /var/lib/cockpit-machined/images/cmtest-* /var/lib/cockpit-machined/creating/cmtest-* /var/lib/cockpit-machined/disks/cmtest-* /var/lib/cockpit-machined/snapshots/cmtest-*
@@ -1067,8 +1068,35 @@ vm-check *args:
         page tdev.mjs run
         backup running
         page talp2.mjs serial
-        page tsnap.mjs running
+        moment=$(vm 'date +%s' < /dev/null)
+        page tsnap.mjs "running create-running grow-running"
+        vm bash -s "$moment" <<'EOF' || die "cmtest-alp has no good snapshot from while it ran, or its disk is not larger"
+    set -euo pipefail
+    fail() { echo "snapshot: $*" >&2; ls -lRa $s >&2; exit 1; }
+    s=/var/lib/cockpit-machined/snapshots/cmtest-alp since=$1
+    trap '! mountpoint -q $s || umount $s; rm -f /var/tmp/cmtest-snap.*' EXIT
+    check() {
+        [ "$(systemctl is-active systemd-vmspawn@cmtest-alp)" = active ] || fail "cmtest-alp does not run"
+        [ ! -e $s/.0 ] || fail "something is left"
+        ! journalctl -q --no-pager -o cat --since="@$since" | grep 'avc:  denied' || fail "SELinux refused something"
+        cp $(ls -d $s/*Z | tail -n 1)/image /var/tmp/cmtest-snap.raw
+        l=$(losetup -fP --show /var/tmp/cmtest-snap.raw); udevadm settle
+        r=0; e2fsck -fp $(blkid -t TYPE=ext4 -o device ${l}p*) || r=$?
+        losetup -d $l
+        [ $r -le 1 ] || fail "e2fsck: $r"
+    }
+    [ "$(stat -c %s /var/lib/cockpit-machined/disks/cmtest-alp/disk1.raw)" = 2147483648 ] || fail "disk1.raw is not larger"
+    check
+    truncate -s 3G /var/tmp/cmtest-snap.img
+    mkfs.ext4 -q -m 0 /var/tmp/cmtest-snap.img
+    mount -o loop /var/tmp/cmtest-snap.img $s
+    restorecon $s
+    /usr/libexec/cockpit-machined-backup snapshot cmtest-alp x
+    check
+    EOF
+        echo "ok        cmtest-alp has snapshots from while it ran, on both kinds of file systems, and a larger disk"
         page talp2.mjs shut-down
+        page tsnap.mjs remove
         backup off
         vm 'systemctl -q enable systemd-vmspawn@cmtest-alp' < /dev/null
         page tbackups.mjs "setup missing run restore"

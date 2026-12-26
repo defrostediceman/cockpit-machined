@@ -424,12 +424,17 @@ describe("the program for backups", () => {
     });
 
     describe("a VM that runs", () => {
-        let server, machine, asked, nodes, exports, jobs, unseen;
+        let server, machine, asked, nodes, exports, jobs, unseen, status, broken, resumed, busy;
         /* As much of QEMU as the program needs.  A file that it exports has what the disk has. */
         const qemu = {
             "query-named-block-nodes": () => [...nodes].map(([name, size]) => ({ "node-name": name, image: { "virtual-size": size } })),
             "query-block-exports": () => [...exports].map(id => ({ id })),
-            "query-jobs": () => [...jobs].map(([id, status]) => ({ id, status })),
+            "query-jobs": () => [...jobs].map(([id, status]) => ({ id, status, ...(status == "concluded" && broken ? { error: "No space left on device" } : {}) })),
+            "query-status": () => ({ running: status == "running" }),
+            stop: () => { status = resumed ? "running" : "paused" },
+            cont: () => { status = "running" },
+            block_resize: a => { nodes.set(a["node-name"], a.size) },
+            "blockdev-mirror": a => { jobs.set(a["job-id"], broken ? "concluded" : "ready") },
             "blockdev-add": a => { nodes.set(a["node-name"], 1) },
             "blockdev-del": a => { nodes.delete(a["node-name"]) },
             transaction: a => { for (const { data } of a.actions) jobs.set(data["job-id"], "running"); },
@@ -445,14 +450,18 @@ describe("the program for backups", () => {
 
         beforeEach(async () => {
             [asked, exports, jobs, unseen] = [[], new Set(), new Map(), null];
+            [status, broken, resumed, busy] = ["running", false, false, 0];
             nodes = new Map([["vmspawn-0-storage", 9], ["vmspawn-1-storage", 500], ["vmspawn-2-storage", 6]]);
             machine = spawn("python3", ["-c", "import time; time.sleep(60)", "--machine=web", "--extra-drive=raw:scsi-cd:/srv/a.iso", "--extra-drive=raw:" + file(DISK)]);
             write("pid", String(machine.pid));
             write("state", "active\n");
             fs.mkdirSync(file("root/run/cockpit-vm-web"), { recursive: true });
             server = net.createServer(socket => {
-                socket.write('{"QMP":{}}\n');
                 socket.on("error", () => null);
+                // QEMU answers one at a time
+                if (busy-- > 0)
+                    return;
+                socket.write('{"QMP":{}}\n');
                 socket.on("data", data => {
                     for (const line of String(data).trim()
                             .split("\n")) {
@@ -520,6 +529,82 @@ describe("the program for backups", () => {
             unseen = null;
             assert.equal(await start(), 0);
             assert.equal(guest().code, null);
+        });
+
+        const SNAPSHOTS = "root/var/lib/cockpit-machined/snapshots/web";
+        const cp = reflinks => fs.writeFileSync(file("bin/cp"), `#!/bin/sh
+echo "cp $*" >> "$DIR/copied"
+case " $* " in *" --reflink=always "*) ${reflinks ? 'shift 2; set -- -a "$@"' : "exit 1"} ;; esac
+exec /usr/bin/cp "$@"
+`, { mode: 0o755 });
+        const order = () => asked.map(({ execute }) => execute).filter(name => ["blockdev-mirror", "stop", "block-job-cancel", "cont"].includes(name));
+
+        test("a snapshot of it where files cannot share data", async () => {
+            cp(false);
+            assert.equal((await run("snapshot", { args: ["web", "before the update"] })).status, 0);
+            const [id, ...others] = fs.readdirSync(file(SNAPSHOTS));
+            assert.match(id, /^\d{8}T\d{6}Z$/);
+            assert.equal(others.length, 0);
+            assert.deepEqual(fs.readdirSync(file(`${SNAPSHOTS}/${id}`)).sort(), ["description", "disks", "efinvramstate", "image", "tpmstate"]);
+            assert.equal(read(`${SNAPSHOTS}/${id}/description`), "before the update\n");
+            assert.equal(fs.statSync(file(`${SNAPSHOTS}/${id}/disks/disk1.raw`)).size, 6);
+            assert.deepEqual(asked.filter(({ execute }) => execute == "blockdev-mirror").map(({ args }) => args.device), ["vmspawn-0-storage", "vmspawn-2-storage"]);
+            assert.deepEqual(order(), ["blockdev-mirror", "blockdev-mirror", "stop", "block-job-cancel", "block-job-cancel", "cont"]);
+            clean();
+        });
+
+        test("a snapshot of it where they can", async () => {
+            cp(true);
+            assert.equal((await run("snapshot", { args: ["web", ""] })).status, 0);
+            assert.deepEqual(order(), ["stop", "cont"]);
+            const [id] = fs.readdirSync(file(SNAPSHOTS));
+            assert.equal(read(`${SNAPSHOTS}/${id}/image`), "the image");
+            assert.equal(read(`${SNAPSHOTS}/${id}/disks/disk1.raw`), "a disk");
+        });
+
+        test("one that is paused already stays so", async () => {
+            cp(true);
+            status = "paused";
+            assert.equal((await run("snapshot", { args: ["web", ""] })).status, 0);
+            assert.deepEqual(order(), []);
+        });
+
+        test("nothing is left of a snapshot that fails", async () => {
+            cp(false);
+            broken = true;
+            assert.deepEqual((await run("snapshot", { args: ["web", ""] })).answer, { code: "QEMU", detail: "No space left on device" });
+            assert.deepEqual(fs.readdirSync(file(SNAPSHOTS)), []);
+            assert.equal(order().includes("stop"), false);
+            clean();
+        });
+
+        test("one that is resumed while its disks are copied has no snapshot", async () => {
+            for (const reflinks of [false, true]) {
+                cp(reflinks);
+                resumed = true;
+                assert.equal((await run("snapshot", { args: ["web", ""] })).status, 100);
+                assert.deepEqual(fs.readdirSync(file(SNAPSHOTS)), []);
+                clean();
+            }
+        });
+
+        test("one whose snapshot is being made is backed up a little later", async () => {
+            await setup();
+            // for what an earlier run has left, for its backup, and for what that has left
+            busy = 3;
+            assert.equal(await start(), 0);
+            assert.deepEqual([guest().code, guest().how], [null, "running"]);
+            clean();
+        });
+
+        test("its disks only become larger", async () => {
+            const grow = async (path, size) => (await run("grow", { args: ["web", path, size] })).status;
+            assert.equal(await grow(file(DISK), "4096"), 0);
+            assert.deepEqual(asked.at(-1), { execute: "block_resize", args: { "node-name": "vmspawn-2-storage", size: 4096 } });
+            assert.equal(await grow(file(DISK), "4096"), 95);
+            assert.equal(await grow(file(DISK), "10"), 95);
+            assert.equal(await grow("/srv/a.iso", "8192"), 92);
+            assert.equal(asked.filter(({ execute }) => execute == "block_resize").length, 1);
         });
 
         test("one from before there were backups has to be started again first", async () => {
