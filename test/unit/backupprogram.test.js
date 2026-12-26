@@ -45,7 +45,7 @@ backup)
     [ "$(cat "$RESTIC_PASSWORD_FILE")" = "a password" ] || exit 12
     echo "a line of plain text"
     echo '{"message_type":"status","percent_done":0.5}'
-    [ ! -e "$DIR/during" ] || sh "$DIR/during"
+    [ ! -e "$DIR/during" ] || . "$DIR/during"
     size=$(find . -type f -printf '%s\\n' | awk '{ s += $1 } END { print s }')
     rm -rf "$DIR/store"; cp -r . "$DIR/store"
     echo "{\\"message_type\\":\\"summary\\",\\"snapshot_id\\":\\"0123456789abcdef\\",\\"data_added_packed\\":5,\\"total_bytes_processed\\":$((size - $(cat "$DIR/less")))}"
@@ -155,6 +155,21 @@ describe("the program for backups", () => {
         assert.deepEqual(fs.readdirSync(file("root/var/lib/machines")).filter(f => f.startsWith(".")), []);
         const mode = name => fs.statSync(file(name)).mode & 0o777;
         assert.deepEqual([mode("root/var/lib/cockpit-machined/disks/web2"), mode("root/var/lib/machines/web2.raw")], [0o700, 0o600]);
+    });
+
+    test("a restored VM starts at boot only when that is asked for, and once it is there", async () => {
+        await setup();
+        await start();
+        const restore = (...args) => run("restore", { args: ["0123456789abcdef", ...args] });
+        assert.equal((await restore("web2", "--now")).answer.code, "SETTINGS");
+        assert.equal((await restore("web2")).status, 0);
+        assert.doesNotMatch(read("systemctl"), /^enable/m);
+        assert.equal((await restore("web3", "autostart")).status, 0);
+        assert.match(read("systemctl"), /^enable machines\.target systemd-vmspawn@web3\.service$/m);
+        write("bin/systemctl", read("bin/systemctl") + "exit 1\n");
+        assert.equal((await restore("web4", "autostart")).answer.code, "AUTOSTART");
+        assert.equal(exists("root/var/lib/machines/web4.raw"), true);
+        assert.deepEqual(fs.readdirSync(file("root/var/lib/machines")).filter(f => f.startsWith(".")), []);
     });
 
     test("only files and directories come out of a backup", async () => {
@@ -268,7 +283,7 @@ describe("the program for backups", () => {
         assert.equal(restic().filter(line => line.startsWith("backup")).length, 2);
         // started while restic was finishing: what it made is not kept
         fs.rmSync(file("restic"));
-        write("during", `sleep 0.5; echo active > '${file("state")}'`);
+        write("during", `trap '' TERM; echo active > '${file("state")}'`);
         assert.equal(await start("vm-web"), 1);
         assert.ok(restic().includes("forget 0123456789abcdef"));
         write("answers/forget", "1");

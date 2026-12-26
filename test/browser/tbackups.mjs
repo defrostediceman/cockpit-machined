@@ -59,6 +59,10 @@ await steps(t, 'backups', {
         await f.locator('#backups-restore-apply[disabled]').waitFor({ timeout: 5000 });
         await f.fill('#backups-restore-name', 'cmtest-rst');
         await f.locator('#backups-restore-apply:not([disabled])').waitFor({ timeout: 60000 });
+        // the original is on this host, so both would start at boot
+        await f.locator('#backups-restore-left-out', { hasText: 'MAC addresses, which are replaced' }).waitFor({ timeout: 10000 });
+        await f.locator('#backups-restore-autostart:not(:checked)').waitFor({ timeout: 10000 });
+        await f.check('#backups-restore-autostart');
         await shot('backups-restore');
         await f.click('#backups-restore-apply');
         await gone('#backups-restore', 300000);

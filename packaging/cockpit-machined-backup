@@ -812,10 +812,10 @@ def make_private(directory):
             os.chmod(path, 0o700 if stat.S_ISDIR(mode) else 0o600)
 
 
-def restore(snapshot, name):
+def restore(snapshot, name, autostart=""):
     """The disks of a backup, as those of a VM that is not there yet.  Its settings are for the page to write."""
     config, guest = load_config(), show(snapshot)
-    if not NAME.fullmatch(name) or len(name) > 64:
+    if not NAME.fullmatch(name) or len(name) > 64 or autostart not in ("", "autostart"):
         raise Problem("SETTINGS")
     image, disks = f"{IMAGES}/{name}.raw", f"{DISKS}/{name}"
 
@@ -862,6 +862,9 @@ def restore(snapshot, name):
             if os.path.exists(f"{new}/{suffix}"):
                 os.rename(f"{new}/{suffix}", f"{image}.{suffix}")
         os.link(f"{new}/disk.raw", image)
+        # here, as the page can be closed by now
+        if autostart and subprocess.run(["systemctl", "enable", "machines.target", unit_of(name)]).returncode != 0:
+            raise Problem("AUTOSTART", name)
     finally:
         for _part, target, _files in parts:
             remove(target)

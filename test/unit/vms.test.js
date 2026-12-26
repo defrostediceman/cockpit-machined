@@ -17,7 +17,7 @@ import {
     canConfigureVms, cloudUserData, downloadWarning, getSpawnahConsoles, getVmSettings, listVlanBridges, listVmBridges, parseVmBridge, parseVmVlan, vmNetworkFileContent, hashPassword, vmAddFirstLogin, vmConfigureAhead, findVmTap, getVmDiskFiles, getVmLinks, imageClone, imageRemove,
     imageSetReadOnly, initConnection, listMachines, machineStart, machineTerminate, ownsControlSocket,
     parseSystemdVersion, parseVmConfig, quoteArg, setAutostart, siphash24, startFailure, vmAddDisk,
-    shareArg, validMountPoint, vmAddShare, vmCommandLine, vmConfigure, vmControlAddress, vmCreateDisk, vmDropin, vmImageInstall, vmPause, vmRemoveDisk, vmTapName,
+    shareArg, validMountPoint, vmAddShare, vmCommandLine, vmConfigure, vmControlAddress, vmCreateDisk, vmDefaultMac, vmDropin, vmImageInstall, vmPause, vmRemoveDisk, vmTapName,
 } from '../../src/machinedApi/engine.ts';
 import { freeCardId, normalizeMac, parseCards, randomMac, validMac } from '../../src/machinedApi/vmcards.ts';
 
@@ -1300,6 +1300,14 @@ describe("the interface of a VM on the host", () => {
         assert.equal(siphash24(data, key), 0xa129ca6149be45e5n);
         assert.equal(siphash24(data.subarray(0, 0), key), 0x726fdb47dd0e0e31n);
         assert.equal(siphash24(data.subarray(0, 8), key), 0x93f5f5799a932462n);
+    });
+
+    test("the address of a VM that has none set", () => {
+        // what net_generate_mac() of systemd 262 makes with the key of systemd-vmspawn, compiled from its source
+        const id = "00112233445566778899aabbccddeeff";
+        assert.equal(vmDefaultMac(id, "web"), "d2:e7:bf:4d:31:04");
+        assert.equal(vmDefaultMac(id, "web.01"), "1e:0b:a8:40:82:6d");
+        assert.equal(vmDefaultMac(id, "a-very-long-name-of-a-machine.example"), "c6:52:b3:ad:10:21");
     });
 
     test("a short name is kept, a long one is cut and gets a hash", () => {
