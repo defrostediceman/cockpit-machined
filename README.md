@@ -17,9 +17,9 @@ not instead of it.
 - **Containers**: pull OCI images or OS tarballs, then create,
   run, inspect and open a shell in containers, with the dialogs of
   cockpit-podman.
-- **Networking**: bridges, bonds, VLANs, addresses, routes and DNS
-  for systemd-networkd, addresses, routes and DNS for NetworkManager, with
-  an automatic undo if a change cuts you off.
+- **Networking**: bridges, bonds, VLANs, addresses, routes and DNS, with
+  systemd-networkd or NetworkManager, and an automatic undo if a change cuts
+  you off.
 - **Extensions**: sysext and confext images, turned on and off, updated with
   systemd-sysupdate, added and removed. Shows their files, and which of those
   in `/etc` the host has changed.

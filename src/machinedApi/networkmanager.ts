@@ -15,8 +15,8 @@ import { errorMessage, logDebug } from '../helpers';
 import { type Persistence } from '../shared/rollback';
 import { call, getAll, networkManager, str, num, type Props } from './client';
 import {
-    type Dhcp, type Link, type LinkSettings, type NmConnection, type NmDevice, type Route,
-    defaultLinkSettings, listAllLinks, networkManagerRuns, settingsErrors,
+    type Dhcp, type Link, type LinkSettings, type NewLink, type NmConnection, type NmDevice, type Route,
+    BOND_MODES, defaultLinkSettings, listAllLinks, managerClash, managerOf, networkManagerRuns, settingsErrors, validLinkName,
 } from './network';
 
 const _ = cockpit.gettext;
@@ -29,18 +29,40 @@ const SETTINGS_CONNECTION = NM + ".Settings.Connection";
 
 /* NM_DEVICE_TYPE_WIFI */
 const WIFI = 2;
+/* NM_DEVICE_STATE_* */
+const DISCONNECTED = 30;
+const PREPARE = 40;
 export const ACTIVATED = 100;
+/* NM_ACTIVATION_STATE_FLAG_EXTERNAL */
+const EXTERNAL = 0x80;
+/* NM_CHECKPOINT_CREATE_FLAG_DELETE_NEW_CONNECTIONS */
+const DELETE_NEW_CONNECTIONS = 2;
 
 /* How long a change may cut us off before NetworkManager undoes it, in seconds */
 const ROLLBACK_AFTER = 30;
 
 const root: cockpit.SpawnOptions & { binary?: false } = { err: "message", superuser: "require" };
+const nmcli = (...args: string[]) => cockpit.spawn(["nmcli", ...args], root);
 const sleep = (ms: number) => new Promise(resolve => window.setTimeout(resolve, ms));
 
 /* Where images keep connections that the host only reads: a lasting
  * change writes a copy into /etc, which then hides what a newer image has.
  */
 export const fromImage = (connection: NmConnection) => connection.file.startsWith("/usr/");
+
+/* Connections made here are known by their names, as the files for
+ * systemd-networkd are: "cockpit-br0", and "cockpit-br0-enp1s0" for a port
+ */
+const connectionId = (link: string, port?: string) => "cockpit-" + link + (port ? "-" + port : "");
+
+/* Did this page make the interface, with NetworkManager? */
+export const madeWithNm = (link: Link) =>
+    managerOf(link) == "NetworkManager" && ["bridge", "bond", "vlan"].includes(link.kind) &&
+    link.nm?.connection?.id == connectionId(link.name);
+
+/* A connection that is kept in /run is gone at the next boot as well */
+const isTemporary = (connection: Pick<NmConnection, "unsaved" | "file">) =>
+    connection.unsaved || connection.file.startsWith("/run/");
 
 async function readConnection(active: string): Promise<NmConnection | null> {
     if (!active || active == "/")
@@ -57,6 +79,7 @@ async function readConnection(active: string): Promise<NmConnection | null> {
         type: str(props, "Type"),
         file: str(settings, "Filename"),
         unsaved: !!settings.Unsaved?.v,
+        external: (num(props, "StateFlags") & EXTERNAL) != 0,
     };
 }
 
@@ -201,7 +224,14 @@ export function nmRouteProblem(route: Route): string {
  * when the dialog leaves it alone
  */
 export const mtuSetting = (type: string) =>
-    ({ "802-3-ethernet": "802-3-ethernet", "802-11-wireless": "802-11-wireless", wireguard: "wireguard" } as Record<string, string>)[type] ?? null;
+    ({
+        "802-3-ethernet": "802-3-ethernet",
+        "802-11-wireless": "802-11-wireless",
+        wireguard: "wireguard",
+        bridge: "802-3-ethernet",
+        bond: "802-3-ethernet",
+        vlan: "802-3-ethernet",
+    } as Record<string, string>)[type] ?? null;
 
 export interface NmFound {
     settings: LinkSettings;
@@ -228,10 +258,11 @@ export function settingsFromNm(settings: NmSettings): NmFound {
         method = "manual";
     else if (dyn4 || dyn6)
         method = "dhcp";
+    // with fixed addresses this is what choosing DHCP would ask for, and IPv6 then stays as it is
     let dhcp: Dhcp = "ipv4";
     if (dyn4 && dyn6)
         dhcp = "yes";
-    else if (dyn6)
+    else if (dyn6 && method == "dhcp")
         dhcp = "ipv6";
 
     // addresses next to what DHCP brings
@@ -253,6 +284,8 @@ export function settingsFromNm(settings: NmSettings): NmFound {
         unsupported = _("This connection shares the network of the host with others. Change it with nmcli or the settings of the desktop.");
     else if (ipv4 == "link-local")
         unsupported = _("This connection has only an IPv4 link-local address. Change it with nmcli or the settings of the desktop.");
+    else if (["bridge", "bond", "team"].includes(text(settings, "connection", "port-type") || text(settings, "connection", "slave-type")))
+        unsupported = _("This interface is a port of a bridge or bond, which has the addresses. Change them there.");
 
     return {
         settings: {
@@ -328,41 +361,64 @@ export function nmcliProperties(settings: LinkSettings, found: Pick<NmFound, "ip
     return properties;
 }
 
-export async function readNmSettings(connection: NmConnection): Promise<NmFound & { persistence: Persistence }> {
-    const [settings] = await call<[NmSettings]>(networkManager(), connection.path, SETTINGS_CONNECTION, "GetSettings");
-    // a connection that is kept in /run is gone at the next boot as well
-    const transient = connection.unsaved || connection.file.startsWith("/run/");
-    return { ...settingsFromNm(settings), persistence: transient ? "transient" : "permanent" };
+/* What a connection says about others: for a port, the bridge or bond that
+ * it joins, and for a VLAN, macvlan or the like the interface below, by name
+ * or UUID
+ */
+export interface Profile {
+    uuid: string;
+    id: string;
+    interface: string;
+    controller: string;
+    parent: string;
+    temporary: boolean;
 }
 
-/* Change the settings of the connection on an interface, and have them
- * take effect.  NetworkManager undoes all of it when this page cannot
- * confirm it in time: when the change cut it off.
- */
-export async function saveNmLink(link: Link, settings: LinkSettings, persistence: Persistence): Promise<void> {
-    const invalid = Object.values(settingsErrors(settings))[0] || settings.routes.map(nmRouteProblem).find(Boolean);
-    if (invalid)
-        throw new Error(invalid);
-    const connection = link.nm?.connection;
-    if (!link.nm || !connection)
-        throw new Error(cockpit.format(_("NetworkManager has no active connection on $0"), link.name));
-    const found = await readNmSettings(connection);
-    if (found.unsupported)
-        throw new Error(found.unsupported);
-    const properties = nmcliProperties(settings, found, connection.type);
+/* All connections of NetworkManager, active or not */
+async function listProfiles(): Promise<Profile[]> {
+    const [paths] = await call<[string[]]>(networkManager(), NM_PATH + "/Settings", NM + ".Settings", "ListConnections");
+    return Promise.all(paths.map(async path => {
+        const [settings] = await call<[NmSettings]>(networkManager(), path, SETTINGS_CONNECTION, "GetSettings");
+        const props = await getAll(networkManager(), path, SETTINGS_CONNECTION);
+        return {
+            uuid: text(settings, "connection", "uuid"),
+            id: text(settings, "connection", "id"),
+            interface: text(settings, "connection", "interface-name"),
+            controller: text(settings, "connection", "controller") || text(settings, "connection", "master"),
+            parent: Object.keys(settings).map(section => text(settings, section, "parent"))
+                    .find(Boolean) ?? "",
+            temporary: isTemporary({ unsaved: !!props.Unsaved?.v, file: str(props, "Filename") }),
+        };
+    }));
+}
 
+/* The ports that this page gave a bridge or bond */
+export const portsMadeHere = (profiles: Profile[], master: string) =>
+    profiles.filter(p => p.controller == master && p.id == connectionId(master, p.interface));
+
+/* Who else needs an interface: VLANs on it, and ports that this page did not give it */
+export function usersOf(profiles: Profile[], name: string, uuid: string): Profile[] {
+    const ports = portsMadeHere(profiles, name);
+    return profiles.filter(p => !ports.includes(p) && [name, uuid].some(key => p.controller == key || p.parent == key));
+}
+
+export async function readNmSettings(link: Link, connection: NmConnection): Promise<NmFound & { persistence: Persistence }> {
+    const [settings] = await call<[NmSettings]>(networkManager(), connection.path, SETTINGS_CONNECTION, "GetSettings");
+    const found = settingsFromNm(settings);
+    if (madeWithNm(link))
+        found.settings.ports = portsMadeHere(await listProfiles(), link.name).map(p => p.interface);
+    return { ...found, persistence: isTemporary(connection) ? "transient" : "permanent" };
+}
+
+/* Run a change that NetworkManager undoes when this page cannot confirm it
+ * in time: when the change cut it off.  "devices" are the interfaces that
+ * it puts back, by their D-Bus paths; with none it is all of them.
+ */
+async function withCheckpoint(devices: string[], flags: number, change: () => Promise<void>): Promise<void> {
     const [checkpoint] = await call<[string]>(networkManager(), NM_PATH, NM, "CheckpointCreate", "aouu",
-                                              [[link.nm.path], ROLLBACK_AFTER, 0]);
+                                              [devices, ROLLBACK_AFTER, flags]);
     try {
-        await cockpit.spawn(["nmcli", "connection", "modify", ...persistence == "transient" ? ["--temporary"] : [],
-            "uuid", connection.uuid, ...properties], root);
-        try {
-            await cockpit.spawn(["nmcli", "device", "reapply", link.name], root);
-        } catch (ex) {
-            // not everything can be changed on a running connection
-            logDebug("reapply failed, activating again", ex);
-            await cockpit.spawn(["nmcli", "connection", "up", "uuid", connection.uuid, "ifname", link.name], root);
-        }
+        await change();
     } catch (ex) {
         await call(networkManager(), NM_PATH, NM, "CheckpointRollback", "o", [checkpoint]).catch(err => logDebug("rollback", err));
         throw ex;
@@ -377,4 +433,211 @@ export async function saveNmLink(link: Link, settings: LinkSettings, persistence
         throw new Error(cockpit.format(_("The change could not be confirmed and is undone within $0 seconds: $1"), ROLLBACK_AFTER,
                                        errorMessage(ex)));
     }
+}
+
+function checkSettings(settings: LinkSettings) {
+    const invalid = Object.values(settingsErrors(settings))[0] || settings.routes.map(nmRouteProblem).find(Boolean);
+    if (invalid)
+        throw new Error(invalid);
+}
+
+/*
+ * Bridges, bonds and VLANs
+ *
+ * A port gets a connection of its own that comes before the one it has.
+ * That one stays as it is, and is used again once ours is gone.
+ */
+
+/* Why NetworkManager cannot make a port of an interface, or "" */
+export function nmPortProblem(port: string, links: Link[]): string {
+    const link = links.find(l => l.name == port);
+    if (port.endsWith("*"))
+        return _("NetworkManager needs the full name of each port, without *");
+    if (!link)
+        return cockpit.format(_("There is no interface $0"), port);
+    // a virtual interface has a connection that makes it, and would need that changed
+    if (link.type != "ether" || !["", "veth"].includes(link.kind))
+        return cockpit.format(_("$0 is not an Ethernet interface. Only those can be ports with NetworkManager here."), port);
+    if (link.master)
+        return cockpit.format(_("$0 already belongs to another bridge or bond"), port);
+    if (!link.managed && !link.nm?.managed)
+        return cockpit.format(_("NetworkManager is set up to leave $0 alone"), port);
+    // the undo of NetworkManager brings back its addresses, but not its routes
+    if (link.nm?.connection?.external)
+        return cockpit.format(_("$0 was set up by other software, not by NetworkManager. The change could not be undone."), port);
+    return managerClash([port], links, "NetworkManager");
+}
+
+function checkPorts(ports: string[], links: Link[]) {
+    const problem = ports.map(p => nmPortProblem(p, links)).find(Boolean);
+    if (problem)
+        throw new Error(problem);
+}
+
+const devicePaths = (names: string[], links: Link[]) =>
+    names.map(name => links.find(l => l.name == name)?.nm?.path).filter((path): path is string => !!path);
+
+const addConnection = (type: string, id: string, name: string, persistence: Persistence, properties: string[]) =>
+    nmcli("connection", "add", "type", type, "con-name", id, "ifname", name, "save", persistence == "transient" ? "no" : "yes",
+          ...properties);
+
+/* What makes an interface, for "nmcli connection add" */
+export function nmcliNewLink(create: NewLink): string[] {
+    if (create.kind == "vlan")
+        return ["vlan.parent", create.parent.name, "vlan.id", String(create.id)];
+    if (create.kind == "bond")
+        return ["bond.options", `mode=${create.mode},miimon=1000`];
+    // as systemd-networkd makes it: with STP, a port would forward nothing for the first 30 seconds
+    return ["bridge.stp", "no"];
+}
+
+/* Activate what makes an interface, if that is new, and its new ports, and
+ * see that they get there.  Waiting for DHCP is good enough for the
+ * interface itself.
+ */
+async function activate(name: string, create: boolean, ports: string[]): Promise<void> {
+    const wanted = [...create ? [{ name, id: connectionId(name) }] : [], ...ports.map(p => ({ name: p, id: connectionId(name, p) }))];
+    for (const { id } of wanted)
+        await nmcli("--wait", "0", "connection", "up", "id", id);
+    for (let tries = 1; ; tries++) {
+        await sleep(1000);
+        const devices = await listNmDevices();
+        const late = wanted.filter(w => {
+            const device = devices.get(w.name);
+            return device?.connection?.id != w.id || device.state != ACTIVATED;
+        });
+        if (late.length == 0)
+            return;
+        if (tries < 5)
+            continue;
+        const failed = late.find(w => {
+            const device = devices.get(w.name);
+            return w.name != name || device?.connection?.id != w.id || device.state < PREPARE || device.state > ACTIVATED;
+        });
+        if (failed)
+            throw new Error(cockpit.format(_("NetworkManager could not set up $0. See its journal for details."), failed.name));
+        return;
+    }
+}
+
+async function addPorts(name: string, kind: string, ports: string[], persistence: Persistence): Promise<void> {
+    for (const port of ports) {
+        await addConnection("ethernet", connectionId(name, port), port, persistence,
+                            ["connection.autoconnect-priority", "999", "connection.controller", name, "connection.port-type", kind]);
+    }
+}
+
+/* Remove connections of this page.  NetworkManager then connects the ports
+ * again by itself, but only with a connection that is there and starts
+ * automatically.  The one that it makes up for a network card without any
+ * is not there after a boot as a port, so that has to be asked for.
+ */
+async function removeConnections(uuids: string[], ports: string[]): Promise<void> {
+    if (uuids.length > 0)
+        await nmcli("connection", "delete", ...uuids);
+    if (ports.length == 0)
+        return;
+    await sleep(2000);
+    const devices = await listNmDevices();
+    for (const port of ports.filter(p => devices.get(p)?.state == DISCONNECTED))
+        await nmcli("--wait", "0", "device", "connect", port).catch(ex => logDebug("no connection for", port, ex));
+}
+
+/* Make a bridge, a bond or a VLAN */
+export async function addNmLink(name: string, settings: LinkSettings, persistence: Persistence, create: NewLink): Promise<void> {
+    checkSettings(settings);
+    if (!validLinkName(name))
+        throw new Error(_("Not a valid interface name"));
+    if ((create.kind == "bond" && !BOND_MODES.includes(create.mode)) ||
+        (create.kind == "vlan" && !(Number.isInteger(create.id) && create.id >= 1 && create.id <= 4094)))
+        throw new Error(_("Not a valid interface setting"));
+
+    const { links } = await readNetwork();
+    if (links.some(l => l.name == name))
+        throw new Error(cockpit.format(_("The interface $0 already exists"), name));
+    const taken = (await listProfiles()).find(p => p.interface == name || p.id == connectionId(name));
+    if (taken)
+        throw new Error(cockpit.format(_("NetworkManager already has the connection \"$0\" for $1"), taken.id, name));
+    const ports = [...new Set(settings.ports)];
+    checkPorts(ports, links);
+    const parent = create.kind == "vlan" ? [create.parent.name] : [];
+    const clash = managerClash(parent, links, "NetworkManager");
+    if (clash)
+        throw new Error(clash);
+    const below = links.find(l => l.name == parent[0]);
+    if (persistence == "permanent" && below?.nm?.connection && madeWithNm(below) && isTemporary(below.nm.connection)) {
+        throw new Error(cockpit.format(
+            _("The settings of $0 are kept until the next boot only. Keep them permanently first, or add the VLAN until the next boot."),
+            below.name));
+    }
+
+    await withCheckpoint(devicePaths([...ports, ...parent], links), DELETE_NEW_CONNECTIONS, async () => {
+        await addConnection(create.kind, connectionId(name), name, persistence,
+                            [...nmcliNewLink(create), ...nmcliProperties(settings, { ipv4: "disabled", ipv6: "auto" }, create.kind)]);
+        await addPorts(name, create.kind, ports, persistence);
+        await activate(name, true, ports);
+    });
+}
+
+/* Remove an interface that addNmLink() made */
+export async function removeNmLink(link: Link): Promise<void> {
+    const connection = link.nm?.connection;
+    if (!connection || !madeWithNm(link))
+        throw new Error(cockpit.format(_("$0 was not created here"), link.name));
+    const profiles = await listProfiles();
+    const users = usersOf(profiles, link.name, connection.uuid);
+    if (users.length > 0) {
+        throw new Error(cockpit.format(_("These connections of NetworkManager need $0: $1. Remove them first."), link.name,
+                                       users.map(p => p.id).join(", ")));
+    }
+    const ports = portsMadeHere(profiles, link.name);
+    const names = ports.map(p => p.interface);
+    const { links } = await readNetwork();
+    await withCheckpoint(devicePaths([link.name, ...names], links), DELETE_NEW_CONNECTIONS,
+                         () => removeConnections([...ports.map(p => p.uuid), connection.uuid], names));
+}
+
+/* Change the settings of the connection on an interface, and have them
+ * take effect
+ */
+export async function saveNmLink(link: Link, settings: LinkSettings, persistence: Persistence): Promise<void> {
+    checkSettings(settings);
+    const connection = link.nm?.connection;
+    if (!link.nm || !connection)
+        throw new Error(cockpit.format(_("NetworkManager has no active connection on $0"), link.name));
+    const found = await readNmSettings(link, connection);
+    if (found.unsupported)
+        throw new Error(found.unsupported);
+    const properties = nmcliProperties(settings, found, connection.type);
+
+    // the ports, for a bridge or bond of this page only
+    const before = madeWithNm(link) ? portsMadeHere(await listProfiles(), link.name) : [];
+    const joining = madeWithNm(link) ? [...new Set(settings.ports)].filter(p => !before.some(b => b.interface == p)) : [];
+    const leaving = before.filter(b => !settings.ports.includes(b.interface));
+    const leavingNames = leaving.map(p => p.interface);
+    if (persistence == "transient" && leaving.some(p => !p.temporary))
+        throw new Error(_("Ports that were added permanently can only be removed permanently"));
+    const { links } = await readNetwork();
+    checkPorts(joining, links);
+    const changesPorts = joining.length > 0 || leaving.length > 0;
+
+    await withCheckpoint([link.nm.path, ...devicePaths([...joining, ...leavingNames], links)], changesPorts ? DELETE_NEW_CONNECTIONS : 0, async () => {
+        await nmcli("connection", "modify", ...persistence == "transient" ? ["--temporary"] : [], "uuid", connection.uuid, ...properties);
+        try {
+            await nmcli("device", "reapply", link.name);
+        } catch (ex) {
+            // not everything can be changed on a running connection
+            logDebug("reapply failed, activating again", ex);
+            await nmcli("connection", "up", "uuid", connection.uuid, "ifname", link.name);
+        }
+        // a bridge that is kept for good keeps its ports as well: saving any property writes them
+        if (persistence == "permanent") {
+            for (const port of before.filter(p => p.temporary && !leaving.includes(p)))
+                await nmcli("connection", "modify", "uuid", port.uuid, "connection.autoconnect", "yes");
+        }
+        await removeConnections(leaving.map(p => p.uuid), leavingNames);
+        await addPorts(link.name, connection.type, joining, persistence);
+        if (joining.length > 0)
+            await activate(link.name, false, joining);
+    });
 }

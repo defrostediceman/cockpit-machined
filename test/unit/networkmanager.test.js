@@ -4,12 +4,15 @@
  */
 
 import assert from 'node:assert/strict';
-import { describe, test } from 'node:test';
+import { afterEach, beforeEach, describe, mock, test } from 'node:test';
 
 import {
-    ipv4FromNumber, ipv6FromBytes, mtuSetting, nmcliProperties, nmRouteProblem, routeToNm, settingsFromNm,
+    addNmLink, ipv4FromNumber, ipv6FromBytes, madeWithNm, mtuSetting, nmcliNewLink, nmcliProperties, nmPortProblem, nmRouteProblem,
+    portsMadeHere, removeNmLink, routeToNm, saveNmLink, settingsFromNm, usersOf,
 } from '../../src/machinedApi/networkmanager.ts';
-import { customRules, linksFromIp, liveRoutes, managerOf } from '../../src/machinedApi/network.ts';
+import { customRules, defaultLinkSettings, linksFromIp, liveRoutes, managerClash, managerOf, newLinkManager } from '../../src/machinedApi/network.ts';
+
+const stub = globalThis.cockpitStub;
 
 const v = (t, value) => ({ t, v: value });
 const b64 = bytes => Buffer.from(bytes).toString("base64");
@@ -110,6 +113,8 @@ describe("the settings of a connection", () => {
         assert.equal(none.settings.method, "none");
         // no method is automatic, as for NetworkManager
         assert.equal(settingsFromNm(connection()).settings.dhcp, "yes");
+        // going from a fixed IPv4 address to DHCP asks for IPv4, not only for IPv6
+        assert.equal(settingsFromNm(connection({ ipv4: { method: "manual" }, ipv6: { method: "auto" } })).settings.dhcp, "ipv4");
     });
 
     test("addresses next to DHCP are lost, sharing is not for the dialog", () => {
@@ -118,6 +123,10 @@ describe("the settings of a connection", () => {
         assert.match(settingsFromNm(connection({ ipv4: { method: "shared" } })).unsupported, /shares/);
         assert.match(settingsFromNm(connection({ ipv4: { method: "link-local" } })).unsupported, /link-local/);
         assert.equal(settingsFromNm(connection({ ipv6: { method: "link-local" } })).unsupported, "");
+        // a port has no addresses of its own; one of a VRF does
+        const port = type => ({ connection: { "port-type": v("s", type), controller: v("s", "br0") } });
+        assert.match(settingsFromNm(port("bridge")).unsupported, /port of a bridge/);
+        assert.equal(settingsFromNm(port("vrf")).unsupported, "");
     });
 });
 
@@ -131,8 +140,9 @@ describe("what nmcli is asked to change", () => {
         assert.equal(manual6["ipv6.method"], "manual");
         assert.equal(manual6["ipv6.gateway"], "fd00::1");
         assert.equal(manual6["ipv4.gateway"], "");
-        // no MTU for a bridge: the dialog leaves it alone
-        assert.equal(manual6["802-3-ethernet.mtu"], undefined);
+        assert.equal(manual6["802-3-ethernet.mtu"], "0");
+        // the dialog leaves the MTU of others alone
+        assert.ok(!Object.keys(props(nmcliProperties(base, { ipv4: "auto", ipv6: "auto" }, "infiniband"))).some(k => k.endsWith(".mtu")));
 
         const dropped = props(nmcliProperties({ ...base, addresses: ["10.0.0.5/24"] }, { ipv4: "manual", ipv6: "manual" }, "802-3-ethernet"));
         assert.equal(dropped["ipv6.method"], "auto");
@@ -173,7 +183,8 @@ describe("what nmcli is asked to change", () => {
         assert.equal(routeToNm({ destination: "0.0.0.0/0", gateway: "", scope: "link", metric: "10" }), "0.0.0.0/0 10 scope=253");
         assert.match(nmRouteProblem({ destination: "10.0.0.0/8", gateway: "", table: "vpn" }), /number/);
         assert.equal(nmRouteProblem({ destination: "10.0.0.0/8", gateway: "", table: "112" }), "");
-        assert.equal(mtuSetting("vlan"), null);
+        assert.equal(mtuSetting("vlan"), "802-3-ethernet");
+        assert.equal(mtuSetting("infiniband"), null);
     });
 });
 
@@ -216,7 +227,7 @@ describe("without systemd-networkd", () => {
     test("who manages a link", () => {
         const link = linksFromIp(JSON.stringify([{ ifindex: 2, ifname: "eth0" }]))[0];
         assert.equal(managerOf({ ...link, managed: true }), "networkd");
-        const connection = { path: "/c/1", uuid: "u", id: "Wired", type: "802-3-ethernet", file: "", unsaved: false };
+        const connection = { path: "/c/1", uuid: "u", id: "Wired", type: "802-3-ethernet", file: "", unsaved: false, external: false };
         assert.equal(managerOf({ ...link, nm: { path: "/d/2", managed: true, state: 100, connection } }), "NetworkManager");
         assert.equal(managerOf({ ...link, nm: { path: "/d/2", managed: true, state: 30, connection: null } }), "");
         assert.equal(managerOf({ ...link, nm: { path: "/d/2", managed: false, state: 10, connection } }), "");
@@ -253,5 +264,222 @@ describe("without systemd-networkd", () => {
             { family: "IPv4", priority: 100, from: "192.0.2.12", to: "203.0.113.0/24", iif: "", oif: "", table: "112", more: "proto static" },
             { family: "IPv4", priority: 200, from: "", to: "", iif: "wg0", oif: "", table: "51820", more: "fwmark 0x1/0xff" },
         ]);
+    });
+});
+
+describe("bridges, bonds and VLANs", () => {
+    const nmLink = (index, name, id, more = {}) => ({
+        ...linksFromIp(JSON.stringify([{ ifindex: index, ifname: name, link_type: "ether" }]))[0],
+        nm: { path: "/d/" + index, managed: true, state: 100, connection: id ? { path: "/c/" + index, uuid: "u" + index, id, type: "", file: "/etc/x", unsaved: false, external: false } : null },
+        ...more,
+    });
+    const profile = (id, more = {}) => ({ uuid: id, id, interface: "", controller: "", parent: "", temporary: false, ...more });
+
+    test("which manager gets a new interface", () => {
+        const both = { networkd: true, networkManager: true };
+        const viaNm = nmLink(2, "eth0", "Wired");
+        const viaNetworkd = nmLink(3, "eth1", "", { managed: true });
+        assert.equal(newLinkManager([viaNm], { networkd: false, networkManager: true }), "NetworkManager");
+        assert.equal(newLinkManager([viaNetworkd], { networkd: true, networkManager: false }), "networkd");
+        assert.equal(newLinkManager([viaNm], both), "NetworkManager");
+        assert.equal(newLinkManager([viaNm, viaNetworkd], both), "networkd");
+        assert.equal(newLinkManager([], both), "networkd");
+        // a bridge says nothing about who has the network cards
+        assert.equal(newLinkManager([viaNm, { ...viaNetworkd, kind: "bridge" }], both), "NetworkManager");
+    });
+
+    test("ports and parents have the same manager", () => {
+        const links = [nmLink(2, "eth0", "Wired"), nmLink(3, "eth1", "", { managed: true }), nmLink(4, "eth2", "")];
+        assert.match(managerClash(["eth0"], links, "networkd"), /eth0 is managed by NetworkManager.*systemd-networkd/);
+        assert.match(managerClash(["eth1"], links, "NetworkManager"), /eth1 is managed by systemd-networkd/);
+        assert.equal(managerClash(["eth0", "eth2", "none"], links, "NetworkManager"), "");
+        assert.equal(managerClash(["eth2"], links, "networkd"), "");
+    });
+
+    test("what can be a port", () => {
+        const links = [
+            nmLink(2, "eth0", "Wired"), nmLink(3, "eth1", "", { managed: true }), nmLink(4, "eth2", "Wired 2", { master: 9 }),
+            nmLink(5, "vlan5", "vlan5", { kind: "vlan" }), nmLink(6, "wlan0", "home", { type: "wlan" }),
+            nmLink(7, "ve-c", "", { kind: "veth", nm: { path: "/d/7", managed: false, state: 10, connection: null } }),
+        ];
+        assert.equal(nmPortProblem("eth0", links), "");
+        assert.match(nmPortProblem("eth1", links), /systemd-networkd/);
+        assert.match(nmPortProblem("eth2", links), /another bridge or bond/);
+        assert.match(nmPortProblem("vlan5", links), /Ethernet/);
+        assert.match(nmPortProblem("wlan0", links), /Ethernet/);
+        assert.match(nmPortProblem("ve-c", links), /leave ve-c alone/);
+        const foreign = nmLink(8, "eth3", "eth3");
+        foreign.nm.connection.external = true;
+        assert.match(nmPortProblem("eth3", [foreign]), /other software/);
+        assert.equal(managerClash(["eth3"], [foreign], "networkd"), "");
+        assert.match(nmPortProblem("vt-*", links), /full name/);
+        assert.match(nmPortProblem("eth9", links), /no interface/);
+    });
+
+    test("connections of this page and of others", () => {
+        assert.ok(madeWithNm(nmLink(2, "br0", "cockpit-br0", { kind: "bridge" })));
+        assert.ok(!madeWithNm(nmLink(2, "virbr0", "virbr0", { kind: "bridge" })));
+        assert.ok(!madeWithNm(nmLink(2, "eth0", "cockpit-eth0")));
+        const port = profile("cockpit-br0-eth0", { interface: "eth0", controller: "br0" });
+        const foreign = profile("mine", { interface: "eth1", controller: "br0" });
+        const vlan = profile("cockpit-v10", { interface: "v10", parent: "br0" });
+        const byUuid = profile("other", { controller: "uuid-br0" });
+        const all = [profile("cockpit-br0", { uuid: "uuid-br0", interface: "br0" }), port, foreign, vlan, byUuid, profile("Wired")];
+        assert.deepEqual(portsMadeHere(all, "br0"), [port]);
+        assert.deepEqual(usersOf(all, "br0", "uuid-br0"), [foreign, vlan, byUuid]);
+        assert.deepEqual(usersOf(all, "br1", "uuid-br1"), []);
+    });
+
+    test("what makes them", () => {
+        assert.deepEqual(nmcliNewLink({ kind: "bridge" }), ["bridge.stp", "no"]);
+        assert.deepEqual(nmcliNewLink({ kind: "bond", mode: "802.3ad" }), ["bond.options", "mode=802.3ad,miimon=1000"]);
+        assert.deepEqual(nmcliNewLink({ kind: "vlan", id: 10, parent: nmLink(2, "eth0", "Wired") }), ["vlan.parent", "eth0", "vlan.id", "10"]);
+    });
+
+    /* A host with NetworkManager alone.  nmcli changes what the calls on D-Bus give. */
+    describe("on the host", () => {
+        const PATH = "/org/freedesktop/NetworkManager";
+        const s = value => v("s", value);
+        let connections;
+        let devices;
+        let failing;
+
+        const add = (id, name, more = {}) => {
+            connections["/c/" + id] = { connection: { id: s(id), uuid: s("uuid-" + id), "interface-name": s(name), ...more.connection }, ...more.sections };
+        };
+        const addDevice = (name, id) => { devices[name] = { id, state: id ? 100 : 30 } };
+
+        beforeEach(() => {
+            stub.reset();
+            mock.method(globalThis, "setTimeout", callback => setImmediate(callback));
+            connections = {};
+            devices = {};
+            failing = "";
+            add("Wired", "eth0");
+            addDevice("eth0", "Wired");
+            stub.onSpawn(argv => {
+                const command = argv.join(" ");
+                if (failing && command.includes(failing))
+                    return stub.fail({ exit_status: 4, message: "no" });
+                if (command.includes("is-active"))
+                    return command.includes("networkd") ? stub.fail({ exit_status: 3 }) : "";
+                if (argv[0] == "ip") {
+                    return JSON.stringify(Object.keys(devices).map((name, i) => ({
+                        ifindex: i + 1, ifname: name, link_type: "ether", ...name == "br0" ? { linkinfo: { info_kind: "bridge" } } : {},
+                    })));
+                }
+                const after = word => argv[argv.indexOf(word) + 1];
+                if (command.includes("connection add"))
+                    add(after("con-name"), after("ifname"), argv.includes("connection.controller") ? { connection: { controller: s(after("connection.controller")) } } : {});
+                if (command.includes("connection up id"))
+                    addDevice(connections["/c/" + after("id")].connection["interface-name"].v, after("id"));
+                if (command.includes("connection delete")) {
+                    for (const id of argv.slice(3).map(uuid => uuid.replace("uuid-", ""))) {
+                        const name = connections["/c/" + id].connection["interface-name"].v;
+                        delete connections["/c/" + id];
+                        addDevice(name, null);
+                        if (name == "br0")
+                            delete devices.br0;
+                    }
+                }
+                return undefined;
+            });
+            stub.onCall((path, _iface, method, args) => {
+                if (method == "GetDevices")
+                    return [Object.keys(devices).map(name => "/d/" + name)];
+                if (method == "ListConnections")
+                    return [Object.keys(connections)];
+                if (method == "GetSettings")
+                    return [connections[path]];
+                if (method == "CheckpointCreate")
+                    return [PATH + "/Checkpoint/1"];
+                if (method != "GetAll")
+                    return [];
+                const name = path.split("/").pop();
+                if (args[0].endsWith(".Device"))
+                    return [{ Interface: s(name), Managed: v("b", true), State: v("u", devices[name].state), DeviceType: v("u", 1), ActiveConnection: s(devices[name].id ? "/a/" + devices[name].id : "/") }];
+                if (args[0].endsWith(".Active"))
+                    return [{ Connection: s("/c/" + name), Id: s(name), Uuid: s("uuid-" + name), Type: s(name == "cockpit-br0" ? "bridge" : "802-3-ethernet") }];
+                return [{ Filename: s(`/etc/NetworkManager/system-connections/${name}.nmconnection`), Unsaved: v("b", false) }];
+            });
+        });
+        afterEach(() => mock.restoreAll());
+
+        const settings = { ...defaultLinkSettings(), addresses: ["192.0.2.5/24"], ports: ["eth0"] };
+        const nmcli = () => stub.spawns.map(c => c.argv).filter(a => a[0] == "nmcli")
+                .map(a => a.slice(1).join(" "));
+        const checkpoints = () => stub.calls.filter(c => c.method?.startsWith("Checkpoint")).map(c => [c.method, ...c.args]);
+        const current = name => {
+            const id = devices[name].id;
+            return nmLink(1, name, id, {
+                kind: name == "br0" ? "bridge" : "",
+                nm: { path: "/d/" + name, managed: true, state: 100, connection: { path: "/c/" + id, uuid: "uuid-" + id, id, type: "bridge", file: "/etc/x", unsaved: false, external: false } },
+            });
+        };
+
+        test("a bridge takes a port with a connection of its own, and gives it back", async () => {
+            await addNmLink("br0", settings, "transient", { kind: "bridge" });
+            const [bridge, port, ...up] = nmcli();
+            assert.match(bridge, /^connection add type bridge con-name cockpit-br0 ifname br0 save no bridge.stp no ipv4.addresses 192.0.2.5\/24 .*ipv6.method auto/);
+            assert.equal(port, "connection add type ethernet con-name cockpit-br0-eth0 ifname eth0 save no " +
+                "connection.autoconnect-priority 999 connection.controller br0 connection.port-type bridge");
+            assert.deepEqual(up, ["--wait 0 connection up id cockpit-br0", "--wait 0 connection up id cockpit-br0-eth0"]);
+            // the undo knows the port, and that what is new has to go
+            assert.deepEqual(checkpoints(), [["CheckpointCreate", ["/d/eth0"], 30, 2], ["CheckpointDestroy", PATH + "/Checkpoint/1"]]);
+            assert.ok(connections["/c/Wired"]);
+
+            stub.spawns = [];
+            await removeNmLink(current("br0"));
+            assert.deepEqual(nmcli(), ["connection delete uuid-cockpit-br0-eth0 uuid-cockpit-br0", "--wait 0 device connect eth0"]);
+            assert.deepEqual(Object.keys(connections), ["/c/Wired"]);
+        });
+
+        test("a failure is undone at once", async () => {
+            failing = "connection up id cockpit-br0-eth0";
+            await assert.rejects(addNmLink("br0", settings, "permanent", { kind: "bridge" }), /no/);
+            assert.deepEqual(checkpoints().map(c => c[0]), ["CheckpointCreate", "CheckpointRollback"]);
+        });
+
+        test("the ports of a bridge change", async () => {
+            addDevice("eth1", null);
+            await addNmLink("br0", settings, "permanent", { kind: "bridge" });
+            await assert.rejects(saveNmLink(current("br0"), { ...settings, ports: ["eth1"] }, "transient"), /only be removed permanently/);
+            stub.spawns = [];
+            await saveNmLink(current("br0"), { ...settings, ports: ["eth1"] }, "permanent");
+            assert.deepEqual(nmcli().filter(c => !/ (modify|reapply) /.test(c))
+                    .map(c => c.split(" save")[0]), [
+                "connection delete uuid-cockpit-br0-eth0",
+                "--wait 0 device connect eth0",
+                "connection add type ethernet con-name cockpit-br0-eth1 ifname eth1",
+                "--wait 0 connection up id cockpit-br0-eth1",
+            ]);
+        });
+
+        test("nothing is changed for what cannot be", async () => {
+            const refused = (name, change, create, message) =>
+                assert.rejects(addNmLink(name, { ...settings, ...change }, "permanent", create), message);
+            await refused("br 0", {}, { kind: "bridge" }, /interface name/);
+            await refused("-x", {}, { kind: "bridge" }, /interface name/);
+            await refused("eth0", {}, { kind: "bridge" }, /already exists/);
+            await refused("br0", { ports: ["eth7"] }, { kind: "bridge" }, /no interface/);
+            await refused("bond0", {}, { kind: "bond", mode: "x,primary=eth0" }, /interface setting/);
+            await refused("v0", { ports: [] }, { kind: "vlan", id: 5000, parent: current("eth0") }, /interface setting/);
+            add("mine", "br0");
+            await refused("br0", {}, { kind: "bridge" }, /already has the connection "mine"/);
+            await assert.rejects(removeNmLink(current("eth0")), /not created here/);
+            assert.deepEqual(nmcli(), []);
+            assert.deepEqual(checkpoints(), []);
+        });
+
+        test("a bridge that others need stays", async () => {
+            await addNmLink("br0", settings, "permanent", { kind: "bridge" });
+            add("cockpit-v10", "v10", { sections: { vlan: { parent: s("br0") } } });
+            stub.spawns = [];
+            await assert.rejects(removeNmLink(current("br0")), /need br0: cockpit-v10/);
+            delete connections["/c/cockpit-v10"];
+            add("mv0", "mv0", { sections: { macvlan: { parent: s("br0") } } });
+            await assert.rejects(removeNmLink(current("br0")), /need br0: mv0/);
+            assert.deepEqual(nmcli(), []);
+        });
     });
 });

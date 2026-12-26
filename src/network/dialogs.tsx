@@ -2,8 +2,8 @@
  * SPDX-License-Identifier: LGPL-2.1-or-later
  */
 
-/* Dialogs that change the configuration of systemd-networkd, and the
- * settings of interfaces that NetworkManager configures
+/* Dialogs that change the network with systemd-networkd or NetworkManager,
+ * and the configuration files of systemd-networkd
  */
 
 import React, { useEffect, useRef, useState } from 'react';
@@ -23,16 +23,18 @@ import { FormHelper } from 'cockpit-components-form-helper.jsx';
 import { ModalError } from 'cockpit-components-inline-notification.jsx';
 import { useDialogs } from 'dialogs.jsx';
 
-import { PersistenceGroup } from '../shared/keep';
+import { PersistenceGroup, words } from '../shared/keep';
 
 import { errorMessage } from '../helpers';
 import {
-    type AddressMethod, type Dhcp, type FoundRoutes, type FoundSettings, type Link, type LinkSettings, type NewLink, type Persistence, type Route,
+    type AddressMethod, type Dhcp, type FoundRoutes, type FoundSettings, type Link, type LinkSettings, type Manager, type NewLink, type Persistence, type Route,
     BOND_MODES,
-    fileInTheWay, keepRouteExtras, managerOf, parseRouteList, readDropinRoutes, routesHint, routesToAdd, saveDropinRoutes, validRoute, filePath, findFile, formatRouteList, isNetplan, isWritable, linkUsers, madeHere, matchUnclear, networkManagerRuns,
+    fileInTheWay, keepRouteExtras, managerOf, parseRouteList, readDropinRoutes, routesHint, routesToAdd, saveDropinRoutes, validRoute, filePath, findFile, formatRouteList, isNetplan, isWritable, linkUsers, madeHere, managerClash, managerTitle, matchUnclear, networkManagerRuns, newLinkManager,
     persistenceOf, readFile, readLinkForm, readLinkSettings, relativePath, removeLink, saveFile, saveLink,
 } from '../machinedApi/network';
-import { type NmFound, fromImage, mtuSetting, readNmSettings, saveNmLink } from '../machinedApi/networkmanager';
+import {
+    type NmFound, addNmLink, fromImage, madeWithNm, mtuSetting, readNmSettings, removeNmLink, saveNmLink
+} from '../machinedApi/networkmanager';
 
 const _ = cockpit.gettext;
 
@@ -86,9 +88,9 @@ const title = (kind: NewKind) => ({ bridge: _("Add bridge"), bond: _("Add bond")
 
 /* The settings of an interface, or with "kind", of a new one to make */
 export const LinkDialog = ({
-    link, kind, links, onDone
+    link, kind, links, managers, onDone
 }: {
-    link?: Link, kind?: NewKind, links: Link[], onDone: () => void
+    link?: Link, kind?: NewKind, links: Link[], managers: { networkd: boolean, networkManager: boolean }, onDone: () => void
 }) => {
     const { inProgress, error, apply, close, closable } = useApply();
     const create = !link;
@@ -117,9 +119,10 @@ export const LinkDialog = ({
     const [found, setFound] = useState<FoundSettings | null>(null);
     const [loading, setLoading] = useState(!create);
     const [nmRuns, setNmRuns] = useState(false);
+    const [manager, setManager] = useState<Manager>(link ? managerOf(link) : newLinkManager(links, managers));
+    const viaNm = manager == "NetworkManager";
     // what NetworkManager has, for an interface that it configures
-    const viaNm = !!link && managerOf(link) == "NetworkManager";
-    const nmConnection = viaNm ? link.nm?.connection ?? null : null;
+    const nmConnection = viaNm ? link?.nm?.connection ?? null : null;
     const [nmFound, setNmFound] = useState<NmFound | null>(null);
     const [readRoutes, setReadRoutes] = useState<Route[]>([]);
     const [readError, setReadError] = useState<string | null>(null);
@@ -127,14 +130,14 @@ export const LinkDialog = ({
     const inTheWay = link && !viaNm ? fileInTheWay(link, "transient") || fileInTheWay(link, "permanent") : "";
     const [dropin, setDropin] = useState<FoundRoutes | null>(null);
     const viaDropin = !!inTheWay && !isNetplan(inTheWay) && !!dropin && !dropin.shared;
-    const hasPorts = !viaNm && !viaDropin && (what == "bridge" || what == "bond");
+    const hasPorts = !viaDropin && (what == "bridge" || what == "bond") && (create || !viaNm || madeWithNm(link));
 
     useEffect(() => {
         networkManagerRuns().then(setNmRuns);
         if (!link)
             return;
         const read = nmConnection
-            ? readNmSettings(nmConnection).then(nm => {
+            ? readNmSettings(link, nmConnection).then(nm => {
                 setNmFound(nm);
                 return { settings: nm.settings, persistence: nm.persistence, file: "", ours: false, lost: [] } as FoundSettings;
             })
@@ -180,7 +183,7 @@ export const LinkDialog = ({
     else if (link && !loading && !viaDropin)
         blocked = fileInTheWay(link, persistence);
 
-    const form = { name, vlanId, method, dhcp, addresses, gateway, dns, mtu, dhcpServer, nat, ports, vlanAware, vlans, vlanLines: found?.settings.vlanLines, routes };
+    const form = { name, vlanId, method, dhcp, addresses, gateway, dns, mtu, dhcpServer: dhcpServer && !viaNm, nat: nat && !viaNm, ports, vlanAware: vlanAware && !viaNm, vlans, vlanLines: found?.settings.vlanLines, routes };
     /* The routes for a drop-in, when they are all that is changed for an
      * interface with a file of someone else; or else null
      */
@@ -212,7 +215,12 @@ export const LinkDialog = ({
         if (!settings)
             return;
         apply(async () => {
-            if (viaNm) {
+            // a port that is there already is not looked at again
+            const joining = kind == "vlan" ? [parent] : settings.ports.filter(p => !links.some(l => l.name == p && l.master == link?.index));
+            const clash = managerClash(joining, links, viaNm ? "NetworkManager" : "networkd");
+            if (clash)
+                throw new Error(clash);
+            if (viaNm && link) {
                 await saveNmLink(link, settings, persistence);
                 onDone();
                 return;
@@ -234,7 +242,10 @@ export const LinkDialog = ({
             } else if (kind == "bridge") {
                 make = { kind };
             }
-            await saveLink(create ? name : link.name, settings, persistence, make, what);
+            if (viaNm && make)
+                await addNmLink(name, settings, persistence, make);
+            else
+                await saveLink(create ? name : link.name, settings, persistence, make, what);
             onDone();
         });
     }
@@ -242,10 +253,16 @@ export const LinkDialog = ({
     const validated = (field: string) => errors[field] ? "error" as const : "default" as const;
     const foreign = !!link && !viaNm && !link.managed && !link.kind;
     const madeElsewhere = !!link && !viaNm && !link.managed && !!link.kind;
-    const showMtu = !viaDropin && (!viaNm || !!(nmConnection && mtuSetting(nmConnection.type)));
+    const showMtu = !viaDropin && (!nmConnection || !!mtuSetting(nmConnection.type));
+    // a port has no addresses of its own any more
+    const losing = hasPorts
+        ? links.filter(l => words(ports).includes(l.name) && l.addresses.some(a => a.scope != "link" && a.scope != "host")).map(l => l.name)
+        : [];
     const nmKeepHelp = persistence == "permanent"
         ? _("Saved in the connection of NetworkManager. If the change cuts the connection to this host, NetworkManager undoes it after 30 seconds.")
-        : _("Kept by NetworkManager until the next boot, the connection itself stays as it is. If the change cuts the connection to this host, NetworkManager undoes it after 30 seconds.");
+        : create
+            ? _("Kept by NetworkManager until the next boot. If the change cuts the connection to this host, NetworkManager undoes it after 30 seconds.")
+            : _("Kept by NetworkManager until the next boot, the connection itself stays as it is. If the change cuts the connection to this host, NetworkManager undoes it after 30 seconds.");
     const keepHelp = viaNm ? { helperText: nmKeepHelp } : {};
 
     return (
@@ -313,6 +330,12 @@ export const LinkDialog = ({
                                        onChange={(_event, value) => setName(value)} />
                             <FormHelper helperTextInvalid={errors.name} />
                         </FormGroup>}
+                    {create && managers.networkd && managers.networkManager &&
+                        <FormGroup label={_("Managed by")} fieldId={id + "-manager"}>
+                            <FormSelect id={id + "-manager"} value={manager} onChange={(_event, value) => setManager(value as Manager)}>
+                                {(["networkd", "NetworkManager"] as const).map(m => <FormSelectOption key={m} value={m} label={managerTitle(m)} />)}
+                            </FormSelect>
+                        </FormGroup>}
                     {kind == "vlan" &&
                         <>
                             <FormGroup label={_("Parent interface")} fieldId={id + "-parent"}>
@@ -361,7 +384,7 @@ export const LinkDialog = ({
                             <TextInput id={id + "-dns"} value={dns} validated={validated("dns")}
                                        onChange={(_event, value) => setDns(value)} />
                             <FormHelper helperTextInvalid={errors.dns}
-                                        helperText={method == "manual" && dhcpServer &&
+                                        helperText={method == "manual" && form.dhcpServer &&
                                             _("They are handed out with DHCP as well. Without any, the clients get the DNS servers that this host uses.")} />
                         </FormGroup>}
                         {method == "manual" && !viaNm &&
@@ -382,20 +405,25 @@ export const LinkDialog = ({
                         </FormGroup>}
                     {hasPorts &&
                         <FormGroup label={_("Ports")} fieldId={id + "-ports"}>
-                            <TextInput id={id + "-ports"} value={ports} placeholder="vt-* ve-*" validated={validated("ports")}
+                            <TextInput id={id + "-ports"} value={ports} placeholder={viaNm ? "enp1s0" : "vt-* ve-*"} validated={validated("ports")}
                                        onChange={(_event, value) => setPorts(value)} />
                             <FormHelper helperTextInvalid={errors.ports}
                                         helperText={what == "bond"
                                             ? _("Names of the interfaces that make up the bond. For the firewall their traffic is that of the bond: a rule has to name the bond, not its ports.")
-                                            : _("Names of the interfaces to attach to the bridge. A * at the end matches the rest of a name: vt-* are virtual machines, ve-* containers. For the firewall their traffic is that of the bridge: a rule has to name the bridge, not its ports.")} />
+                                            : viaNm
+                                                ? _("Names of the interfaces to attach to the bridge. Virtual machines can only join bridges that systemd-networkd manages. For the firewall their traffic is that of the bridge: a rule has to name the bridge, not its ports.")
+                                                : _("Names of the interfaces to attach to the bridge. A * at the end matches the rest of a name: vt-* are virtual machines, ve-* containers. For the firewall their traffic is that of the bridge: a rule has to name the bridge, not its ports.")} />
+                            {losing.length > 0 &&
+                                <Alert isInline isPlain variant="warning" id={id + "-ports-addresses"}
+                                       title={cockpit.format(_("As a port, $0 loses its addresses. If this is how you reach the host, give that address, and the gateway, to the bridge or bond instead."), losing.join(", "))} />}
                         </FormGroup>}
-                    {hasPorts && what == "bridge" && (create || madeHere(link)) &&
+                    {hasPorts && !viaNm && what == "bridge" && (create || madeHere(link)) &&
                         <FormGroup label={_("VLANs")} fieldId={id + "-vlan-aware"} hasNoPaddingTop>
                             <Checkbox id={id + "-vlan-aware"} label={_("Keep VLANs apart")}
                                       description={_("Each virtual machine can be put on a VLAN of its own. Traffic without a tag is VLAN 1.")}
                                       isChecked={vlanAware} onChange={(_event, checked) => setVlanAware(checked)} />
                         </FormGroup>}
-                    {hasPorts && what == "bridge" && vlanAware &&
+                    {hasPorts && !viaNm && what == "bridge" && vlanAware &&
                         <FormGroup label={_("Tagged VLANs")} fieldId={id + "-vlans"}>
                             <TextInput id={id + "-vlans"} value={vlans} placeholder="10 20-29" validated={validated("vlans")}
                                        onChange={(_event, value) => setVlans(value)} />
@@ -425,7 +453,8 @@ export const LinkDialog = ({
 /* Take away what this page configured for an interface */
 export const RemoveLinkDialog = ({ link, links, onDone }: { link: Link, links: Link[], onDone: () => void }) => {
     const { inProgress, error, apply, close, closable } = useApply();
-    const made = madeHere(link);
+    const viaNm = madeWithNm(link);
+    const made = viaNm || madeHere(link);
     // what uses an interface that goes away: its ports, and the containers on a bridge
     const [users, setUsers] = useState<{ ports: string[], containers: string[] } | null>(made ? null : { ports: [], containers: [] });
 
@@ -451,6 +480,10 @@ export const RemoveLinkDialog = ({ link, links, onDone }: { link: Link, links: L
                 {made
                     ? _("The interface and its configuration are removed. What is attached to it loses its network.")
                     : _("The configuration created here is removed. The interface itself is kept.")}
+                {viaNm && link.kind != "vlan" &&
+                    <p id="network-remove-dialog-nm">
+                        {_("NetworkManager connects its ports again with the connections that they had before. A port without one gets its addresses with DHCP.")}
+                    </p>}
                 {users && users.ports.length > 0 &&
                     <p id="network-remove-dialog-ports">
                         {cockpit.format(_("Currently attached: $0"), users.ports.join(", "))}
@@ -458,7 +491,7 @@ export const RemoveLinkDialog = ({ link, links, onDone }: { link: Link, links: L
             </ModalBody>
             <ModalFooter>
                 <Button variant="danger" id="network-remove-dialog-apply" isDisabled={inProgress || !users} isLoading={inProgress}
-                        onClick={() => apply(async () => { await removeLink(link); onDone() })}>
+                        onClick={() => apply(async () => { await (viaNm ? removeNmLink(link) : removeLink(link)); onDone() })}>
                     {made ? _("Delete") : _("Remove")}
                 </Button>
                 <Button variant="link" isDisabled={inProgress} onClick={close}>{_("Cancel")}</Button>
