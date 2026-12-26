@@ -47,4 +47,6 @@ export async function remove(page, f, n) {
     await f.click(K + '-delete-delete-confirm');
     await f.locator('#import-existing-vm').waitFor({ timeout: 60000 });
     await f.locator(K + '-state').waitFor({ state: 'detached', timeout: 60000 });
+    // it leaves the list with its image, and the page then deletes what belongs to it
+    await page.waitForTimeout(3000);
 }
