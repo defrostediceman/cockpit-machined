@@ -16,7 +16,7 @@
 import cockpit from 'cockpit';
 
 import type { Machine } from '../types';
-import { errorName, logDebug } from '../helpers';
+import { addressToVerify, errorName, logDebug } from '../helpers';
 import { call, machined } from './client';
 import { PREVIOUS, runContainerUpdate } from './containerupdates';
 import { listBridges, machineStart, machineTerminate, setAutostart, validBridgeName as validBridge } from './engine';
@@ -916,7 +916,7 @@ export async function startDownload(source: string, name: string, verify: ImageV
         // The server of an archive may have a settings file next to it.
         // Nothing here needs it, and nothing shall depend on what it says.
         ...(url ? ["--settings=no"] : []),
-        "--verify=" + (url ? verify : "no"), url ? "tar" : "oci", "--", source, name];
+        "--verify=" + (url ? verify : "no"), url ? "tar" : "oci", "--", url ? addressToVerify(source, verify) : source, name];
     const unit = `cockpit-machined-download-${name}-${Date.now()}.scope`;
     try {
         await cockpit.spawn(["sh", "-ec", START_DOWNLOAD, "sh", name, source, unit,
