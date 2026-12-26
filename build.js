@@ -121,7 +121,7 @@ function watch_dirs(dir, on_change) {
 const context = await esbuild.context({
     ...!production ? { sourcemap: "linked" } : {},
     bundle: true,
-    entryPoints: [`${srcdir}/src/index.js`, `${srcdir}/src/containers.js`, `${srcdir}/src/network.js`, `${srcdir}/src/extensions/extensions.js`, `${srcdir}/src/units.js`, `${srcdir}/src/system-image/system-image.js`, `${srcdir}/src/nftables/nftables.js`],
+    entryPoints: [`${srcdir}/src/index.js`, `${srcdir}/src/containers.js`, `${srcdir}/src/network.js`, `${srcdir}/src/extensions/extensions.js`, `${srcdir}/src/units.js`, `${srcdir}/src/backups.js`, `${srcdir}/src/system-image/system-image.js`, `${srcdir}/src/nftables/nftables.js`],
     // Allow external font files which live in ../../static/fonts
     external: ['*.woff', '*.woff2', '*.jpg', '*.svg', '../../assets*'],
     // Move all legal comments to a .LEGAL.txt file
@@ -150,6 +150,7 @@ const context = await esbuild.context({
                         fs.copyFileSync(`${srcdir}/src/containers.html`, `${outdir}/containers.html`);
                         fs.copyFileSync(`${srcdir}/src/network.html`, `${outdir}/network.html`);
                         fs.copyFileSync(`${srcdir}/src/units.html`, `${outdir}/units.html`);
+                        fs.copyFileSync(`${srcdir}/src/backups.html`, `${outdir}/backups.html`);
                     }
                 });
             }

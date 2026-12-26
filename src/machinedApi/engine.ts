@@ -1220,7 +1220,7 @@ export interface VmConfig {
 }
 
 /* Where QEMU listens; only root can get there */
-const vmSocket = (name: string, what: "vnc" | "serial") => `/run/cockpit-vm-${name}/${what}`;
+const vmSocket = (name: string, what: "vnc" | "serial" | "qmp") => `/run/cockpit-vm-${name}/${what}`;
 
 // eslint-disable-next-line no-control-regex
 const hasControlCharacters = (text: string) => /[\x00-\x1f\x7f]/.test(text);
@@ -1312,6 +1312,8 @@ export function vmDropin(name: string, argv: string[], { mac, cards }: ReturnTyp
         "-device qemu-xhci,id=cockpit-usb -device usb-tablet,bus=cockpit-usb.0",
         `-chardev socket,id=cockpit-serial,path=${vmSocket(name, "serial")},server=on,wait=off`,
         "-device virtio-serial-pci,id=cockpit-vs -device virtconsole,bus=cockpit-vs.0,chardev=cockpit-serial",
+        // for backups, which let QEMU show them the disks as they were at one moment, as files of FUSE
+        `-qmp unix:${vmSocket(name, "qmp")},server=on,wait=off`,
         ...cardArgs(cards, id => vmTapName(name, id)),
     ];
 
@@ -1337,6 +1339,7 @@ export function vmDropin(name: string, argv: string[], { mac, cards }: ReturnTyp
         "RuntimeDirectoryMode=0700",
         `Environment="SYSTEMD_VMSPAWN_QEMU_EXTRA=${qemu.join(" ")}"`,
         ...(mac ? [macSetting(mac)] : []),
+        "DeviceAllow=/dev/fuse rw",
         ...devices.map(path => `DeviceAllow=${quoteWord(path, false)} rw`),
         ...readOnly.map(path => `ReadOnlyPaths=${quoteWord(path, false)}`),
         ...writeable.map(path => `ReadWritePaths=${quoteWord(path, false)}`),

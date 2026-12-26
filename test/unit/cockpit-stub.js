@@ -6,7 +6,7 @@
  *
  *   cockpitStub.reset()                 forget the answers and the records below
  *   cockpitStub.onSpawn((argv, options) => reply)
- *       reply is what the command prints, or cockpitStub.fail({ exit_status, message, problem })
+ *       reply is what the command prints, or cockpitStub.fail({ exit_status, message, problem, output })
  *       for a command that fails, or a promise of either.  undefined leaves it to
  *       the handler that was given before; with none left the command prints nothing.
  *   cockpitStub.files[path] = "content" what cockpit.file(path).read() gives; null when it is not set
@@ -15,7 +15,7 @@
  *       what a D-Bus call gives, as the list of its values, or a failure as above
  *   cockpitStub.user = { id, name, ... }             who cockpit.user() gives; root after a reset
  *
- *   cockpitStub.spawns     [{ argv, options }] in the order of the calls
+ *   cockpitStub.spawns     [{ argv, options, input }] in the order of the calls
  *   cockpitStub.calls      the same, { method, args } of D-Bus calls, and { file, op: "read" | "replace" | "modify" | "watch" | "close", content }
  *   cockpitStub.replaced   { path: content } of what was written with replace()
  */
@@ -38,9 +38,9 @@ let readHandlers = [];
 let callHandlers = [];
 
 /* An error as cockpit.spawn() and cockpit.file() give them */
-function fail({ exit_status = null, message, problem = null, exit_signal = null } = {}) {
+function fail({ exit_status = null, message, problem = null, exit_signal = null, output = "" } = {}) {
     const error = new Error(message ?? (problem ?? `exited with code ${exit_status}`));
-    Object.assign(error, { problem, exit_status, exit_signal });
+    Object.assign(error, { problem, exit_status, exit_signal, output });
     return error;
 }
 
@@ -55,8 +55,9 @@ function answer(handlers, ...args) {
 
 /* cockpit.spawn() gives a promise that also has stream(), input() and close() */
 function spawn(argv, options = {}) {
-    stub.spawns.push({ argv, options });
-    stub.calls.push({ argv, options });
+    const call = { argv, options };
+    stub.spawns.push(call);
+    stub.calls.push(call);
     const promise = Promise.resolve()
             .then(() => answer(spawnHandlers, argv, options))
             .then(reply => {
@@ -65,7 +66,9 @@ function spawn(argv, options = {}) {
                 return reply ?? "";
             });
     promise.stream = () => promise;
-    promise.input = () => promise;
+    promise.input = data => { call.input = data; return promise };
+    promise.done = callback => { promise.then(callback, () => null); return promise };
+    promise.fail = callback => { promise.catch(ex => callback(ex, ex.output)); return promise };
     promise.close = () => {};
     return promise;
 }

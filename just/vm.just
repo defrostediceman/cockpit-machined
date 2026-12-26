@@ -308,7 +308,9 @@ vm-check *args:
     systemctl disable 'systemd-nspawn@cmtest-*' 'systemd-vmspawn@cmtest-*' 2>/dev/null
     for f in /var/lib/machines/cmtest-* /var/lib/machines/.#cmtest-*; do [ ! -e "$f" ] || { chattr -i "$f" 2>/dev/null; rm -rf -- "$f"; }; done
     rm -rf /etc/systemd/nspawn/cmtest-*.nspawn /etc/systemd/system/systemd-nspawn@cmtest-*.service.d /etc/systemd/system/systemd-vmspawn@cmtest-*.service.d \
-        /var/lib/cockpit-machined/images/cmtest-* /var/lib/cockpit-machined/creating/cmtest-* /var/lib/cockpit-machined/disks/cmtest-* /var/tmp/cmtest-*
+        /var/lib/cockpit-machined/images/cmtest-* /var/lib/cockpit-machined/creating/cmtest-* /var/lib/cockpit-machined/disks/cmtest-* /var/lib/cockpit-machined/snapshots/cmtest-*
+    if grep -qs cmtest /var/lib/cockpit-machined/backup/config.json; then /usr/libexec/cockpit-machined-backup off; fi
+    rm -rf /var/tmp/cmtest-*
     systemctl daemon-reload
     systemctl reset-failed 'cmtest-*' 'cockpit-*-rollback.*' 'systemd-nspawn@cmtest-*' 'systemd-vmspawn@cmtest-*' 2>/dev/null
     for d in /run/cockpit-machined/downloads/cmtest-*; do [ -d "$d" ] && systemctl stop "$(cat "$d/unit")" 2>/dev/null; rm -rf "$d"; done
@@ -334,7 +336,7 @@ vm-check *args:
             /run/cockpit-nftables/zones-rollback /run/cockpit-machined/net-rollback /run/cmtest /run/cmtest-fwnet2 \
             /var/lib/machines/cmtest-* /var/lib/machines/.#cmtest-* /etc/systemd/nspawn/cmtest-* /etc/systemd/system/systemd-nspawn@cmtest-* \
             /etc/systemd/system/systemd-vmspawn@cmtest-* /var/lib/cockpit-machined/images/cmtest-* /var/lib/cockpit-machined/disks/cmtest-* \
-            /var/tmp/cmtest-* /run/cockpit-machined/downloads/cmtest-* /etc/extensions/cmtest-* /run/extensions/cmtest-* \
+            /var/lib/cockpit-machined/snapshots/cmtest-* /var/lib/cockpit-machined/backup /var/tmp/cmtest-* /run/cockpit-machined/downloads/cmtest-* /etc/extensions/cmtest-* /run/extensions/cmtest-* \
             /var/lib/extensions/cmtest-* /var/lib/extensions.d/cmtest-* /etc/sysupdate.cmtest.d /usr/share/cmtest \
             /var/lib/confexts/cmtest-* /run/confexts/cmtest-* /etc/systemd/confext.conf.d/cmtest.conf /var/lib/extensions.mutable/cmtest /etc/cmtest \
             /etc/systemd/system/cmtest-* /etc/systemd/system/systemd-timedated.service.d/cmtest.conf \
@@ -840,6 +842,43 @@ vm-check *args:
         host "cmtest-bg is gone, and its download is off the list" '! machinectl show-image cmtest-bg 2>/dev/null && ! ls -d /run/cockpit-machined/downloads/cmtest-* 2>/dev/null | grep .'
     }
 
+    backup() {
+        note "backup: $1"
+        vm bash -s "$1" <<'EOF' || die "cmtest-alp is not backed up and restored as it should be"
+    set -euo pipefail
+    fail() { echo "backup: $*" >&2; cat /var/lib/cockpit-machined/backup/state.json >&2; exit 1; }
+    b=/usr/libexec/cockpit-machined-backup disk=/var/lib/cockpit-machined/disks/cmtest-alp/disk1.raw
+    state=$(systemctl is-active systemd-vmspawn@cmtest-alp || true)
+    if [ ! -d /var/tmp/cmtest-backup ]; then
+        mkdir /var/tmp/cmtest-backup
+        $b setup <<< '{"repository":"/var/tmp/cmtest-backup","host":"cmtest","env":[],"exclude":[],"schedule":null,"keep":{"last":3,"daily":0,"weekly":0,"monthly":0},"password":"cmtest-pw","create":true}'
+    fi
+    $b start vm-cmtest-alp
+    while [ "$(systemctl show -P ActiveState cockpit-machined-backup.service)" = activating ]; do sleep 1; done
+    jq -e --arg how "$1" '.problem == null and (.guests["vm-cmtest-alp"] | .code == null and .how == $how and .leftOut == [])' /var/lib/cockpit-machined/backup/state.json || fail "not backed up"
+    [ "$(systemctl is-active systemd-vmspawn@cmtest-alp || true)" = "$state" ] || fail "cmtest-alp was $state before"
+    ! grep cockpit-machined/backup /proc/self/mounts || fail "something is left mounted"
+    ! ls -d /run/cockpit-machined/backup/{stage,export} /var/lib/cockpit-machined/backup/cow 2>/dev/null || fail "something is left"
+    ! ausearch -m avc -ts boot 2>/dev/null | grep denied || fail "SELinux refused something"
+    rm -rf /var/lib/machines/cmtest-rst.raw* /var/lib/cockpit-machined/disks/cmtest-rst
+    $b restore "$($b list | jq -r 'max_by(.time).id')" cmtest-rst
+    cmp $disk /var/lib/cockpit-machined/disks/cmtest-rst/disk1.raw
+    if [ "$1" = off ]; then
+        cmp /var/lib/machines/cmtest-alp.raw /var/lib/machines/cmtest-rst.raw
+        $b off
+        rm -rf /var/lib/machines/cmtest-rst.raw* /var/lib/cockpit-machined/disks/cmtest-rst /var/tmp/cmtest-backup
+        ! ls /etc/systemd/system/cockpit-machined-backup.* 2>/dev/null || fail "units are left"
+    else
+        # as after a power cut: complete once the journal is replayed
+        l=$(losetup -fP --show /var/lib/machines/cmtest-rst.raw); udevadm settle
+        r=0; e2fsck -fp $(blkid -t TYPE=ext4 -o device ${l}p*) || r=$?
+        losetup -d $l
+        [ $r -le 1 ] || fail "e2fsck: $r"
+    fi
+    EOF
+        echo "ok        cmtest-alp is backed up while it is $1, and restored"
+    }
+
     vms() {
         set -e
         [ -r "$image_file" ] || die "no disk image to serve: $image_file (CMTEST_IMAGE_FILE)"
@@ -878,8 +917,17 @@ vm-check *args:
             's=$(echo /var/lib/cockpit-machined/snapshots/cmtest-alp/*Z) && cmp "$s/image" /var/lib/machines/cmtest-alp.raw && cmp "$s/disks/disk1.raw" /var/lib/cockpit-machined/disks/cmtest-alp/disk1.raw'
         vm 'echo changed-2 | dd of=/var/lib/cockpit-machined/disks/cmtest-alp/disk1.raw conv=notrunc status=none' < /dev/null
         page tdev.mjs run
+        backup running
+        page talp2.mjs serial
         page tsnap.mjs running
         page talp2.mjs shut-down
+        backup off
+        page tbackups.mjs "setup missing run restore"
+        host "cmtest-rst has the disks and the settings of cmtest-alp" 'cd /var/lib && cmp machines/cmtest-alp.raw machines/cmtest-rst.raw && cmp cockpit-machined/disks/cmtest-{alp,rst}/disk1.raw && d=/etc/systemd/system/systemd-vmspawn@cmtest &&
+            diff <(sed "s/cmtest-alp/cmtest-rst/g; /^Environment=SYSTEMD_VMSPAWN_NETWORK_MAC/d" $d-alp.service.d/50-cockpit.conf) <(sed "/^Environment=SYSTEMD_VMSPAWN_NETWORK_MAC/d" $d-rst.service.d/50-cockpit.conf)'
+        page tbackups.mjs "delete off"
+        host "the backups stay when they are turned off" 'test -d /var/tmp/cmtest-backup/snapshots && ! ls -d /var/lib/cockpit-machined/backup /etc/systemd/system/cockpit-machined-backup.* 2>/dev/null | grep .'
+        vm 'rm -rf /var/tmp/cmtest-backup /var/lib/machines/cmtest-rst.raw* /var/lib/cockpit-machined/disks/cmtest-rst /etc/systemd/system/systemd-vmspawn@cmtest-rst.service.d /etc/systemd/network/50-cockpit-vm-cmtest-rst*; systemctl daemon-reload' < /dev/null
         host "cmtest-alp wrote to its image after the snapshot" '! cmp -s /var/lib/cockpit-machined/snapshots/cmtest-alp/*Z/image /var/lib/machines/cmtest-alp.raw'
         page tsnap.mjs restore
         host "the image and the disk are those of the snapshot again, and nothing is left over" \
@@ -990,7 +1038,7 @@ vm-check *args:
         echo "ok        without Secure Boot the image starts again"
         unset CMTEST_SSH_KEY
         page tfirst.mjs delete
-        vm 'networkctl delete cmtest-br3' < /dev/null
+        vm '! test -e /sys/class/net/cmtest-br3 || networkctl delete cmtest-br3' < /dev/null
         host "the shared directories are left alone" 'test -s /var/tmp/cmtest-share/a && test -s /var/tmp/cmtest-share-ro/b && rm -r /var/tmp/cmtest-share /var/tmp/cmtest-share-ro'
         host "cmtest-fu is gone with its seed" '! ls -d /var/lib/machines/cmtest-fu* /var/lib/cockpit-machined/disks/cmtest-fu /etc/systemd/system/systemd-vmspawn@cmtest-fu.service.d 2>/dev/null | grep .'
 

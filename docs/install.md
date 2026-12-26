@@ -6,8 +6,8 @@
 - Cockpit 215 or later.
 - systemd 261 or later, with `systemd-container`.
 - For virtual machines: QEMU with UEFI firmware, which the RPM pulls in.
-  `swtpm` gives VMs a TPM, and `virtiofsd` shares directories with them. Both
-  are recommended.
+  `swtpm` gives VMs a TPM, `virtiofsd` shares directories with them, and
+  `restic` [backs them up](backups.md). All three are recommended.
 - For the networking page: systemd-networkd managing the network.
 - For the firewall: `nft`.
 
@@ -50,7 +50,7 @@ echo '{ "menu": { "network": { "label": "Networking (systemd)" } } }' |
     sudo tee /etc/cockpit/machined.override.json
 ```
 
-The menu entries of `machined` are `index`, `containers`, `network` and `units`.
+The menu entries of `machined` are `index`, `containers`, `network`, `backups` and `units`.
 The firewall is `index` of `nftables`, and the pages of `cockpit-image` are
 `index` of `extensions` and of `system-image`.
 
@@ -128,8 +128,8 @@ sudo systemd-sysext refresh
   `/var/lib/extensions` and the images in `/var/lib/extensions.d`, and
   refresh again.
 - They hold the files of the RPMs, with the SELinux labels Fedora gives
-  them. What the RPMs would pull in, such as QEMU, `systemd-container` and
-  `nft`, has to be on the host already.
+  them. What the RPMs would pull in, such as QEMU, `systemd-container`, `restic`
+  and `nft`, has to be on the host already.
 - They are for Fedora 45. On another release, systemd-sysext skips them.
 - They do not merge where `/usr` is already two overlays deep, as after
   `bootc usr-overlay` on a composefs host. The kernel allows no more.

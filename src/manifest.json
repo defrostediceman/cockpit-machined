@@ -37,6 +37,16 @@
             }
         ]
      },
+     "backups": {
+        "label": "Backups",
+        "path": "backups.html",
+        "order": 65,
+        "keywords": [
+            {
+                "matches": ["backup", "restore", "restic", "vm"]
+            }
+        ]
+     },
      "units": {
         "label": "Customised units",
         "path": "units.html",
