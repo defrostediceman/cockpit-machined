@@ -14,7 +14,8 @@
     </p>
     <p>
       The firewall is one table of nftables in a plain file that a unit
-      loads at boot.  Nothing but nft runs on the host.
+      loads at boot.  Nothing but nft runs on the host, except a reader of
+      logged packets while the page is open.
     </p>
   </description>
   <extends>org.cockpit_project.cockpit</extends>

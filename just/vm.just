@@ -235,7 +235,7 @@ vm-check *args:
         vm sh /run/cmtest/fwnet2.sh expect || die "traffic is not filtered as it should be"
     }
 
-    rules() { vm 'nft list table inet cockpit_nftables 2>&1' < /dev/null; }
+    rules() { vm 'nft -s list table inet cockpit_nftables 2>&1' < /dev/null; }
 
     undone() {
         vm2 systemctl -q is-active "$1.timer" < /dev/null || die "the undo is not armed: $1.timer"
@@ -264,6 +264,7 @@ vm-check *args:
     [ ! -e /run/cmtest/fwnet2.sh ] || sh /run/cmtest/fwnet2.sh down
     [ ! -e /run/cmtest/forget.sh ] || sh /run/cmtest/forget.sh < /dev/null
     nft delete table inet cockpit_nftables 2>/dev/null
+    nft delete table ip cmtest_log 2>/dev/null
     systemctl stop cockpit-nftables.service 2>/dev/null
     systemctl disable cockpit-nftables.service 2>/dev/null
     rm -f /etc/nftables/cockpit-nftables.nft /run/cockpit-nftables/zones.nft /run/cockpit-nftables/zones.check /etc/systemd/system/cockpit-nftables.service
@@ -340,7 +341,7 @@ vm-check *args:
     {
         printf '%s\n' "$links" | sed -n 's/^[0-9]*: \(cmtest-[^:@]*\).*/interface \1/p'
         printf '%s\n' "$namespaces" | sed -n 's/^\(cmtest-[^ ]*\).*/namespace \1/p'
-        printf '%s\n' "$tables" | sed -n 's/^table inet cockpit_nftables$/the firewall/p'
+        printf '%s\n' "$tables" | sed -n 's/^table inet cockpit_nftables$/the firewall/p; s/^table ip cmtest_log$/&/p'
         ls -d /etc/nftables/cockpit-nftables.nft /run/cockpit-nftables/zones.nft /etc/systemd/system/cockpit-nftables.service \
             /etc/systemd/network/*cmtest* /run/systemd/network/*cmtest* /etc/systemd/network/*-cockpit-enp0s* /run/systemd/network/*-cockpit-enp0s* \
             /run/cockpit-nftables/zones-rollback /run/cockpit-machined/net-rollback /run/cmtest /run/cmtest-fwnet2 \
@@ -578,6 +579,21 @@ vm-check *args:
     b host 22 open
     EOF
         page tfwr.mjs clean
+        no_firewall
+
+        page tfwlog.mjs rule
+        traffic <<'EOF'
+    a host 8080 closed
+    b host 8080 open
+    EOF
+        vm systemctl stop cockpit-nftables.service < /dev/null
+        soon "the kernel module for logged packets is unloaded" 'modprobe -r nfnetlink_log && test ! -e /sys/module/nfnetlink_log'
+        vm systemctl start cockpit-nftables.service < /dev/null
+        host "the unit loads rules that log, and the module comes with them" 'nft list table inet cockpit_nftables | grep -q "group 9090" && test -e /sys/module/nfnetlink_log'
+        page tfwlog.mjs policy
+        page tfwlog.mjs other
+        soon "nothing reads logged packets once the page is closed" 'test -e /proc/net/netfilter/nfnetlink_log && ! grep -qE "^ *(7|9090) " /proc/net/netfilter/nfnetlink_log'
+        page tfwlog.mjs clean
         no_firewall
 
         note "the zones of an earlier version"

@@ -54,7 +54,7 @@ export interface WishErrors { from?: string, to?: string, services?: string, com
 const REPLIES: Rule = { ct: "replies", action: { type: "accept" } };
 
 /* Does a rule match every packet? */
-const matchesAll = (rule: object) => Object.entries(rule).every(([field, value]) => field == "action" || field == "comment" || value === undefined);
+const matchesAll = (rule: object) => Object.entries(rule).every(([field, value]) => ["action", "comment", "log"].includes(field) || value === undefined);
 const isDenial = (rule: Rule) => rule.action.type == "reject" || rule.action.type == "drop";
 const isReplies = (rule: Rule) => rule.ct == "replies" && rule.action.type == "accept" && matchesAll({ ...rule, ct: undefined });
 
@@ -251,7 +251,7 @@ export function describe(rule: Rule): Description {
 
 /* What a plan adds, as nft has it */
 export const addedLines = ({ added }: Plan): { chain: Hook, lines: string[] }[] =>
-    HOOKS.map(chain => ({ chain, lines: added.filter(a => a.chain == chain).flatMap(a => formatRule(a.rule)) }))
+    HOOKS.map(chain => ({ chain, lines: added.filter(a => a.chain == chain).flatMap(a => formatRule(a.rule, `${a.chain} ${a.index + 1}`)) }))
             .filter(({ lines }) => lines.length > 0);
 
 /*

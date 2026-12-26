@@ -23,6 +23,7 @@ import { superuser } from "superuser.js";
 import { Loaded } from '../shared/keep';
 import { errorMessage } from '../shared/util';
 import { FirewallCards } from './chains';
+import { LoggedCard } from './logged';
 import { type FirewallTable, legacyFirewallLeft, listTables, readTable, removeLegacyFirewall } from './engine';
 
 const _ = cockpit.gettext;
@@ -136,6 +137,7 @@ export const FirewallApp = () => {
                         <FirewallCards generation={tables?.reduce((sum, t) => sum + t.rules, 0) ?? 0}
                                        polls={polls} tables={tables}
                                        onChange={() => { changes++; setGeneration(g => g + 1) }} />
+                        {tables && !problem && <LoggedCard tables={tables} />}
                         <TablesCard tables={tables} problem={problem} />
                     </Stack>
                 </PageSection>

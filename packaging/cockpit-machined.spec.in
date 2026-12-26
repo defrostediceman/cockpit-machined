@@ -82,13 +82,15 @@ Requires: cockpit-bridge >= 215
 Requires: nftables
 Requires: iproute
 Requires: gawk
+Requires: python3
 %{?systemd_requires}
 
 %{NPM_PROVIDES_NFTABLES}
 
 %description -n cockpit-nftables
 Cockpit component for a firewall of chains, rules and sets that is one
-table of nftables in a plain file.  Nothing but nft runs on the host.
+table of nftables in a plain file.  Nothing but nft runs on the host, except a
+reader of logged packets while the page is open.
 
 %prep
 %setup -q -n %{name}

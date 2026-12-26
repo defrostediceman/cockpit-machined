@@ -22,7 +22,7 @@ import { type Persistence, withRollback } from '../shared/rollback';
 import { errorMessage, logDebug } from '../shared/util';
 import { type Firewall, formatZones, readZones } from './legacy-zones';
 import { MODEL_MARK, TABLE } from './names';
-import { type Ruleset, blocks, formatTable, fromZones, invalidRuleset, readRuleset, turnsAway } from './rules';
+import { type Count, type Ruleset, blocks, formatTable, fromZones, invalidRuleset, readRuleset, turnsAway } from './rules';
 
 const _ = cockpit.gettext;
 
@@ -46,7 +46,7 @@ const root: cockpit.SpawnOptions & { binary?: false } = { err: "message", superu
 /* The fields of a firewall, in the order that they are written in: the same
  * firewall is always the same text, wherever it came from. */
 const KEYS = ["version", "sets", "chains", "name", "type", "elements", "policy", "rules", "iif", "oif", "from", "to", "services",
-    "ct", "family", "fromHost", "action", "chain", "address", "port", "comment"];
+    "ct", "family", "fromHost", "action", "chain", "address", "port", "comment", "log"];
 
 /* The whole file for nft */
 export function formatFile(ruleset: Ruleset): string {
@@ -130,6 +130,9 @@ export interface FirewallState {
     firewalld: boolean;
 }
 
+/* The file as earlier versions wrote it, whose rules do the same but do not count */
+const uncounted = (text: string) => text.replace(/^\t\tcounter\n/gm, "").replace(/^(\t\t.*?)counter /gm, "$1");
+
 type Files = Pick<FirewallState, "ruleset" | "zones" | "persistence" | "unreadable" | "readError" | "outdated">;
 
 /* A file that is not there is no firewall.  One that could not be read may
@@ -149,7 +152,7 @@ async function readFiles(): Promise<Files> {
         persistence: transient.model ? "transient" : permanent.model ? "permanent" : null,
         unreadable: bad?.path ?? null,
         readError: bad?.error ?? null,
-        outdated: !!model && inEffect.text !== formatModel(model),
+        outdated: !!model && ![formatModel(model), uncounted(formatModel(model))].includes(inEffect.text ?? ""),
     };
 }
 
@@ -620,8 +623,8 @@ export async function applyFirewall(ruleset: Ruleset, persistence: Persistence, 
  * Everything else that nftables has, to look at
  */
 
-export interface FirewallChain { name: string, hook: string, type: string, policy: string, rules: number }
-export interface FirewallTable { family: string, name: string, chains: FirewallChain[], rules: number }
+export interface FirewallChain { name: string, hook: string, type: string, policy: string, rules: number, counters: Count[] }
+export interface FirewallTable { family: string, name: string, chains: FirewallChain[], rules: number, groups: number[] }
 
 /* The tables of nftables; null without the access to read them */
 export async function listTables(): Promise<FirewallTable[] | null> {
@@ -636,7 +639,7 @@ export async function listTables(): Promise<FirewallTable[] | null> {
         throw problem == "no-nft" ? new Error(NO_NFT()) : ex;
     }
 
-    type Item = Record<string, { family: string, table?: string, name?: string, chain?: string, hook?: string, type?: string, policy?: string }>;
+    type Item = Record<string, { family: string, table?: string, name?: string, chain?: string, hook?: string, type?: string, policy?: string, expr?: { counter?: Count, log?: { group?: number } }[] }>;
     const items: Item[] = JSON.parse(output).nftables ?? [];
     const tables = new Map<string, FirewallTable>();
     const chains = new Map<string, FirewallChain>();
@@ -644,20 +647,24 @@ export async function listTables(): Promise<FirewallTable[] | null> {
     for (const item of items) {
         if (item.table) {
             const t = item.table;
-            tables.set(t.family + " " + t.name, { family: t.family, name: t.name ?? "", chains: [], rules: 0 });
+            tables.set(t.family + " " + t.name, { family: t.family, name: t.name ?? "", chains: [], rules: 0, groups: [] });
         } else if (item.chain) {
             const c = item.chain;
-            const chain = { name: c.name ?? "", hook: c.hook ?? "", type: c.type ?? "", policy: c.policy ?? "", rules: 0 };
+            const chain = { name: c.name ?? "", hook: c.hook ?? "", type: c.type ?? "", policy: c.policy ?? "", rules: 0, counters: [] };
             chains.set(`${c.family} ${c.table} ${c.name}`, chain);
             tables.get(c.family + " " + c.table)?.chains.push(chain);
         } else if (item.rule) {
             const r = item.rule;
             const table = tables.get(r.family + " " + r.table);
             const chain = chains.get(`${r.family} ${r.table} ${r.chain}`);
-            if (table)
+            if (table) {
                 table.rules++;
-            if (chain)
+                table.groups.push(...(r.expr ?? []).flatMap(e => e.log?.group ?? []));
+            }
+            if (chain) {
                 chain.rules++;
+                chain.counters.push(...(r.expr ?? []).flatMap(e => e.counter ?? []));
+            }
         }
     }
     return [...tables.values()];

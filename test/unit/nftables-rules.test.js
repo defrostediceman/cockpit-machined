@@ -9,7 +9,7 @@ import { describe, test } from 'node:test';
 
 import { formatZones } from '../../src/nftables/legacy-zones.ts';
 import {
-    blocks, follow, formatRule, formatTable, fromZones, invalidRuleset, readRuleset, typicalHost, validComment, validName,
+    blocks, countsOf, follow, formatPolicy, formatRule, formatTable, fromZones, invalidRuleset, readRuleset, typicalHost, validComment, validName,
 } from '../../src/nftables/rules.ts';
 
 const TABLE = "cockpit_nftables";
@@ -36,7 +36,7 @@ const EVERYTHING = {
         {
             name: "prerouting",
             rules: [
-                { iif: ["eth0"], services: ["8080/tcp"], action: { type: "dnat", address: "192.168.1.5", port: 80 } },
+                { iif: ["eth0"], services: ["8080/tcp"], action: { type: "dnat", address: "198.51.100.5", port: 80 }, log: true },
                 { iif: ["eth0"], services: ["https"], action: { type: "dnat", address: "fd00::5" } },
                 { from: ["@trusted"], services: ["8081/tcp"], action: { type: "dnat", address: "fd00::5", port: 80 } },
             ],
@@ -44,20 +44,21 @@ const EVERYTHING = {
         {
             name: "input",
             policy: "drop",
+            log: true,
             rules: [
                 ...typicalHost().chains[0].rules,
-                { iif: ["@guests", "eth1", "wg*"], from: ["@trusted", "172.16.0.0/12", "2001:db8::1"], services: ["@web", "dns", "esp", "icmp"], action: accept, comment: "what's it for: ä" },
+                { iif: ["@guests", "eth1", "wg*"], from: ["@trusted", "172.16.0.0/12", "2001:db8::1"], services: ["@web", "dns", "esp", "icmp"], action: accept, comment: "what's it for: ä", log: true },
                 { from: ["@nobody"], action: drop },
                 { services: ["@no_ports"], action: drop },
                 { iif: ["@no_links"], action: drop },
-                { iif: ["eth1"], action: { type: "jump", chain: "extra" } },
-                { family: "ip6", action: { type: "reject" } },
+                { iif: ["eth1"], action: { type: "jump", chain: "extra" }, log: true },
+                { family: "ip6", action: { type: "reject" }, log: true },
             ],
         },
-        { name: "extra", rules: [{ services: ["ssh"], action: { type: "return" } }, { action: { type: "reject" } }] },
+        { name: "extra", rules: [{ services: ["ssh"], action: { type: "return" }, log: true }, { action: { type: "reject" } }] },
         { name: "forward", policy: "drop", rules: [{ iif: ["@guests"], oif: ["eth0"], action: accept }, { ct: "dnat", action: accept }] },
         { name: "output", rules: [{ oif: ["eth0"], to: ["@trusted"], action: accept }] },
-        { name: "postrouting", rules: [{ family: "ip", oif: ["eth0"], from: ["10.0.0.0/8"], action: { type: "masquerade" } }] },
+        { name: "postrouting", rules: [{ family: "ip", oif: ["eth0"], from: ["10.0.0.0/8"], action: { type: "masquerade" }, log: true }] },
     ],
 };
 
@@ -121,6 +122,10 @@ describe("what a firewall can be", () => {
         wrong(r => r.chains.push({ name: "more", policy: "drop", rules: [] }), /policy/);
         wrong(r => r.chains.push({ name: "drop", rules: [] }), /name of a chain/);
         wrong(r => { r.chains[0].policy = "drop" }, /policy/);
+        // only a policy that drops has something to log
+        wrong(r => { r.chains.find(c => c.name == "input").policy = "accept" }, /Chain input can only log what its policy drops/);
+        for (const name of ["prerouting", "extra"])
+            wrong(r => { r.chains.find(c => c.name == name).log = true }, new RegExp(`Chain ${name} can only log`));
         wrong(r => r.sets.push({ name: "web", type: "ports", elements: [] }), /two sets/);
         // the set of addresses is written as trusted_ip and trusted_ip6
         wrong(r => r.sets.push({ name: "trusted_ip", type: "ports", elements: [] }), /two sets/);
@@ -130,30 +135,90 @@ describe("what a firewall can be", () => {
 });
 
 describe("the lines of a rule", () => {
-    const lines = (rule, ...expected) => assert.deepEqual(formatRule(rule), expected);
+    const lines = (rule, ...expected) => assert.deepEqual(formatRule(rule, "input 3"), expected);
 
     test("one line where that is enough", () => {
-        lines({ action: accept }, "accept");
-        lines({ iif: ["eth0"], action: { type: "jump", chain: "in_lan" } }, 'iifname "eth0" jump in_lan');
+        lines({ action: accept }, "counter accept");
+        lines({ iif: ["eth0"], action: { type: "jump", chain: "in_lan" } }, 'iifname "eth0" counter jump in_lan');
         lines({ from: ["10.0.0.0/8", "10.0.0.0/8"], services: ["ssh", "http"], action: { type: "reject" }, comment: "x" },
-              `ip saddr 10.0.0.0/8 tcp dport { 22, 80 } ${REJECT} comment "x"`);
-        lines({ family: "ip", oif: ["eth0"], action: { type: "masquerade" } }, 'oifname "eth0" meta nfproto ipv4 masquerade');
+              `ip saddr 10.0.0.0/8 tcp dport { 22, 80 } counter ${REJECT} comment "x"`);
+        lines({ family: "ip", oif: ["eth0"], action: { type: "masquerade" } }, 'oifname "eth0" meta nfproto ipv4 counter masquerade');
     });
 
     test("a line for each family, protocol and set", () => {
         lines({ from: ["10.0.0.1", "fd00::1"], services: ["dns"], action: accept },
-              "ip saddr 10.0.0.1 tcp dport 53 accept", "ip saddr 10.0.0.1 udp dport 53 accept",
-              "ip6 saddr fd00::1 tcp dport 53 accept", "ip6 saddr fd00::1 udp dport 53 accept");
+              "ip saddr 10.0.0.1 tcp dport 53 counter accept", "ip saddr 10.0.0.1 udp dport 53 counter accept",
+              "ip6 saddr fd00::1 tcp dport 53 counter accept", "ip6 saddr fd00::1 udp dport 53 counter accept");
         lines({ from: ["@lan"], to: ["10.0.0.1"], services: ["@web"], action: accept },
-              "ip saddr @lan_ip ip daddr 10.0.0.1 meta l4proto . th dport @web accept");
-        lines({ iif: ["eth0", "@guests"], action: accept }, 'iifname "eth0" accept', "iifname @guests accept");
+              "ip saddr @lan_ip ip daddr 10.0.0.1 meta l4proto . th dport @web counter accept");
+        lines({ iif: ["eth0", "@guests"], action: accept }, 'iifname "eth0" counter accept', "iifname @guests counter accept");
     });
 
     test("a port forward", () => {
         lines({ services: ["80/tcp"], action: { type: "dnat", address: "10.0.0.1", port: 8080 } },
-              "meta nfproto ipv4 tcp dport 80 dnat ip to 10.0.0.1:8080");
+              "meta nfproto ipv4 tcp dport 80 counter dnat ip to 10.0.0.1:8080");
         lines({ from: ["@lan"], services: ["80/tcp"], action: { type: "dnat", address: "fd00::1", port: 8080 } },
-              "ip6 saddr @lan_ip6 tcp dport 80 dnat ip6 to [fd00::1]:8080");
+              "ip6 saddr @lan_ip6 tcp dport 80 counter dnat ip6 to [fd00::1]:8080");
+    });
+
+    const LOG = "limit rate 10/second burst 20 packets log prefix";
+
+    // a limit that is used up ends its line, so the log has one of its own in front of each verdict
+    test("a rule that logs", () => {
+        lines({ iif: ["eth0"], action: drop, comment: "x", log: true },
+              `iifname "eth0" ${LOG} "input 3" group 9090`, 'iifname "eth0" counter drop comment "x"');
+        lines({ services: ["dns"], action: accept, log: true },
+              `tcp dport 53 ${LOG} "input 3" group 9090`, "tcp dport 53 counter accept",
+              `udp dport 53 ${LOG} "input 3" group 9090`, "udp dport 53 counter accept");
+    });
+
+    test("the policy", () => {
+        assert.deepEqual(formatPolicy({ name: "input", policy: "drop", rules: [] }), ["counter"]);
+        assert.deepEqual(formatPolicy({ name: "forward", policy: "drop", log: true, rules: [] }), [`counter ${LOG} "forward policy" group 9090`]);
+        for (const name of ["prerouting", "postrouting", "extra"])
+            assert.deepEqual(formatPolicy({ name, rules: [] }), []);
+    });
+
+    test("the table numbers the rules of each chain, and ends with what the policy gets", () => {
+        const text = formatTable({
+            sets: [],
+            chains: [
+                { name: "input", policy: "drop", log: true, rules: [{ ct: "replies", action: accept }, { action: { type: "jump", chain: "extra" }, log: true }] },
+                { name: "extra", rules: [{ services: ["ssh"], action: drop, log: true }] },
+            ],
+        }, TABLE);
+        assert.equal(text, `table inet ${TABLE} {
+\tchain input {
+\t\ttype filter hook input priority filter; policy drop;
+\t\tct state established,related counter accept
+\t\t${LOG} "input 2" group 9090
+\t\tcounter jump extra
+\t\tcounter ${LOG} "input policy" group 9090
+\t}
+
+\tchain extra {
+\t\ttcp dport 22 ${LOG} "extra 1" group 9090
+\t\ttcp dport 22 counter drop
+\t}
+}
+`);
+    });
+});
+
+describe("what was counted", () => {
+    const counters = (...packets) => packets.map(n => ({ packets: n, bytes: n * 100 }));
+
+    test("the lines of a rule together, and the policy last", () => {
+        const [chain] = input([{ services: ["dns"], action: accept, log: true }, { services: ["ssh"], action: accept }], "drop").chains;
+        assert.deepEqual(countsOf(chain, counters(1, 2, 4, 8)), counters(3, 4, 8));
+        assert.deepEqual(countsOf({ name: "extra", rules: chain.rules }, counters(1, 2, 4)), counters(3, 4));
+        assert.deepEqual(countsOf({ name: "postrouting", rules: [] }, []), []);
+    });
+
+    test("nothing, when the kernel has other rules", () => {
+        const [chain] = input([{ services: ["dns"], action: accept }]).chains;
+        for (const other of [[], counters(1, 2), counters(1, 2, 3, 4)])
+            assert.deepEqual(countsOf(chain, other), []);
     });
 });
 
@@ -164,12 +229,14 @@ describe("from zones", () => {
         return ruleset.slice(ruleset.lastIndexOf(`table inet ${TABLE} {`))
                 .replace("meta nfproto != ipv4 return", "meta nfproto ipv6 return");
     };
+    // the rules of zones did not count
+    const uncounted = text => text.replaceAll("\t\tcounter\n", "").replaceAll("counter ", "");
 
     for (const [name, zones] of Object.entries(ZONES).filter(([name]) => name != "none")) {
         test(`the same rules, line by line: ${name}`, () => {
             const ruleset = fromZones({ zones });
             assert.equal(invalidRuleset(ruleset), null);
-            assert.equal(formatTable(ruleset, TABLE), before(zones));
+            assert.equal(uncounted(formatTable(ruleset, TABLE)), before(zones));
         });
     }
 
@@ -196,7 +263,8 @@ describe("from a file", () => {
             input([{ action: accept, sport: ["1/tcp"] }]), input([{ action: { type: "accept", log: true } }]), input([{}]),
             input([{ action: { type: "accept", port: 1 } }]), input([{ action: { type: "jump" } }]), input([{ action: accept, from: "10.0.0.1" }]),
             input([{ action: accept, ct: "new" }]), input([{ action: accept, family: "arp" }]), input([{ action: accept, fromHost: false }]),
-            input([{ action: accept, comment: 1 }]), input([], "reject"), input([{ action: { type: "jump", chain: "lost" } }])])
+            input([{ action: accept, comment: 1 }]), input([{ action: accept, log: false }]), input([{ action: accept, log: "yes" }]),
+            { sets: [], chains: [{ name: "input", policy: "drop", log: false, rules: [] }] }, input([], "reject"), input([{ action: { type: "jump", chain: "lost" } }])])
             assert.equal(again(bad), null, JSON.stringify(bad));
     });
 });
@@ -282,8 +350,14 @@ describe("the table for nft itself", () => {
 
     test("nft takes all of it", { skip }, () => {
         for (const [name, ruleset] of Object.entries({ everything: EVERYTHING, typical: typicalHost(), empty: { sets: [], chains: [] } })) {
-            const { status, stderr } = inNamespace(["nft", "-f", "-"], formatTable(ruleset, TABLE));
+            const { status, stdout, stderr } = inNamespace(["sh", "-ec", `nft -f -; nft -j list table inet ${TABLE}`], formatTable(ruleset, TABLE));
             assert.equal(status, 0, `${name}: ${stderr}`);
+            // and has a counter for each line that the page asks for
+            const rules = JSON.parse(stdout).nftables.flatMap(item => item.rule ?? []);
+            for (const chain of ruleset.chains) {
+                const counters = rules.filter(r => r.chain == chain.name).flatMap(r => r.expr.flatMap(e => e.counter ?? []));
+                assert.equal(countsOf(chain, counters).length, chain.rules.length + formatPolicy(chain).length, `${name}: ${chain.name}`);
+            }
         }
     });
 });

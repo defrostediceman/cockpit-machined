@@ -33,8 +33,9 @@ not instead of it.
   differs from the image, and which changes of the image were not applied. Also
   updates A/B images with systemd-sysupdate.
 - **Firewall**: chains, rules and sets, with a wizard that
-  turns "let A reach B" into rules. One plain nftables file, loaded at boot.
-  Nothing else runs on the host.
+  turns "let A reach B" into rules. Counts packets, and lists those that a rule
+  logs. One plain nftables file, loaded at boot. Nothing else runs on the host,
+  except a reader of logged packets while the page is open.
 
 | Package | Pages |
 | --- | --- |

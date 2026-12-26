@@ -27,7 +27,7 @@ import {
     isEmpty, listInterfaces, readFirewall, readForwarding,
 } from './engine';
 import { TABLE } from './names';
-import { type Chain, type Ruleset, formatRule, formatTable, isHook, typicalHost } from './rules';
+import { type Chain, type Count, type Ruleset, countsOf, formatPolicy, formatRule, formatTable, isHook, typicalHost } from './rules';
 import { RuleWizard } from './rule-wizard';
 import { describe, moveRule, usersOfChain, usersOfSet } from './wizard';
 
@@ -45,11 +45,17 @@ const change = (ruleset: Ruleset, edit: (next: Ruleset) => void): Ruleset => {
     return next;
 };
 
-const ChainCard = ({ chain, state, links, editable, refresh }: Editing & { chain: Chain }) => {
+const NOWRAP = { props: { modifier: "nowrap" as const } };
+const countColumns = (count: Count | undefined) =>
+    (count ? [count.packets.toLocaleString(), cockpit.format_bytes(count.bytes)] : ["", ""]).map(title => ({ title, ...NOWRAP }));
+
+const ChainCard = ({ chain, counters, state, links, editable, refresh }: Editing & { chain: Chain, counters: Count[] }) => {
     const Dialogs = useDialogs();
     const { ruleset } = state;
     const { name, policy, rules } = chain;
     const users = usersOfChain(ruleset, name);
+    const counts = countsOf(chain, counters);
+    const logged = <Label isCompact>{_("logged")}</Label>;
 
     const move = (from: number, to: number) => Dialogs.show(
         <ChangeDialog id="firewall-move-dialog" state={state} atOnce onDone={refresh} label={_("Move")}
@@ -58,7 +64,7 @@ const ChainCard = ({ chain, state, links, editable, refresh }: Editing & { chain
         <ChangeDialog id="firewall-rule-remove-dialog" state={state} danger onDone={refresh} label={_("Delete")}
                       title={cockpit.format(_("Delete rule $0 of chain $1?"), index + 1, name)}
                       next={change(ruleset, next => { next.chains.find(c => c.name == name)?.rules.splice(index, 1) })}>
-            <NftText text={formatRule(rules[index]).join("\n")} />
+            <NftText text={formatRule(rules[index], `${name} ${index + 1}`).join("\n")} />
         </ChangeDialog>);
     const removeChain = () => Dialogs.show(
         <ChangeDialog id="firewall-chain-remove-dialog" state={state} danger onDone={refresh} label={_("Delete")}
@@ -105,8 +111,8 @@ const ChainCard = ({ chain, state, links, editable, refresh }: Editing & { chain
             <CardBody>
                 <ListingTable variant="compact" aria-label={cockpit.format(_("Rules of chain $0"), name)}
                               emptyCaption={_("No rules")}
-                              columns={["#", _("Rule"), "nft", { title: "", props: { screenReaderText: _("Actions") } }]}
-                              rows={rules.map((rule, index) => {
+                              columns={["#", _("Rule"), "nft", { title: _("Packets"), ...NOWRAP }, _("Size"), { title: "", props: { screenReaderText: _("Actions") } }]}
+                              rows={[...rules.map((rule, index) => {
                                   const { action, what, where } = describe(rule);
                                   return {
                                       columns: [
@@ -114,12 +120,13 @@ const ChainCard = ({ chain, state, links, editable, refresh }: Editing & { chain
                                           {
                                               title: (
                                                   <>
-                                                      <div><strong>{action}</strong> {[what, ...where].join(", ")}</div>
+                                                      <div><strong>{action}</strong> {[what, ...where].join(", ")} {rule.log && logged}</div>
                                                       {rule.comment && <Content component="small">{rule.comment}</Content>}
                                                   </>
                                               )
                                           },
-                                          { title: <code className="firewall-line">{formatRule({ ...rule, comment: "" }).join("\n")}</code> },
+                                          { title: <code className="firewall-line">{formatRule({ ...rule, comment: "", log: undefined }, "").join("\n")}</code> },
+                                          ...countColumns(counts[index]),
                                           {
                                               title: (
                                                   <Flex justifyContent={{ default: 'justifyContentFlexEnd' }} flexWrap={{ default: 'nowrap' }} columnGap={{ default: 'columnGapSm' }}>
@@ -140,7 +147,16 @@ const ChainCard = ({ chain, state, links, editable, refresh }: Editing & { chain
                                       ],
                                       props: { key: index, ...({ "data-row-name": String(index + 1) } as object) },
                                   };
-                              })} />
+                              }), ...formatPolicy({ ...chain, log: undefined }).map(line => ({
+                                  columns: [
+                                      { title: "" },
+                                      { title: <><strong>{policy == "drop" ? _("Drop") : _("Accept")}</strong> {_("everything else")} {chain.log && logged}</> },
+                                      { title: <code className="firewall-line">{line}</code> },
+                                      ...countColumns(counts[rules.length]),
+                                      { title: "" },
+                                  ],
+                                  props: { key: "policy" },
+                              }))]} />
             </CardBody>
         </Card>
     );
@@ -280,6 +296,7 @@ export const FirewallCards = ({
             <NftText text={formatTable(typicalHost(), TABLE)} />
         </ChangeDialog>);
 
+    const own = tables?.find(t => t.family == "inet" && t.name == TABLE);
     const editing = state && { state, links: host.links, editable, refresh };
 
     return (
@@ -354,7 +371,8 @@ export const FirewallCards = ({
                                                 ? _("No rules that can be shown")
                                                 : _("This firewall has no rules and filters nothing. Add a rule, or start with the rules for a typical host.")}
                             </p>}
-                        {editing && editing.state.ruleset.chains.map(chain => <ChainCard key={chain.name} chain={chain} {...editing} />)}
+                        {editing && editing.state.ruleset.chains.map(chain =>
+                            <ChainCard key={chain.name} chain={chain} counters={own?.chains.find(c => c.name == chain.name)?.counters ?? []} {...editing} />)}
                     </Stack>
                 </CardBody>
             </Card>

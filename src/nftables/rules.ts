@@ -52,6 +52,8 @@ export interface Rule {
     fromHost?: true;
     action: Action;
     comment?: string;
+    /* Packets also go to LOG_GROUP, for the page to list */
+    log?: true | undefined;
 }
 
 export const HOOKS = ["prerouting", "input", "forward", "output", "postrouting"] as const;
@@ -63,6 +65,8 @@ export interface Chain {
     name: string;
     /* What happens at the end of a chain of a hook */
     policy?: "accept" | "drop";
+    /* What the policy drops also goes to LOG_GROUP */
+    log?: true | undefined;
     rules: Rule[];
 }
 
@@ -73,6 +77,9 @@ export interface Ruleset {
 
 export const isHook = (name: string): name is Hook => (HOOKS as readonly string[]).includes(name);
 const isNat = (name: string) => name == "prerouting" || name == "postrouting";
+
+/* The group of NFLOG that the rules of this page log to */
+const LOG_GROUP = 9090;
 
 const ICMP = "icmp";
 const PORT_RANGE = /^(\d+)(?:-(\d+))?\/(tcp|udp)$/;
@@ -250,7 +257,7 @@ export function invalidRuleset(ruleset: Ruleset): string | null {
     }
 
     const chains = new Set<string>();
-    for (const { name, policy, rules } of ruleset.chains) {
+    for (const { name, policy, log, rules } of ruleset.chains) {
         if (!validName(name))
             return cockpit.format(_("\"$0\" cannot be the name of a chain"), name);
         if (chains.has(name))
@@ -258,6 +265,8 @@ export function invalidRuleset(ruleset: Ruleset): string | null {
         chains.add(name);
         if (policy !== undefined && (!isHook(name) || !["accept", "drop"].includes(policy) || (isNat(name) && policy != "accept")))
             return cockpit.format(_("Chain $0 cannot have the policy \"$1\""), name, policy);
+        if (log && policy != "drop")
+            return cockpit.format(_("Chain $0 can only log what its policy drops"), name);
         for (const [index, rule] of rules.entries()) {
             const wrong = invalidRule(ruleset, name, rule);
             if (wrong)
@@ -325,9 +334,13 @@ function formatAction(action: Action): string {
 
 const CT = { replies: "ct state established,related", invalid: "ct state invalid", dnat: "ct status dnat" };
 
+/* A limit that is used up ends its line, so this is never in front of a verdict */
+const formatLog = (prefix: string) => `limit rate 10/second burst 20 packets log prefix "${prefix}" group ${LOG_GROUP}`;
+
 /* The lines that a rule is for nft: more than one when it is about both
- * IPv4 and IPv6 addresses, or both TCP and UDP */
-export function formatRule(rule: Rule): string[] {
+ * IPv4 and IPv6 addresses, or both TCP and UDP, and each one twice when it
+ * logs.  `at` is its chain and its number there. */
+export function formatRule(rule: Rule, at: string): string[] {
     const families = familiesOf(rule);
     // what has no addresses is one line for both families
     const perFamily = rule.from || rule.to
@@ -341,14 +354,34 @@ export function formatRule(rule: Rule): string[] {
                 for (const from of addressMatches(family, "saddr", rule.from))
                     for (const to of addressMatches(family, "daddr", rule.to))
                         for (const service of serviceMatches(rule.services)) {
-                            lines.push([
+                            const match = [
                                 iif, oif, named, rule.fromHost ? "fib saddr type local" : "", rule.ct ? CT[rule.ct] : "",
-                                from, to, service, formatAction(rule.action),
-                                rule.comment ? `comment "${rule.comment}"` : "",
-                            ].filter(Boolean).join(" "));
+                                from, to, service,
+                            ].filter(Boolean).map(part => part + " ")
+                                    .join("");
+                            if (rule.log)
+                                lines.push(match + formatLog(at));
+                            lines.push(`${match}counter ${formatAction(rule.action)}${rule.comment ? ` comment "${rule.comment}"` : ""}`);
                         }
     }
     return lines;
+}
+
+/* The last line of a chain that filters: it counts what the policy decides */
+export const formatPolicy = ({ name, log }: Chain): string[] =>
+    isHook(name) && !isNat(name) ? ["counter" + (log ? " " + formatLog(name + " policy") : "")] : [];
+
+export interface Count { packets: number, bytes: number }
+
+/* What each rule of a chain and then its policy counted, from the counters
+ * that the chain has in the kernel; nothing when those are of other rules */
+export function countsOf(chain: Chain, counters: Count[]): Count[] {
+    const lines = [...chain.rules.map(rule => formatRule(rule, "").length / (rule.log ? 2 : 1)), ...formatPolicy(chain).map(() => 1)];
+    if (counters.length != lines.reduce((sum, n) => sum + n, 0))
+        return [];
+    const rest = [...counters];
+    return lines.map(n => rest.splice(0, n)
+            .reduce((sum, c) => ({ packets: sum.packets + c.packets, bytes: sum.bytes + c.bytes }), { packets: 0, bytes: 0 }));
 }
 
 function formatSet({ name, type, elements }: NamedSet): string[] {
@@ -387,11 +420,12 @@ const PRIORITY: Record<Hook, string> = {
 /* The table, without anything around it */
 export function formatTable(ruleset: Ruleset, table: string): string {
     const lines = [`table inet ${table} {`, ...ruleset.sets.flatMap(formatSet)];
-    for (const { name, policy, rules } of ruleset.chains) {
+    for (const chain of ruleset.chains) {
+        const { name, policy, rules } = chain;
         lines.push(
             `\tchain ${name} {`,
             ...(isHook(name) ? [`\t\t${PRIORITY[name]}; policy ${policy ?? "accept"};`] : []),
-            ...rules.flatMap(formatRule).map(line => "\t\t" + line),
+            ...[...rules.flatMap((rule, index) => formatRule(rule, `${name} ${index + 1}`)), ...formatPolicy(chain)].map(line => "\t\t" + line),
             "\t}",
             "");
     }
@@ -544,9 +578,15 @@ function readAction(value: unknown): Action {
     throw new Unreadable();
 }
 
+function readLog(log: unknown): { log?: true } {
+    if (log !== undefined && log !== true)
+        throw new Unreadable();
+    return log ? { log } : {};
+}
+
 function readRule(value: unknown): Rule {
-    const { ct, family, fromHost, action, comment, ...lists } = only(value, [...FIELD_NAMES, "ct", "family", "fromHost", "action", "comment"]);
-    const rule: Rule = { action: readAction(action) };
+    const { ct, family, fromHost, action, comment, log, ...lists } = only(value, [...FIELD_NAMES, "ct", "family", "fromHost", "action", "comment", "log"]);
+    const rule: Rule = { action: readAction(action), ...readLog(log) };
     for (const field of FIELD_NAMES) {
         const list = lists[field];
         if (strings(list))
@@ -588,10 +628,10 @@ export function readRuleset(value: unknown): Ruleset | null {
                 return { name, type, elements };
             }),
             chains: value.chains.map(item => {
-                const { name, policy, rules } = only(item, ["name", "policy", "rules"]);
+                const { name, policy, log, rules } = only(item, ["name", "policy", "log", "rules"]);
                 if (typeof name != "string" || !Array.isArray(rules) || !(policy === undefined || policy === "accept" || policy === "drop"))
                     throw new Unreadable();
-                return { name, ...(policy ? { policy } : {}), rules: rules.map(readRule) };
+                return { name, ...(policy ? { policy } : {}), ...readLog(log), rules: rules.map(readRule) };
             }),
         };
         return invalidRuleset(ruleset) === null ? ruleset : null;
