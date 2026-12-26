@@ -2,7 +2,7 @@
 // just vm-check makes them, and looks into the guest.
 // Steps (CMTEST_STEPS): bad add twice restart look remove
 import { start, steps } from './lib.mjs';
-import { id, state, GUEST } from './vmlib.mjs';
+import { id, restart } from './vmlib.mjs';
 const t = await start();
 const { page, f, shot } = t;
 const n = 'cmtest-fu'; const K = id(n); const D = '#vm-add-share-dialog';
@@ -41,13 +41,7 @@ await steps(t, 'shares', {
         await f.locator(D).getByRole('button', { name: 'Cancel' }).click();
         await gone(D);
     },
-    restart: async () => {
-        await f.click(K + '-shutdown-button'); await f.click(K + '-off-confirm');
-        await f.locator(K + '-run:not([disabled])').waitFor({ timeout: GUEST });
-        await page.waitForTimeout(2000);
-        await f.click(K + '-run');
-        await state(f, n, 'Running', 120000);
-    },
+    restart: () => restart(page, f, n),
     look: async () => {
         await f.locator(K + '-shares').scrollIntoViewIfNeeded();
         await shot('shares');

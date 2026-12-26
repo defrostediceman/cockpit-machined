@@ -174,7 +174,7 @@ describe("the command line in the unit", () => {
         const more = vmCommandLine(added, { addDisk: { path: "/dev/vg0/data", format: "raw" } }, KEYS);
         assert.deepEqual(more.filter(a => a.startsWith("--extra-drive=")),
                          ["--extra-drive=qcow2:/srv/images/data.img", "--extra-drive=raw:/dev/vg0/data"]);
-        const removed = vmCommandLine(more, { removeDisk: "--extra-drive=qcow2:/srv/images/data.img" }, KEYS);
+        const removed = vmCommandLine(more, { removeArg: "--extra-drive=qcow2:/srv/images/data.img" }, KEYS);
         assert.deepEqual(removed.filter(a => a.startsWith("--extra-drive=")), ["--extra-drive=raw:/dev/vg0/data"]);
     });
 
@@ -710,7 +710,7 @@ describe("directories that a VM shares with the host", () => {
         unitArgv = [...TEMPLATE, "--bind=/srv/a:/a"];
         await vmAddShare(machine(), share("/srv/b", "/b", true));
         assert.match(stub.replaced[DROPIN], /ExecStart=systemd-vmspawn .* --bind=\/srv\/a:\/a .*--bind-ro=\/srv\/b:\/b\n/);
-        await vmConfigure("web", { removeShare: "--bind=/srv/a:/a" });
+        await vmConfigure("web", { removeArg: "--bind=/srv/a:/a" });
         assert.doesNotMatch(stub.replaced[DROPIN], /bind=|RequiresMountsFor/);
     });
 
@@ -910,9 +910,6 @@ describe("the network cards of a VM", () => {
     test("a copy has as many in the same networks, with addresses of its own", async () => {
         stub.files[DROPIN] = vmDropin("web", TEMPLATE, { mac: "52:54:00:00:00:01", cards: [SECOND] });
         stub.files[file(2)] = vmNetworkFileContent("web", "br0", 2);
-        onBusCall = call => call.method == "Get" && call.objectPath.includes("copy")
-            ? [{ v: [["systemd-vmspawn", ["systemd-vmspawn", "--quiet", "--network-tap", "--machine=copy"]]] }]
-            : unitBus(call);
         await imageClone(machine(), "copy");
         const { mac, cards } = parseCards(stub.replaced["/etc/systemd/system/systemd-vmspawn@copy.service.d/50-cockpit.conf"]);
         assert.equal(mac, null);
@@ -924,6 +921,11 @@ describe("the network cards of a VM", () => {
 
 describe("Secure Boot", () => {
     const NVRAM = "/var/lib/machines/web.raw.efinvramstate";
+    beforeEach(() => {
+        runScripts();
+        fs.writeFileSync(`${tmp}/bin/systemctl`, "#!/bin/sh\necho inactive\n");
+        write(NVRAM, "variables");
+    });
 
     test("is an option of the command line, and what else asks for the keys is replaced", () => {
         const on = vmCommandLine(TEMPLATE, { secureBoot: true }, KEYS);
@@ -941,9 +943,6 @@ describe("Secure Boot", () => {
     });
 
     test("a change lets the VM start with new firmware variables, and nothing else does", async () => {
-        runScripts();
-        fs.writeFileSync(`${tmp}/bin/systemctl`, "#!/bin/sh\necho inactive\n", { mode: 0o755 });
-        write(NVRAM, "variables");
         await vmConfigure("web", { cpus: 2 });
         assert.equal(exists(NVRAM), true);
         await vmConfigure("web", { secureBoot: true });
@@ -952,9 +951,7 @@ describe("Secure Boot", () => {
     });
 
     test("a VM that runs keeps its variables and its settings", async () => {
-        runScripts();
-        fs.writeFileSync(`${tmp}/bin/systemctl`, "#!/bin/sh\necho active\n", { mode: 0o755 });
-        write(NVRAM, "variables");
+        fs.writeFileSync(`${tmp}/bin/systemctl`, "#!/bin/sh\necho active\n");
         await assert.rejects(vmConfigure("web", { secureBoot: true }), /Shut it down first/);
         assert.equal(exists(NVRAM), true);
         assert.deepEqual(stub.replaced, {});
@@ -963,9 +960,6 @@ describe("Secure Boot", () => {
     });
 
     test("a setting that could not be saved leaves the variables alone", async () => {
-        runScripts();
-        fs.writeFileSync(`${tmp}/bin/systemctl`, "#!/bin/sh\necho inactive\n", { mode: 0o755 });
-        write(NVRAM, "variables");
         stub.onSpawn(argv => argv[0] == "systemctl" ? stub.fail({ exit_status: 1, message: "no reload" }) : undefined);
         await assert.rejects(vmConfigure("web", { secureBoot: true }), /no reload/);
         assert.equal(exists(NVRAM), true);
