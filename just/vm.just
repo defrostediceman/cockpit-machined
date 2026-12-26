@@ -990,9 +990,33 @@ vm-check *args:
         echo "ok        without Secure Boot the image starts again"
         unset CMTEST_SSH_KEY
         page tfirst.mjs delete
-        vm 'networkctl delete cmtest-br3' < /dev/null
+        vm '! test -e /sys/class/net/cmtest-br3 || networkctl delete cmtest-br3' < /dev/null
         host "the shared directories are left alone" 'test -s /var/tmp/cmtest-share/a && test -s /var/tmp/cmtest-share-ro/b && rm -r /var/tmp/cmtest-share /var/tmp/cmtest-share-ro'
         host "cmtest-fu is gone with its seed" '! ls -d /var/lib/machines/cmtest-fu* /var/lib/cockpit-machined/disks/cmtest-fu /etc/systemd/system/systemd-vmspawn@cmtest-fu.service.d 2>/dev/null | grep .'
+
+        vm sh -s <<'EOF' || die "the images for the start order could not be made"
+    set -e
+    for n in cmtest-ord1 cmtest-ord2; do
+        truncate -s 64M /var/lib/machines/$n.raw
+        mkdir -p /etc/systemd/system/systemd-vmspawn@$n.service.d
+        printf '[Service]\nExecStart=\nExecStart=systemd-vmspawn --quiet --register=yes --keep-unit --machine=%%i --ram=256M\n' > /etc/systemd/system/systemd-vmspawn@$n.service.d/10-cmtest.conf
+    done
+    systemctl daemon-reload
+    EOF
+        page torder.mjs "set circle autostart"
+        vm 'systemctl stop machines.target && systemctl start machines.target' < /dev/null
+        host "as at boot, cmtest-ord2 starts 20 seconds after cmtest-ord1" \
+            't() { systemctl show -P $2TimestampMonotonic systemd-vmspawn@cmtest-$1; }; up=$(t ord1 ActiveEnter) && test $((up - $(t ord1 ExecMainStart))) -ge 20000000 && test "$(t ord2 ExecMainStart)" -ge "$up" && systemctl is-active systemd-vmspawn@cmtest-ord1 systemd-vmspawn@cmtest-ord2'
+        host "the delay ends when cmtest-ord1 is off" \
+            'systemctl stop machines.target systemd-vmspawn@cmtest-ord1 systemd-vmspawn@cmtest-ord2 && systemctl start --no-block machines.target && sleep 6 && test "$(systemctl show -P SubState systemd-vmspawn@cmtest-ord1)" = start-post && kill -9 $(machinectl show cmtest-ord1 -p Leader --value) && timeout 10 sh -c "while systemctl show -P Job machines.target | grep -q .; do sleep 0.5; done"'
+        host "by hand, cmtest-ord1 starts without the delay" \
+            'u=systemd-vmspawn@cmtest-ord1; systemctl restart $u && test $(($(systemctl show -P ActiveEnterTimestampMonotonic $u) - $(systemctl show -P ExecMainStartTimestampMonotonic $u))) -lt 20000000'
+        host "by hand, cmtest-ord2 starts without cmtest-ord1" \
+            'systemctl stop systemd-vmspawn@cmtest-ord1 systemd-vmspawn@cmtest-ord2 && systemctl start systemd-vmspawn@cmtest-ord2 && ! systemctl -q is-active systemd-vmspawn@cmtest-ord1'
+        page torder.mjs first
+        host "cmtest-ord2 starts although cmtest-ord1 is gone" 'systemctl restart systemd-vmspawn@cmtest-ord2'
+        page torder.mjs "none second"
+        vm 'rm -rf /etc/systemd/system/systemd-vmspawn@cmtest-ord[12].service.d && systemctl daemon-reload' < /dev/null
 
         vm 'curl -fsS -o /var/tmp/cmtest-image.qcow2 '"$CMTEST_IMAGE_URL" < /dev/null
         vm sh -s <<'EOF' || die "the signed image could not be made"

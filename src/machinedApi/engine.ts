@@ -21,6 +21,7 @@ import { call, get, getAll, known, machined, num, str, systemd } from './client'
 import { isFedoraImage } from './fedoraimage';
 import { forceStopUnit, guestRank, guestUnitOf, guestUsesImage, isMachineScope, listGuestUnits, restartUnit, stopUnit } from './guestunits';
 import { type VmCard, type VmVlan, cardArgs, macSetting, parseCards, randomMac, validMac, validVlan } from './vmcards';
+import { NO_ORDER, type StartOrder, afterSettings, delaySettings, parseOrder, validDelay, vmsOfUnits } from './vmorder';
 import { GONE, NO_REACTION, STILL_ACTIVE, cancelVmPower, runVmPower } from './vmpower';
 import { ownsImage, vmSnapshotsForget } from './vmstorage';
 
@@ -353,11 +354,11 @@ export function parseVmConfig(argv: string[]): Config & { cdrom: string | null, 
     };
 }
 
-async function getUnitProperty(connectionName: ConnectionName, unit: string, name: string): Promise<unknown> {
+async function getUnitProperty(connectionName: ConnectionName, unit: string, name: string, type: "Unit" | "Service" = "Service"): Promise<unknown> {
     const client = systemd(connectionName);
     // unlike GetUnit, this works for stopped units
     const [unitPath] = await call<[string]>(client, SYSTEMD_PATH, SYSTEMD_MANAGER, "LoadUnit", "s", [unit]);
-    return (await get(client, unitPath, "org.freedesktop.systemd1.Service", name)).v;
+    return (await get(client, unitPath, "org.freedesktop.systemd1." + type, name)).v;
 }
 
 /* The command line that the unit will use the next time it starts */
@@ -367,10 +368,10 @@ async function getUnitArgv(connectionName: ConnectionName, unit: string): Promis
 }
 
 /* What a VM has configured, which a running one might not have yet */
-export async function getVmSettings(machine: Pick<Machine, "connectionName" | "name" | "guest">): Promise<ReturnType<typeof parseVmConfig> & VmCards> {
+export async function getVmSettings(machine: Pick<Machine, "connectionName" | "name" | "guest">): Promise<ReturnType<typeof parseVmConfig> & VmCards & { order: StartOrder }> {
     const settings = parseVmConfig(machine.guest?.argv ?? await getUnitArgv(machine.connectionName, runnerUnit("vmspawn", machine.name)));
     if (machine.connectionName != "system" || machine.guest || !validMachineName(machine.name))
-        return { ...settings, bridge: null, mac: null, cards: [] };
+        return { ...settings, bridge: null, mac: null, cards: [], order: NO_ORDER };
 
     // with a strict umask only root can read them, and taking that for "none" would lose them at the next change
     const read = (path: string) => cockpit.file(path, { superuser: "try" }).read()
@@ -379,13 +380,15 @@ export async function getVmSettings(machine: Pick<Machine, "connectionName" | "n
         const text = await read(vmNetworkFile(machine.name, id));
         return { bridge: parseVmBridge(text), vlan: parseVmVlan(text) };
     };
-    const { mac, cards } = parseCards(await read(vmConfigDir(machine.name) + CONFIG_FILE));
+    const dropin = await read(vmConfigDir(machine.name) + CONFIG_FILE);
+    const { mac, cards } = parseCards(dropin);
     const tap = settings.network == "tap";
     return {
         ...settings,
         ...(tap ? await network(1) : { bridge: null }),
         mac: tap ? mac : null,
         cards: await Promise.all(cards.map(async card => ({ ...card, ...await network(card.id) }))),
+        order: parseOrder(dropin),
     };
 }
 
@@ -991,8 +994,8 @@ function refuseContainer(machine: Machine): void {
 }
 
 /* Copy the image of a machine.  The copy of a VM of the system gets the
- * vCPUs, the memory and the network of the original; its other disks and
- * its CD are not copied.
+ * vCPUs, the memory and the network of the original; its other disks, its CD
+ * and its start at boot are not copied.
  */
 export async function imageClone(machine: Machine, newName: string): Promise<void> {
     refuseContainer(machine);
@@ -1217,6 +1220,7 @@ export interface VmConfig {
     mac?: string | null;
     /* all network cards after the first */
     cards?: VmCard[];
+    order?: StartOrder;
 }
 
 /* Where QEMU listens; only root can get there */
@@ -1303,8 +1307,12 @@ const VM_DIRECTORIES = ["/dev", "/proc", "/run", "/sys", "/var/lib/cockpit-machi
 const holdsVmFiles = (directory: string, image?: string | null): boolean =>
     [...VM_DIRECTORIES, ...(image ? [image] : [])].some(path => (path + "/").startsWith(directory.replace(/\/*$/, "/")));
 
-/* The drop-in for the unit of a VM that makes it run this command line, with these network cards */
-export function vmDropin(name: string, argv: string[], { mac, cards }: ReturnType<typeof parseCards> = { mac: null, cards: [] }): string {
+/* The drop-in for the unit of a VM that makes it run this command line, with these network cards, in this order at boot */
+export function vmDropin(
+    name: string, argv: string[],
+    { mac, cards }: ReturnType<typeof parseCards> = { mac: null, cards: [] },
+    order: StartOrder = NO_ORDER
+): string {
     const qemu = [
         `-vnc unix:${vmSocket(name, "vnc")}`,
         "-device virtio-vga",
@@ -1328,10 +1336,15 @@ export function vmDropin(name: string, argv: string[], { mac, cards }: ReturnTyp
         ? [...absolute.filter(share => !share.readOnly).map(share => share.source), ...disks.map(disk => disk.path)]
         : [];
 
+    const unit = [
+        // systemd-vmspawn fails without a directory that it is to share
+        ...absolute.map(share => `RequiresMountsFor=${quoteWord(share.source, false)}`),
+        ...afterSettings(order),
+    ];
+
     return [
         "# Written by Cockpit",
-        // systemd-vmspawn fails without a directory that it is to share
-        ...(absolute.length > 0 ? ["[Unit]", ...absolute.map(share => `RequiresMountsFor=${quoteWord(share.source, false)}`)] : []),
+        ...(unit.length > 0 ? ["[Unit]", ...unit] : []),
         "[Service]",
         `RuntimeDirectory=cockpit-vm-${name}`,
         "RuntimeDirectoryMode=0700",
@@ -1342,6 +1355,7 @@ export function vmDropin(name: string, argv: string[], { mac, cards }: ReturnTyp
         ...writeable.map(path => `ReadWritePaths=${quoteWord(path, false)}`),
         // what the host mounts there later would be writeable
         ...(readOnly.length > 0 ? ["MountFlags=private"] : []),
+        ...delaySettings(order),
         "ExecStart=",
         "ExecStart=" + argv.map(quoteArg).join(" "),
     ].join("\n") + "\n";
@@ -1405,6 +1419,25 @@ async function checkMacs(name: string, macs: string[]): Promise<void> {
     const [, other, mac] = [...found.matchAll(/systemd-vmspawn@(.+)\.service\.d\/.*\.conf:(.+)$/gm)].find(match => match[1] != name) ?? [];
     if (mac)
         throw new Error(cockpit.format(_("The virtual machine $0 already has the MAC address $1"), other, mac));
+}
+
+/* When VMs wait for each other in a circle, systemd leaves one of them out at
+ * boot.  This asks systemd, which also knows what is ordered by hand.
+ */
+async function checkOrder(name: string, { after, delay }: StartOrder): Promise<void> {
+    after.forEach(checkName);
+    if (!validDelay(delay))
+        throw new Error(cockpit.format(_("$0 is not a valid delay"), delay));
+    for (const first of after) {
+        // grows while it is walked through
+        const before = new Set([first]);
+        for (const other of before) {
+            if (other == name)
+                throw new Error(cockpit.format(_("$0 cannot start after $1, because $1 already starts after $0"), name, first));
+            vmsOfUnits(await getUnitProperty("system", runnerUnit("vmspawn", other), "After", "Unit") as string[])
+                    .forEach(vm => before.add(vm));
+        }
+    }
 }
 
 /* Is there an image of this name in /var/lib/machines, of any kind? */
@@ -1498,8 +1531,10 @@ export async function vmConfigure(name: string, config: VmConfig, fresh: boolean
     };
     if (config.mac || config.cards)
         await checkMacs(name, [...(after.mac ? [after.mac] : []), ...after.cards.map(card => card.mac)]);
+    if (config.order)
+        await checkOrder(name, config.order);
     // this refuses what cannot be written, before anything is
-    const dropin = vmDropin(name, argv, after);
+    const dropin = vmDropin(name, argv, after, config.order ?? parseOrder(previous));
     // a copy already has the variables that belong to its setting
     const reset = config.secureBoot !== undefined && !keepFirmware;
     if (reset)
