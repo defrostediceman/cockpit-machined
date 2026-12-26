@@ -104,7 +104,8 @@ TPM, and the disks that this page made for it. Restoring puts all of them back.
   fails leaves them as they were.
 - Disks from elsewhere on the host and block devices are not included. The
   dialog names them. CPU, memory and network settings are not included either.
-- Snapshots are on the same host as the VM, so they are no backup.
+- Snapshots are on the same host as the VM, so they are no backup. See
+  [Backups](backups.md).
 
 ## Files
 

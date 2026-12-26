@@ -19,6 +19,7 @@ install: install-machined install-image install-nftables
 
 [group('install')]
 install-machined: (_install "machined" "dist" metainfo_machined)
+    install -D -m 755 packaging/cockpit-machined-backup {{ quote(destdir + prefix) }}/libexec/cockpit-machined-backup
 
 [group('install')]
 install-image: (_install "extensions" "dist-image/extensions" metainfo_image "image") (_install "system-image" "dist-image/system-image" metainfo_image "image")

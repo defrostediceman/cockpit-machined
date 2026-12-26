@@ -23,6 +23,8 @@ not instead of it.
 - **Extensions**: sysext and confext images, turned on and off, updated with
   systemd-sysupdate, added and removed. Shows their files, and which of those
   in `/etc` the host has changed.
+- **Backups**: encrypted backups of virtual machines with restic, on a schedule,
+  also while they run, and their restore.
 - **Customised units**: what was added, overridden, extended or masked on
   the host, with its files and state.
 - **System image**: on bootc hosts, check for a newer image, download it,
@@ -34,7 +36,7 @@ not instead of it.
 
 | Package | Pages |
 | --- | --- |
-| `cockpit-machined` | Virtual machines, Containers, Networking, Customised units |
+| `cockpit-machined` | Virtual machines, Containers, Networking, Backups, Customised units |
 | `cockpit-image` | System image, Extensions |
 | `cockpit-nftables` | Firewall |
 
@@ -76,6 +78,7 @@ checking signatures and installing from source.
 | [Install](docs/install.md) | Packages, source installs, verifying downloads |
 | [Architecture](docs/architecture.md) | How the pages talk to systemd |
 | [Virtual machines](docs/vmspawn.md) | The `systemd-vmspawn` page |
+| [Backups](docs/backups.md) | Backups of virtual machines with restic |
 | [Containers](docs/nspawn.md) | The `systemd-nspawn` page |
 | [Networking](docs/networking.md) | The networking page: systemd-networkd & NetworkManager |
 | [Extensions](docs/sysext.md) | The sysext and confext page |

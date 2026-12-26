@@ -36,6 +36,7 @@ Requires: (edk2-aarch64 if qemu-system-aarch64-core)
 Recommends: swtpm
 Recommends: swtpm-tools
 Recommends: virtiofsd
+Recommends: restic
 # its page for extensions was in this package
 Recommends: cockpit-image
 Requires: python3
@@ -117,11 +118,17 @@ for page in machined nftables image; do
             %{buildroot}%{_datadir}/metainfo/$metainfo
     fi
 done
+install -D -m 755 packaging/cockpit-machined-backup %{buildroot}%{_libexecdir}/cockpit-machined-backup
 install -D -m 644 packaging/cockpit-nftables.service %{buildroot}%{_unitdir}/cockpit-nftables.service
 install -D -m 644 packaging/nftables-cockpit-nftables.conf %{buildroot}%{_unitdir}/nftables.service.d/50-cockpit-nftables.conf
 
 %check
 appstream-util validate-relax --nonet %{buildroot}/%{_datadir}/metainfo/*
+
+%preun
+if [ $1 -eq 0 ]; then
+    systemctl disable --now cockpit-machined-backup.timer >/dev/null 2>&1 || :
+fi
 
 %post -n cockpit-nftables
 %systemd_post cockpit-nftables.service
@@ -141,6 +148,7 @@ fi
 %doc README.md
 %license LICENSE dist/*.LEGAL.txt
 %{_datadir}/cockpit/machined
+%{_libexecdir}/cockpit-machined-backup
 %{_datadir}/metainfo/io.github.defrostediceman.cockpit_machined.metainfo.xml
 
 %files -n cockpit-image
