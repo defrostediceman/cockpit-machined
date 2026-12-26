@@ -7,6 +7,7 @@ import cockpit from 'cockpit';
 
 import { Alert } from "@patternfly/react-core/dist/esm/components/Alert";
 import { Button } from "@patternfly/react-core/dist/esm/components/Button";
+import { Checkbox } from "@patternfly/react-core/dist/esm/components/Checkbox";
 import { Form, FormGroup } from "@patternfly/react-core/dist/esm/components/Form";
 import { FormSelect, FormSelectOption } from "@patternfly/react-core/dist/esm/components/FormSelect";
 import { HelperText, HelperTextItem } from "@patternfly/react-core/dist/esm/components/HelperText";
@@ -22,11 +23,11 @@ import { appState } from '../../state';
 import { errorMessage, machineHref, validCpus, validDisk, validMemory } from '../../helpers';
 import {
     type ImageVerification, type VmNetwork,
-    downloadWarning, hashPassword, listBridges, networkdActive, validLoginName, validMachineName, vmAddFirstLogin, vmConfigure,
+    canSecureBoot, downloadWarning, hashPassword, listBridges, networkdActive, validLoginName, validMachineName, vmAddFirstLogin, vmConfigure,
     vmConfigureAhead, vmCreateDisk, vmDiscard, vmImageInstall,
 } from '../../machinedApi/engine';
 import { startMachine, vmConfigProblem } from '../machine/machineActions.jsx';
-import { bridgeHelp, bridgeLabel, networkHelp, networkLabels, networkdWarning } from '../machine/vmDeviceDialogs.jsx';
+import { bridgeHelp, bridgeLabel, networkHelp, networkLabels, networkdWarning, secureBootHelp, secureBootLabel } from '../machine/vmDeviceDialogs.jsx';
 
 const _ = cockpit.gettext;
 
@@ -59,6 +60,8 @@ export const CreateVmDialog = ({ mode } : { mode: CreateMode }) => {
     const [bridge, setBridge] = useState<string | null>(null);
     const [bridges, setBridges] = useState<string[]>([]);
     const [networkd, setNetworkd] = useState(true);
+    const [secureBoot, setSecureBoot] = useState(false);
+    const [hasSecureBoot, setHasSecureBoot] = useState(false);
     const [sshKeys, setSshKeys] = useState("");
     const [user, setUser] = useState("");
     const [password, setPassword] = useState("");
@@ -79,6 +82,7 @@ export const CreateVmDialog = ({ mode } : { mode: CreateMode }) => {
     useEffect(() => {
         networkdActive().then(setNetworkd);
         listBridges().then(setBridges, () => null);
+        canSecureBoot().then(setHasSecureBoot);
     }, []);
 
     const problems: Record<string, string | null> = {
@@ -137,6 +141,7 @@ export const CreateVmDialog = ({ mode } : { mode: CreateMode }) => {
             ...(sshKeys.trim() && !iso ? { sshKeys: sshKeys.trim() } : {}),
             network,
             bridge: network == "tap" ? bridge : null,
+            secureBoot,
         };
         try {
             if (iso) {
@@ -291,6 +296,12 @@ export const CreateVmDialog = ({ mode } : { mode: CreateMode }) => {
                         <TextInput id="vm-memory" type="number" value={memory} isDisabled={inProgress}
                                    validated={validated("memory")} onChange={(_ev, value) => setMemory(value)} />
                     </Field>
+                    {hasSecureBoot &&
+                        <FormGroup label={_("Secure Boot")} fieldId="vm-secure-boot" hasNoPaddingTop>
+                            <Checkbox id="vm-secure-boot" label={secureBootLabel()} description={secureBootHelp()}
+                                      isChecked={secureBoot} isDisabled={inProgress}
+                                      onChange={(_ev, checked) => setSecureBoot(checked)} />
+                        </FormGroup>}
                     <Field id="vm-network" label={_("Network")}>
                         <FormSelect id="vm-network" value={bridge ? "bridge:" + bridge : network} isDisabled={inProgress}
                                     onChange={(_ev, value) => {

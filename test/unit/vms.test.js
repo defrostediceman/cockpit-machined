@@ -57,6 +57,7 @@ const DROPIN_DIR = `/etc/systemd/system/${UNIT}.d`;
 const DROPIN = DROPIN_DIR + "/50-cockpit.conf";
 const KEYS = DROPIN_DIR + "/cockpit-authorized-keys";
 const DISKS = "/var/lib/cockpit-machined/disks/web";
+const KEYS_OPTION = "--firmware-features=secure-boot,enrolled-keys";
 /* What the unit of systemd runs */
 const TEMPLATE = ["systemd-vmspawn", "--quiet", "--register=yes", "--keep-unit", "--network-tap", "--machine=web"];
 
@@ -871,6 +872,56 @@ describe("the network cards of a VM", () => {
     });
 });
 
+describe("Secure Boot", () => {
+    const NVRAM = "/var/lib/machines/web.raw.efinvramstate";
+
+    test("is an option of the command line, and what else asks for the keys is replaced", () => {
+        const on = vmCommandLine(TEMPLATE, { secureBoot: true }, KEYS);
+        assert.ok(on.includes(KEYS_OPTION));
+        assert.equal(parseVmConfig(on).secureBoot, true);
+        assert.deepEqual(vmCommandLine(on, { secureBoot: true }, KEYS).filter(a => a == KEYS_OPTION), [KEYS_OPTION]);
+        assert.ok(vmCommandLine(on, { cpus: 2 }, KEYS).includes(KEYS_OPTION));
+
+        const own = [...TEMPLATE, "--firmware-features=enrolled-keys", "--firmware-features=~secure-boot"];
+        assert.equal(parseVmConfig(own).secureBoot, true);
+        const off = vmCommandLine(own, { secureBoot: false }, KEYS);
+        assert.equal(parseVmConfig(off).secureBoot, false);
+        assert.ok(off.includes("--firmware-features=~secure-boot"));
+        assert.equal(parseVmConfig(TEMPLATE).secureBoot, false);
+    });
+
+    test("a change lets the VM start with new firmware variables, and nothing else does", async () => {
+        runScripts();
+        fs.writeFileSync(`${tmp}/bin/systemctl`, "#!/bin/sh\necho inactive\n", { mode: 0o755 });
+        write(NVRAM, "variables");
+        await vmConfigure("web", { cpus: 2 });
+        assert.equal(exists(NVRAM), true);
+        await vmConfigure("web", { secureBoot: true });
+        assert.equal(exists(NVRAM), false);
+        assert.ok(stub.replaced[DROPIN].includes(KEYS_OPTION));
+    });
+
+    test("a VM that runs keeps its variables and its settings", async () => {
+        runScripts();
+        fs.writeFileSync(`${tmp}/bin/systemctl`, "#!/bin/sh\necho active\n", { mode: 0o755 });
+        write(NVRAM, "variables");
+        await assert.rejects(vmConfigure("web", { secureBoot: true }), /Shut it down first/);
+        assert.equal(exists(NVRAM), true);
+        assert.deepEqual(stub.replaced, {});
+        stub.onSpawn(() => stub.fail({ exit_status: 94 }));
+        await assert.rejects(vmConfigure("web", { secureBoot: true }), /being copied/);
+    });
+
+    test("a setting that could not be saved leaves the variables alone", async () => {
+        runScripts();
+        fs.writeFileSync(`${tmp}/bin/systemctl`, "#!/bin/sh\necho inactive\n", { mode: 0o755 });
+        write(NVRAM, "variables");
+        stub.onSpawn(argv => argv[0] == "systemctl" ? stub.fail({ exit_status: 1, message: "no reload" }) : undefined);
+        await assert.rejects(vmConfigure("web", { secureBoot: true }), /no reload/);
+        assert.equal(exists(NVRAM), true);
+    });
+});
+
 describe("cloning a VM", () => {
     test("the copy gets the vCPUs, the memory and the network of the original", async () => {
         unitArgv = ["systemd-vmspawn", "--quiet", "--machine=web", "--cpus=3", "--ram=1536M", "--network-user-mode",
@@ -884,8 +935,16 @@ describe("cloning a VM", () => {
 
         const dropin = stub.replaced["/etc/systemd/system/systemd-vmspawn@copy.service.d/50-cockpit.conf"];
         assert.match(dropin, /\nExecStart=systemd-vmspawn --quiet --machine=copy --console=headless --notify-ready=no --cpus=3 --ram=1536M --network-user-mode\n/);
-        // on top of nothing that an earlier VM called "copy" has left
-        assert.equal(scripts().length, 1);
+        // on top of nothing that an earlier VM called "copy" has left, and with the EFI variables that machined copied
+        assert.equal(scripts().length, 2);
+        assert.equal(scripts()[0].argv.at(-1), "/var/lib/machines/copy.raw");
+        assert.equal(scripts().some(({ argv }) => argv.includes("remove")), false);
+    });
+
+    test("the copy of a VM with Secure Boot has it as well", async () => {
+        unitArgv = [...TEMPLATE, KEYS_OPTION];
+        await imageClone(machine(), "copy");
+        assert.ok(stub.replaced["/etc/systemd/system/systemd-vmspawn@copy.service.d/50-cockpit.conf"].includes(" " + KEYS_OPTION));
     });
 
     test("a copy that cannot be configured is taken back", async () => {

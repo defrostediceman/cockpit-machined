@@ -66,6 +66,14 @@ export interface Share {
     readOnly: boolean;
 }
 
+/* Firmware that has Secure Boot on from the start, with the keys of Microsoft.
+ * systemd-vmspawn otherwise takes one without keys, which starts everything.
+ */
+const FIRMWARE_OPTION = "--firmware-features=";
+const SECURE_BOOT_OPTION = FIRMWARE_OPTION + "secure-boot,enrolled-keys";
+const hasKeys = (arg: string): boolean => arg.startsWith(FIRMWARE_OPTION) && arg.slice(FIRMWARE_OPTION.length).split(",")
+        .includes("enrolled-keys");
+
 const SHARE_OPTIONS = ["--bind=", "--bind-ro="];
 
 /* SOURCE[:TARGET], where a backslash takes the meaning from what follows in the source */
@@ -284,7 +292,7 @@ type Config = Pick<RunningInfo, "vcpus" | "memoryTotal"> & { consoles: boolean }
  * ponytail: only knows --cpus= and --ram= with "=", and vmspawn's defaults of 1
  * CPU and 2 GiB; ask vmspawn when it can tell (systemd 263 has that).
  */
-export function parseVmConfig(argv: string[]): Config & { cdrom: string | null, disks: ExtraDisk[], shares: Share[], network: VmNetwork } {
+export function parseVmConfig(argv: string[]): Config & { cdrom: string | null, disks: ExtraDisk[], shares: Share[], network: VmNetwork, secureBoot: boolean } {
     const option = (name: string) => argv.find(a => a.startsWith(name + "="))?.slice(name.length + 1);
     const ram = /^(\d+)([KMGT]?)/.exec(option("--ram") ?? "2G");
     return {
@@ -302,6 +310,7 @@ export function parseVmConfig(argv: string[]): Config & { cdrom: string | null, 
         }),
         shares: argv.filter(a => SHARE_OPTIONS.some(option => a.startsWith(option))).map(parseShare),
         network: argv.includes("--network-user-mode") ? "user" : NETWORK_TAP_OPTIONS.some(o => argv.includes(o)) ? "tap" : "none",
+        secureBoot: argv.some(hasKeys),
     };
 }
 
@@ -945,21 +954,28 @@ function refuseContainer(machine: Machine): void {
  */
 export async function imageClone(machine: Machine, newName: string): Promise<void> {
     refuseContainer(machine);
+    if (machine.connectionName == "system") {
+        checkName(newName);
+        // machined does not replace the EFI variables that an image of this name has left
+        await cockpit.spawn(["sh", "-ec", '[ -e "$1" ] || [ -L "$1" ] || rm -f -- "$1.efinvramstate"', "sh", `/var/lib/machines/${newName}.raw`],
+                            { err: "message", superuser: "require" });
+    }
     await call(machined(machine.connectionName), MANAGER_PATH, MANAGER, "CloneImage", "ssb",
                [machine.name, newName, false], CLONE_TIMEOUT);
     // an older systemd runs the copy as it runs the original, without a configuration of this page
     if (machine.connectionName == "system" && canConfigureVms(systemVersion)) {
         try {
-            const { vcpus, memoryTotal, network, bridge, cards } = await getVmSettings(machine);
+            const { vcpus, memoryTotal, network, bridge, cards, secureBoot } = await getVmSettings(machine);
             await vmConfigure(newName, {
                 ...(vcpus ? { cpus: vcpus } : {}),
                 ...(memoryTotal ? { memory: Math.round(memoryTotal / 1024 ** 2) } : {}),
                 // a VM without a network must not get a copy with one
                 network,
                 bridge,
+                secureBoot,
                 // in the same networks, but with MAC addresses of its own
                 cards: cards.map(card => ({ ...card, mac: randomMac() })),
-            }, true);
+            }, true, true);
         } catch (ex) {
             // no copy is better than one with other settings than its original
             await vmDiscard(newName).catch(ex2 => logDebug("could not remove the copy", newName, ex2));
@@ -1142,6 +1158,8 @@ export interface VmConfig {
     addShare?: Omit<Share, "arg">;
     /* the option of a shared directory to remove */
     removeShare?: string;
+    /* start only what is signed for the keys of Microsoft; the VM must not run when this is given */
+    secureBoot?: boolean;
     network?: VmNetwork;
     /* the bridge of the host for a tap interface; none when not given */
     bridge?: string | null;
@@ -1212,6 +1230,7 @@ export function vmCommandLine(current: string[], config: VmConfig, keysFile: str
 
     const argv = current.filter(arg => !Object.keys(options).some(option => arg.startsWith(option)) &&
                                        arg !== config.removeDisk && arg !== config.removeShare &&
+                                       !(config.secureBoot !== undefined && hasKeys(arg)) &&
                                        !(config.network && [...NETWORK_TAP_OPTIONS, "--network-user-mode"].includes(arg)))
             .concat(Object.entries(options).flatMap(([option, value]) => value === null ? [] : option + value));
     // always with the format: without it systemd-vmspawn takes every image for a raw one
@@ -1219,6 +1238,8 @@ export function vmCommandLine(current: string[], config: VmConfig, keysFile: str
         argv.push(EXTRA_DRIVE_OPTION + config.addDisk.format + ":" + config.addDisk.path);
     if (config.addShare)
         argv.push(shareArg(config.addShare));
+    if (config.secureBoot)
+        argv.push(SECURE_BOOT_OPTION);
     if (config.network == "tap")
         argv.push("--network-tap");
     else if (config.network == "user")
@@ -1349,6 +1370,33 @@ export async function vmConfigureAhead(name: string, config: VmConfig): Promise<
     };
 }
 
+/* The keys are in the EFI variables, which systemd-vmspawn copies from its
+ * firmware when a VM has none.  So they have to go for others to be used.
+ */
+const RESET_FIRMWARE = `
+case $(systemctl show -P ActiveState "$1") in inactive|failed) ;; *) exit 93;; esac
+# its disks are being copied
+[ ! -e "/run/systemd/system/$1.d/90-cockpit-busy.conf" ] || exit 94
+[ "$3" = check ] || rm -f -- "$2"
+`;
+
+async function resetFirmware(name: string, action: "check" | "remove"): Promise<void> {
+    await cockpit.spawn(["sh", "-ec", RESET_FIRMWARE, "sh", runnerUnit("vmspawn", name), `/var/lib/machines/${name}.raw.efinvramstate`, action],
+                        { err: "message", superuser: "require" })
+            .catch(ex => {
+                throw ex.exit_status == 93
+                    ? new Error(_("The virtual machine is in use. Shut it down first."))
+                    : ex.exit_status == 94
+                        ? new Error(_("The disks of this virtual machine are being copied. Try again when that is done."))
+                        : ex;
+            });
+}
+
+/* Not every architecture has such firmware */
+export const canSecureBoot = (): Promise<boolean> =>
+    cockpit.spawn(["systemd-vmspawn", SECURE_BOOT_OPTION, "--firmware=describe"], { err: "ignore" })
+            .then(() => true, () => false);
+
 /* Change the options of a VM, for the next time it starts.  systemd-vmspawn
  * has no configuration files, so this is a drop-in for the unit that replaces
  * the command line, and keeps what it does not know about.
@@ -1360,7 +1408,7 @@ export async function vmConfigureAhead(name: string, config: VmConfig): Promise<
  * removed first, so that the new one does not get its disks, its SSH keys
  * and its network.
  */
-export async function vmConfigure(name: string, config: VmConfig, fresh: boolean = false): Promise<void> {
+export async function vmConfigure(name: string, config: VmConfig, fresh: boolean = false, keepFirmware: boolean = false): Promise<void> {
     if (!canConfigureVms(systemVersion))
         throw new Error(vmVersionProblem(systemVersion));
     checkName(name);
@@ -1386,6 +1434,10 @@ export async function vmConfigure(name: string, config: VmConfig, fresh: boolean
         await checkMacs(name, [...(after.mac ? [after.mac] : []), ...after.cards.map(card => card.mac)]);
     // this refuses what cannot be written, before anything is
     const dropin = vmDropin(name, argv, after);
+    // a copy already has the variables that belong to its setting
+    const reset = config.secureBoot !== undefined && !keepFirmware;
+    if (reset)
+        await resetFirmware(name, "check");
 
     await cockpit.spawn(["mkdir", "-p", dir], { err: "message", superuser: "require" });
     if (config.sshKeys)
@@ -1394,6 +1446,8 @@ export async function vmConfigure(name: string, config: VmConfig, fresh: boolean
     const reload = () => cockpit.spawn(["systemctl", "daemon-reload"], { err: "message", superuser: "require" });
     try {
         await reload();
+        if (reset)
+            await resetFirmware(name, "remove");
     } catch (ex) {
         // Put the drop-in back as it was.  Until that is loaded, systemd may
         // still have the new one, and the error says so.

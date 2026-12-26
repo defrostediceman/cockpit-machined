@@ -14,7 +14,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, test } from 'node:test';
 
 import {
-    IN_USE, MISSING, NOT_LARGER, NO_SPACE, SCRIPT, snapshotId, vmGrowDisk, vmSnapshotCreate, vmSnapshotDelete,
+    IN_USE, MISSING, NOT_LARGER, NO_SPACE, OTHER_KEYS, SCRIPT, snapshotId, vmGrowDisk, vmSnapshotCreate, vmSnapshotDelete,
     vmSnapshotRestore, vmSnapshots, vmSnapshotsForget,
 } from '../../src/machinedApi/vmstorage.ts';
 
@@ -48,11 +48,12 @@ describe("the script", () => {
         dir = fs.mkdtempSync(path.join(os.tmpdir(), "vmstorage-"));
         fs.mkdirSync(file("bin"));
         write("state", "inactive\n");
+        write("command", "{ path=systemd-vmspawn ; argv[]=systemd-vmspawn --machine=web ; }\n");
         write("machines/web.raw", "image 1");
         write("machines/web.raw.efinvramstate", "efi 1");
         write("machines/web.raw.tpmstate/tpm", "tpm 1");
         write("disks/web/disk1.raw", "disk 1");
-        program("systemctl", '[ "$1" != show ] || cat "$DIR/state"');
+        program("systemctl", '[ "$1" != show ] || { [ "$3" = ActiveState ] && cat "$DIR/state" || cat "$DIR/command"; }');
     });
     afterEach(() => fs.rmSync(dir, { recursive: true }));
 
@@ -78,6 +79,23 @@ describe("the script", () => {
         write("machines/web.raw", "image 3");
         assert.equal(run("restore", ID), 0);
         assert.equal(read("machines/web.raw"), "image 1");
+    });
+
+    test("a snapshot with other keys for Secure Boot than the VM has is not restored", () => {
+        const on = "{ argv[]=systemd-vmspawn --firmware-features=secure-boot,enrolled-keys --machine=web ; }\n";
+        const off = "{ argv[]=systemd-vmspawn --machine=web ; }\n";
+        assert.equal(run("create", ID, ""), 0);
+        write("command", on);
+        assert.equal(run("restore", ID), OTHER_KEYS);
+        assert.equal(run("create", "20261225T120000Z", ""), 0);
+        assert.equal(run("restore", "20261225T120000Z"), 0);
+        write("command", off);
+        assert.equal(run("restore", "20261225T120000Z"), OTHER_KEYS);
+        // this is how to leave a feature out
+        write("command", "{ argv[]=systemd-vmspawn --firmware-features=secure-boot,~enrolled-keys --machine=web ; }\n");
+        assert.equal(run("restore", "20261225T120000Z"), OTHER_KEYS);
+        assert.equal(run("restore", ID), 0);
+        assertClean();
     });
 
     test("the VM is kept from starting while its disks are copied", () => {

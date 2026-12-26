@@ -22,6 +22,7 @@ The "Virtual machines" page runs disk images with
 - Switches networking between a tap interface on the host, a bridge of the
   host, QEMU user networking, and none. Sets the MAC address, and adds more
   [interfaces](#networks).
+- Turns on [Secure Boot](#secure-boot) with the keys of Microsoft.
 - Shares [directories of the host](#shared-directories) with VMs.
 - Opens VNC and serial consoles, and ejects the CD.
 - Opens the consoles of VMs that
@@ -93,6 +94,23 @@ TPM, and the disks that this page made for it. Restoring puts all of them back.
 | `/var/lib/cockpit-machined/snapshots/NAME` | Snapshots |
 | `/etc/systemd/system/systemd-vmspawn@NAME.service.d` | Settings of a VM |
 | `/etc/systemd/network/50-cockpit-vm-NAME.network`, `50-cockpit-vm-NAME@2.network` | Bridges of a VM |
+
+## Secure Boot
+
+VMs start with UEFI. By default systemd-vmspawn uses firmware without keys,
+which starts every system. With **Secure Boot**, in the dialog for a new VM or
+at **Firmware** on its page, the VM only starts what is signed for the keys of
+Microsoft: the 2011 and 2023 certificates for Windows and for other systems.
+
+- Most distributions have a shim that is signed for them. Images without one,
+  such as those of Alpine, do not start.
+- The setting can be changed while the VM is shut off. That makes new EFI
+  variables for the VM: its own boot entries and keys are lost, and disks that
+  its TPM unlocks can ask for their recovery key.
+- A snapshot has the EFI variables of then, so it is only restored while the
+  setting is the same.
+- The option is not there on hosts without such firmware, and only for images in
+  `/var/lib/machines`.
 
 ## Shared directories
 
