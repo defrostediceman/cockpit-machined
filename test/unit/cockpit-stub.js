@@ -11,10 +11,12 @@
  *       the handler that was given before; with none left the command prints nothing.
  *   cockpitStub.files[path] = "content" what cockpit.file(path).read() gives; null when it is not set
  *   cockpitStub.onRead((path, options) => content)   the same as a function, asked first
+ *   cockpitStub.onCall((path, interface, method, args) => reply)
+ *       what a D-Bus call gives, as the list of its values, or a failure as above
  *   cockpitStub.user = { id, name, ... }             who cockpit.user() gives; root after a reset
  *
  *   cockpitStub.spawns     [{ argv, options }] in the order of the calls
- *   cockpitStub.calls      the same, and { file, op: "read" | "replace" | "modify" | "watch" | "close", content }
+ *   cockpitStub.calls      the same, { method, args } of D-Bus calls, and { file, op: "read" | "replace" | "modify" | "watch" | "close", content }
  *   cockpitStub.replaced   { path: content } of what was written with replace()
  */
 
@@ -26,12 +28,14 @@ function reset() {
     stub.user = { ...ROOT };
     spawnHandlers = [];
     readHandlers = [];
+    callHandlers = [];
 }
 
 const ROOT = { id: 0, gid: 0, name: "root", full_name: "root", groups: ["root"], home: "/root", shell: "/bin/bash" };
 
 let spawnHandlers = [];
 let readHandlers = [];
+let callHandlers = [];
 
 /* An error as cockpit.spawn() and cockpit.file() give them */
 function fail({ exit_status = null, message, problem = null, exit_signal = null } = {}) {
@@ -101,6 +105,14 @@ function file(path, options = {}) {
     };
 }
 
+async function dbusCall(path, iface, method, args) {
+    stub.calls.push({ method, args });
+    const reply = answer(callHandlers, path, iface, method, args);
+    if (reply instanceof Error)
+        throw reply;
+    return reply ?? [];
+}
+
 /* "$0 and $1" with the arguments, or with an array or an object of them */
 function format(text, ...args) {
     const values = args.length == 1 && typeof args[0] == "object" && args[0] !== null ? args[0] : args;
@@ -112,6 +124,7 @@ const stub = {
     fail,
     onSpawn: handler => { spawnHandlers.push(handler) },
     onRead: handler => { readHandlers.push(handler) },
+    onCall: handler => { callHandlers.push(handler) },
     spawns: [],
     calls: [],
     files: {},
@@ -128,7 +141,7 @@ const cockpit = {
     script: (script, args = [], options = {}) => spawn(["/bin/sh", "-c", script, "--", ...args], options),
     file,
     channel: () => ({ addEventListener: () => {}, removeEventListener: () => {}, send: () => {}, close: () => {}, control: () => {} }),
-    dbus: () => ({}),
+    dbus: () => ({ options: {}, call: dbusCall }),
     user: async () => stub.user,
     hidden: false,
     language: "en",

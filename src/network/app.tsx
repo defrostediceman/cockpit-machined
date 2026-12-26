@@ -34,7 +34,7 @@ import {
     hasSettingsHere, isWritable, listFiles, madeHere, managerOf, portFiles, readFile, readRoutes, readRules, readTraffic, relativePath,
     unusedFiles,
 } from '../machinedApi/network';
-import { fromImage, readNetwork } from '../machinedApi/networkmanager';
+import { fromImage, madeWithNm, readNetwork } from '../machinedApi/networkmanager';
 import { type Origin, readOrigins } from '../machinedApi/extensionfiles';
 import { type NewKind, FileDialog, LinkDialog, RemoveFileDialog, RemoveLinkDialog } from './dialogs';
 import { Loaded } from '../shared/keep';
@@ -44,6 +44,9 @@ const _ = cockpit.gettext;
 const REFRESH_INTERVAL = 5000;
 
 superuser.reload_page_on_change();
+
+/* Which of the two run */
+interface Managers { networkd: boolean, networkManager: boolean }
 
 type Rates = Record<string, { rx: number, tx: number }>;
 
@@ -58,7 +61,7 @@ type Origins = Map<string, Origin>;
 
 function useNetwork() {
     const [links, setLinks] = useState<Link[] | null>(null);
-    const [managers, setManagers] = useState({ networkd: true, networkManager: false });
+    const [managers, setManagers] = useState<Managers>({ networkd: true, networkManager: false });
     const [rules, setRules] = useState<Rule[]>([]);
     const [files, setFiles] = useState<string[]>([]);
     const [origins, setOrigins] = useState<Origins>(new Map());
@@ -133,21 +136,22 @@ const stateColor = (state: string) => {
  * them, all files of systemd-networkd that can be changed, and how to read
  * everything again after a change
  */
-interface Shared { links: Link[], files: string[], origins: Origins, refresh: () => void }
+interface Shared { links: Link[], managers: Managers, files: string[], origins: Origins, refresh: () => void }
 
-const LinkActions = ({ link, links, files, refresh }: { link: Link } & Shared) => {
+const LinkActions = ({ link, links, managers, files, refresh }: { link: Link } & Shared) => {
     const Dialogs = useDialogs();
-    const ours = managerOf(link) != "NetworkManager" && hasSettingsHere(link, files);
+    const viaNm = managerOf(link) == "NetworkManager";
+    const ours = viaNm ? madeWithNm(link) : hasSettingsHere(link, files);
     return (
         <Flex className="network-link-actions">
             <Button variant="secondary" size="sm" id={`network-${link.name}-edit`} isDisabled={!superuser.allowed}
-                    onClick={() => Dialogs.show(<LinkDialog link={link} links={links} onDone={refresh} />)}>
+                    onClick={() => Dialogs.show(<LinkDialog link={link} links={links} managers={managers} onDone={refresh} />)}>
                 {_("Edit settings")}
             </Button>
             {ours &&
                 <Button variant="danger" size="sm" id={`network-${link.name}-remove`} isDisabled={!superuser.allowed}
                         onClick={() => Dialogs.show(<RemoveLinkDialog link={link} links={links} onDone={refresh} />)}>
-                    {madeHere(link) ? _("Delete") : _("Remove settings")}
+                    {viaNm || madeHere(link) ? _("Delete") : _("Remove settings")}
                 </Button>}
         </Flex>
     );
@@ -459,23 +463,23 @@ const NetworkPage = ({
     unused: string[],
     rates: Rates,
     problem: string | null,
-    managers: { networkd: boolean, networkManager: boolean },
+    managers: Managers,
     rules: Rule[],
     refresh: () => void
 }) => {
     const Dialogs = useDialogs();
-    const shared = { links: shown, files, origins, refresh };
-    // bridges, bonds, VLANs and files are made for systemd-networkd only
-    const actions = managers.networkd && (
+    const shared = { links: shown, managers, files, origins, refresh };
+    const actions = (managers.networkd || managers.networkManager) && (
         <Flex>
-            <Button variant="secondary" id="network-add-file" isDisabled={!superuser.allowed}
-                    onClick={() => Dialogs.show(<FileDialog onDone={refresh} />)}>
-                {_("Add configuration file")}
-            </Button>
+            {managers.networkd &&
+                <Button variant="secondary" id="network-add-file" isDisabled={!superuser.allowed}
+                        onClick={() => Dialogs.show(<FileDialog onDone={refresh} />)}>
+                    {_("Add configuration file")}
+                </Button>}
             {(["vlan", "bond", "bridge"] as NewKind[]).map(kind => (
                 <Button key={kind} variant={kind == "bridge" ? "primary" : "secondary"} id={"network-add-" + kind}
                         isDisabled={!superuser.allowed}
-                        onClick={() => Dialogs.show(<LinkDialog kind={kind} links={shown} onDone={refresh} />)}>
+                        onClick={() => Dialogs.show(<LinkDialog kind={kind} links={shown} managers={managers} onDone={refresh} />)}>
                     {{ vlan: _("Add VLAN"), bond: _("Add bond"), bridge: _("Add bridge") }[kind]}
                 </Button>
             ))}

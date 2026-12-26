@@ -12,6 +12,7 @@ or NetworkManager sets it up, or both, each for interfaces of its own.
   can be changed there.
 - Changes addresses, routes, DNS servers and MTU of an interface, with
   whichever manages it.
+- Adds, changes and deletes bridges, bonds and VLANs, with either of the two.
 - Without systemd-networkd, reads the interfaces from the kernel, so a host
   with NetworkManager alone, such as a desktop, is listed as well.
 
@@ -19,8 +20,8 @@ For systemd-networkd only:
 
 - Shows the `.netdev`, `.network` and `.link` files of an interface, and the
   leases of its DHCP server.
-- Adds bridges, with an optional DHCP server and NAT for what is attached,
-  plus bonds and VLANs. A bridge can keep VLANs apart.
+- Gives a bridge an optional DHCP server and NAT for what is attached, and can
+  have it keep VLANs apart.
 - Takes over an interface that no one managed, keeping its addresses and
   routes.
 - Edits, adds and deletes configuration files directly, for anything without
@@ -100,8 +101,36 @@ otherwise, and what newer images bring for it is then not used: the dialog
 says so first.
 A change until the next boot leaves it as it is.
 
+NetworkManager applies an MTU that is set back to automatic only when the
+interface is made again, such as at the next boot.
+
 Sharing a connection (`ipv4.method shared`) and IPv4 link-local are not for
-the dialog. Bridges, bonds and VLANs of NetworkManager are not made here.
+the dialog.
+
+### Bridges, bonds and VLANs
+
+On a host where both run, a new interface is for the one that manages the
+network cards, or for systemd-networkd when both have some. The dialog has a
+choice. An interface and its ports or parent need the same manager.
+
+- The page names its connections `cockpit-NAME`, and `cockpit-NAME-PORT` for a
+  port. It deletes only those, and changes ports only on bridges and bonds that
+  it made, not on those of libvirt, podman or an administrator.
+- A port is an Ethernet interface by its full name. Its own connection stays
+  as it is, unused, because that of the page has a higher priority. An interface
+  that other software set up is refused: the undo of NetworkManager does not
+  bring back its routes.
+- The connection of a port has no Ethernet settings, such as 802.1X or an MTU.
+- To make a port of the interface that you reach the host through, give the
+  bridge its address and gateway. With DHCP, the bridge may get another address
+  than the interface had, and the change is then undone.
+- When a bridge or bond is deleted, or a port leaves it, NetworkManager
+  connects the port again with the connection that it had. If there is none,
+  NetworkManager makes one with DHCP, which stays.
+- A bridge or bond that something else is on, such as a VLAN, is not deleted.
+- **Virtual machines only join bridges that systemd-networkd manages.** For a VM
+  on a bridge, choose systemd-networkd for it. A DHCP server, NAT and
+  "Keep VLANs apart" need systemd-networkd as well.
 
 ## Permanent or until the next boot
 

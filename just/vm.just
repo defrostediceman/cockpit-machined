@@ -271,9 +271,10 @@ vm-check *args:
         /usr/lib/systemd/network/*cmtest* 2>/dev/null
     if systemctl -q is-active NetworkManager; then
         rm -f /usr/lib/NetworkManager/system-connections/cmtest-* /etc/NetworkManager/system-connections/cmtest-* \
+            /etc/NetworkManager/system-connections/cockpit-cmtest-* /run/NetworkManager/system-connections/cockpit-cmtest-* \
             /etc/NetworkManager/system-connections/5e1f3c2a-7d4b-4c1e-9a6f-0c0de0000001.nmmeta
         nmcli connection reload
-        nmcli -t -f NAME connection show | grep '^cmtest-' | while read -r c; do nmcli connection delete "$c" >/dev/null 2>&1; done
+        nmcli -t -f NAME connection show | grep -E '^(cockpit-)?cmtest-' | while read -r c; do nmcli connection delete "$c" >/dev/null 2>&1; done
         for dev in enp0s2 enp0s3; do
             c=$(nmcli -g GENERAL.CONNECTION device show "$dev" 2>/dev/null)
             [ -z "$c" ] || nmcli connection modify --temporary "$c" ipv4.method auto ipv4.addresses "" ipv4.gateway "" ipv4.routes "" ipv6.method auto ipv6.routes "" 2>/dev/null
@@ -1281,6 +1282,22 @@ vm-check *args:
         page tforeign.mjs route
         sleep 35
         host "the route is there, with its metric, and only until the next boot" 'ip route show 10.123.0.0/16 | grep -q "via 10.0.2.2 .*metric 50" && nmcli -g GENERAL.STATE connection show "Wired connection 1" | grep -q activated'
+        # two ends of veth pairs as network cards: NetworkManager leaves veth alone unless told otherwise.  p0 has a
+        # connection of its own, which it has to get back
+        vm 'for i in 0 1; do ip link add cmtest-p$i type veth peer name cmtest-q$i && ip link set cmtest-q$i up && nmcli device set cmtest-p$i managed yes; done; nmcli connection add type ethernet con-name cmtest-p0 ifname cmtest-p0 ipv4.method manual ipv4.addresses 198.51.100.5/24 ipv6.method disabled >/dev/null && nmcli --wait 10 connection up cmtest-p0 >/dev/null' < /dev/null
+        page tforeign.mjs bridge
+        host "the bridge has its port and its address, and connections for good" 'ip -4 address show cmtest-br0 | grep -q 172.31.251.1/24 && ip link show cmtest-p0 | grep -q "master cmtest-br0" && test -e /etc/NetworkManager/system-connections/cockpit-cmtest-br0-cmtest-p0.nmconnection && ! ls /etc/systemd/network/*cmtest* 2>/dev/null'
+        page tforeign.mjs ports
+        soon "the port that left has its own address again, and the other one joined" 'ip -4 address show cmtest-p0 | grep -q 198.51.100.5/24 && ip link show cmtest-p1 | grep -q "master cmtest-br0"'
+        page tforeign.mjs vlan
+        host "the VLAN is on the bridge, until the next boot" 'ip -d link show cmtest-v10 | grep -q "vlan protocol 802.1Q id 10" && ip -4 address show cmtest-v10 | grep -q 172.31.240.1/24 && test ! -e /etc/NetworkManager/system-connections/cockpit-cmtest-v10.nmconnection'
+        page tforeign.mjs bond
+        host "the bond has its port" 'ip link show cmtest-p0 | grep -q "master cmtest-bd0" && ip -d link show cmtest-bd0 | grep -q "mode active-backup"'
+        page tforeign.mjs delete
+        soon "all of them are gone, and the port has its own address again" '! ls -d /sys/class/net/cmtest-br0 /sys/class/net/cmtest-bd0 /sys/class/net/cmtest-v10 2>/dev/null && ! nmcli -t -f NAME connection | grep ^cockpit-cmtest- && ip -4 address show cmtest-p0 | grep -q 198.51.100.5/24'
+        (page tforeign.mjs bridgecut) || true
+        soon "NetworkManager undid the bridge that cut the page off" 'ip -4 address show enp0s2 | grep -q 10.0.2.15 && test ! -e /sys/class/net/cmtest-br1 && ! nmcli -t -f NAME connection | grep ^cockpit-cmtest-'
+        vm 'nmcli connection delete cmtest-p0 >/dev/null; ip link del cmtest-p0; ip link del cmtest-p1' < /dev/null
         vm 'bootc usr-overlay >/dev/null 2>&1 || true; mkdir -p /usr/lib/NetworkManager/system-connections && printf "[connection]\nid=cmtest-nm0\nuuid=5e1f3c2a-7d4b-4c1e-9a6f-0c0de0000001\ntype=dummy\ninterface-name=cmtest-nm0\n\n[ipv4]\nmethod=manual\naddress1=10.99.0.5/24\n\n[ipv6]\nmethod=disabled\n" > /usr/lib/NetworkManager/system-connections/cmtest-nm0.nmconnection && chmod 600 /usr/lib/NetworkManager/system-connections/cmtest-nm0.nmconnection && nmcli connection reload && nmcli connection up cmtest-nm0 >/dev/null' < /dev/null
         page tforeign.mjs image
         host "the route of the image connection is in table 112, and nothing was written to /etc" 'ip route show table 112 | grep -q "10.124.0.0/16 via 10.99.0.1" && ! ls /etc/NetworkManager/system-connections/*cmtest-nm0* 2>/dev/null'

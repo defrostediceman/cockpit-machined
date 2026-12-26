@@ -210,7 +210,7 @@ export const bridgeLabel = (bridge: string, vlan?: VmVlan) =>
 export const bridgeHelp = () =>
     _("The VM is connected to a bridge of the host. If a physical interface is a port of the bridge, the VM is on that network. Bridges are created on the Networking page.");
 
-export const noBridges = () => _("There is no bridge that systemd-networkd made. Create one on the Networking page.");
+export const noBridges = () => _("There is no bridge that systemd-networkd made. Create one on the Networking page, managed by systemd-networkd.");
 
 /* A tap interface is only of use when systemd-networkd sets it up */
 export const networkdWarning = () =>

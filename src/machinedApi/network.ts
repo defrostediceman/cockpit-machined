@@ -85,6 +85,8 @@ export interface NmConnection {
     file: string;
     /* Changed since it was last written, or never written */
     unsaved: boolean;
+    /* Only shows what someone else set up on the interface */
+    external: boolean;
 }
 
 /* Which of the two configures an interface: systemd-networkd with a
@@ -96,6 +98,30 @@ export function managerOf(link: Link): Manager {
     if (link.managed)
         return "networkd";
     return link.nm?.managed && link.nm.connection ? "NetworkManager" : "";
+}
+
+export const managerTitle = (manager: Manager) => manager == "networkd" ? "systemd-networkd" : manager;
+
+/* Which of the two gets a new interface: the only one that runs, or else the
+ * one that has the network cards
+ */
+export function newLinkManager(links: Link[], running: { networkd: boolean, networkManager: boolean }): Manager {
+    if (!running.networkd || !running.networkManager)
+        return running.networkManager ? "NetworkManager" : "networkd";
+    const cards = links.filter(l => !l.kind && l.type != "loopback").map(managerOf);
+    return cards.includes("NetworkManager") && !cards.includes("networkd") ? "NetworkManager" : "networkd";
+}
+
+/* A port or parent and what is on it need the same manager: each of the two
+ * would undo what the other does.  What is wrong with these, or "".
+ */
+export function managerClash(names: string[], links: Link[], manager: Manager): string {
+    const other = links.find(l => names.includes(l.name) && managerOf(l) && managerOf(l) != manager &&
+        (l.managed || !l.nm?.connection?.external));
+    return other
+        ? cockpit.format(_("$0 is managed by $1, so it cannot be used for an interface that $2 manages."),
+                         other.name, managerTitle(managerOf(other)), managerTitle(manager))
+        : "";
 }
 
 const hex = (bytes: unknown) => Array.isArray(bytes)
