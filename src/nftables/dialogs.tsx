@@ -9,6 +9,7 @@ import cockpit from 'cockpit';
 
 import { Alert } from "@patternfly/react-core/dist/esm/components/Alert";
 import { Button } from "@patternfly/react-core/dist/esm/components/Button";
+import { Checkbox } from "@patternfly/react-core/dist/esm/components/Checkbox";
 import { Form, FormGroup } from "@patternfly/react-core/dist/esm/components/Form";
 import { FormSelect, FormSelectOption } from "@patternfly/react-core/dist/esm/components/FormSelect";
 import { Modal, ModalBody, ModalFooter, ModalHeader } from '@patternfly/react-core/dist/esm/components/Modal';
@@ -102,6 +103,13 @@ const Select = ({ id, label, value, onChange, options }: { id: string, label: st
     </FormGroup>
 );
 
+const LogField = ({ id, label, value, onChange }: { id: string, label: string, value: boolean, onChange: (value: boolean) => void }) => (
+    <FormGroup label={_("Log")} fieldId={id} hasNoPaddingTop>
+        <Checkbox id={id} label={label} isChecked={value} onChange={(_event, value) => onChange(value)}
+                  description={_("Up to about 10 packets per second, listed under \"Logged packets\" while this page is open")} />
+    </FormGroup>
+);
+
 /* One rule with everything that it can have; a new one without `index` */
 export const RuleDialog = ({
     state, chain, index, links, onDone
@@ -128,6 +136,7 @@ export const RuleDialog = ({
     const [address, setAddress] = useState(old?.action.type == "dnat" ? old.action.address : "");
     const [port, setPort] = useState(old?.action.type == "dnat" ? String(old.action.port ?? "") : "");
     const [comment, setComment] = useState(old?.comment ?? "");
+    const [log, setLog] = useState(!!old?.log);
     const [place, setPlace] = useState(String((index ?? chain.rules.length) + 1));
 
     function rule(): Rule {
@@ -146,6 +155,7 @@ export const RuleDialog = ({
             ...(old?.fromHost ? { fromHost: true as const } : {}),
             action: what,
             ...(comment.trim() ? { comment: comment.trim() } : {}),
+            ...(log ? { log } : {}),
         };
     }
 
@@ -174,7 +184,7 @@ export const RuleDialog = ({
         ...(!isNat && own.length > 0 ? [["jump", _("Jump to another chain")]] as [string, string][] : []),
         ["return", _("Leave this chain")],
     ];
-    const preview = invalidRule(ruleset, name, rule()) === null ? formatRule(rule()).join("\n") : "";
+    const preview = invalidRule(ruleset, name, rule()) === null ? formatRule(rule(), `${name} ${place}`).join("\n") : "";
     const forward = ruleset.chains.find(c => c.name == "forward");
     const sets = (type: SetType) => ruleset.sets.filter(s => s.type == type).map(s => "@" + s.name)
             .join(", ");
@@ -182,7 +192,7 @@ export const RuleDialog = ({
     return (
         <EditDialog id={id} state={state} onDone={onDone} make={make} label={old ? _("Save") : _("Add")}
                     title={old ? cockpit.format(_("Rule $0 of chain $1"), (index ?? 0) + 1, name) : cockpit.format(_("Add rule to chain $0"), name)}
-                    changed={[iif, oif, from, to, services, ct, family, action, target, address, port, comment, place]}>
+                    changed={[iif, oif, from, to, services, ct, family, action, target, address, port, comment, log, place]}>
             <Select id={id + "-action"} label={_("Action")} value={action} onChange={setAction} options={actions} />
             {action == "jump" && <Select id={id + "-target"} label={_("Chain")} value={target} onChange={setTarget} options={own.map(c => [c, c])} />}
             {action == "dnat" && <>
@@ -215,6 +225,7 @@ export const RuleDialog = ({
             <Select id={id + "-family"} label={_("Protocol")} value={family} onChange={setFamily}
                     options={[["", _("IPv4 and IPv6")], ["ip", _("IPv4 only")], ["ip6", _("IPv6 only")]]} />
             <Field id={id + "-comment"} label={_("Comment")} value={comment} onChange={setComment} />
+            <LogField id={id + "-log"} label={_("Log matching packets")} value={log} onChange={setLog} />
             <Field id={id + "-place"} label={_("Place")} value={place} onChange={setPlace}
                    helper={_("The first rule that matches a packet decides, so the order matters.")} />
             {preview && <FormGroup label="nft" fieldId={id + "-nft"}><NftText id={id + "-nft"} text={preview} /></FormGroup>}
@@ -230,19 +241,23 @@ export const ChainDialog = ({ state, chain, onDone }: { state: FirewallState, ch
     const [kind, setKind] = useState<string>(chain?.name ?? free[0] ?? "");
     const [name, setName] = useState("");
     const [policy, setPolicy] = useState<string>(chain?.policy ?? "accept");
+    const [log, setLog] = useState(!!chain?.log);
     const filters = isHook(kind) && kind != "prerouting" && kind != "postrouting";
 
     function make() {
         const next = copy(ruleset);
         const there = next.chains.find(c => c.name == chain?.name);
+        const logs = filters && policy == "drop" && log ? { log } : {};
         if (there) {
-            there.policy = policy as "accept";
+            delete there.log;
+            Object.assign(there, { policy, ...logs });
         } else if (isHook(kind)) {
             // in the order that a packet meets them, before those of one's own
             const after = next.chains.findIndex(c => !isHook(c.name) || HOOKS.indexOf(c.name) > HOOKS.indexOf(kind));
             next.chains.splice(after < 0 ? next.chains.length : after, 0, {
                 name: kind,
                 policy: filters ? policy as "accept" : "accept",
+                ...logs,
                 rules: filters ? [{ ct: "replies", action: { type: "accept" } }, { ct: "invalid", action: { type: "drop" } }] : [],
             });
         } else {
@@ -254,7 +269,7 @@ export const ChainDialog = ({ state, chain, onDone }: { state: FirewallState, ch
     }
 
     return (
-        <EditDialog id={id} state={state} onDone={onDone} make={make} changed={[kind, name, policy]}
+        <EditDialog id={id} state={state} onDone={onDone} make={make} changed={[kind, name, policy, log]}
                     title={chain ? cockpit.format(_("Chain $0"), chain.name) : _("Add chain")} label={chain ? _("Save") : _("Add")}>
             {!chain &&
                 <Select id={id + "-kind"} label={_("For")} value={kind} onChange={setKind}
@@ -263,6 +278,7 @@ export const ChainDialog = ({ state, chain, onDone }: { state: FirewallState, ch
             {filters &&
                 <Select id={id + "-policy"} label={_("Policy")} value={policy} onChange={setPolicy}
                         options={[["accept", _("Accept traffic that matches no rule")], ["drop", _("Drop traffic that no rule accepts")]]} />}
+            {filters && policy == "drop" && <LogField id={id + "-log"} label={_("Log what the policy drops")} value={log} onChange={setLog} />}
         </EditDialog>
     );
 };

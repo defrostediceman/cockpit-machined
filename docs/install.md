@@ -9,7 +9,7 @@
   `swtpm` gives VMs a TPM, `virtiofsd` shares directories with them, and
   `restic` [backs them up](backups.md). All three are recommended.
 - For the networking page: systemd-networkd managing the network.
-- For the firewall: `nft`.
+- For the firewall: `nft`, and `python3` to list logged packets.
 
 ## From a release
 

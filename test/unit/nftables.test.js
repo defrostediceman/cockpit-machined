@@ -410,8 +410,8 @@ describe("the zones in a file", () => {
         const everything = {
             sets: [{ name: "lan", type: "addresses", elements: ["10.0.0.0/8"] }],
             chains: [
-                { name: "prerouting", rules: [{ iif: ["eth0"], services: ["80/tcp"], action: { type: "dnat", address: "10.0.0.5", port: 8080 }, comment: "web" }] },
-                { name: "input", policy: "drop", rules: [{ ct: "replies", action: { type: "accept" } }, { from: ["@lan"], action: { type: "jump", chain: "extra" } }] },
+                { name: "prerouting", rules: [{ iif: ["eth0"], services: ["80/tcp"], action: { type: "dnat", address: "10.0.0.5", port: 8080 }, comment: "web", log: true }] },
+                { name: "input", policy: "drop", log: true, rules: [{ ct: "replies", action: { type: "accept" } }, { from: ["@lan"], action: { type: "jump", chain: "extra" } }] },
                 { name: "extra", rules: [] },
                 { name: "postrouting", rules: [{ oif: ["eth0"], to: ["1.1.1.1"], family: "ip", fromHost: true, action: { type: "masquerade" } }] },
             ],
@@ -524,7 +524,7 @@ describe("the state of the firewall", () => {
     test("rules that are not what this version makes of the zones", async () => {
         const firewall = { zones: [zone({ allowed: ["ssh"] })] };
         // as an earlier version wrote them: without the rule for DHCPv6
-        stub.files[PERMANENT_FILE] = formatRuleset(firewall).replace("\t\tip6 daddr fe80::/10 udp dport 546 accept\n", "");
+        stub.files[PERMANENT_FILE] = formatRuleset(firewall).replace("\t\tip6 daddr fe80::/10 udp dport 546 counter accept\n", "");
         let state = await readFirewall();
         assert.deepEqual(state.ruleset, fromZones(firewall));
         assert.equal(state.outdated, true);
@@ -550,6 +550,51 @@ describe("the state of the firewall", () => {
         stub.files[PERMANENT_FILE] = '# cockpit-nftables: {"version":2,"zones":[]}\n';
         state = await readFirewall();
         assert.equal(state.outdated, false);
+    });
+
+    test("rules that only do not count yet are those of an earlier version, and nobody changed them", async () => {
+        // word for word what it wrote
+        const text = `# cockpit-nftables: {"version":2,"sets":[{"name":"my_counter","type":"ports","elements":["http"]}],"chains":[{"name":"input","policy":"drop","rules":[{"ct":"replies","action":{"type":"accept"}},{"from":["192.0.2.1"],"services":["dns","@my_counter"],"action":{"type":"accept"},"comment":"the counter in the shop"},{"iif":["eth0"],"action":{"type":"jump","chain":"extra"}}]},{"name":"extra","rules":[{"action":{"type":"return"}}]},{"name":"postrouting","rules":[{"oif":["eth0"],"action":{"type":"masquerade"}}]}]}
+# Written by cockpit-nftables from the line above; changes below are lost with the next change there.
+
+table inet cockpit_nftables
+delete table inet cockpit_nftables
+
+table inet cockpit_nftables {
+\tset my_counter {
+\t\ttype inet_proto . inet_service
+\t\tflags interval
+\t\telements = { tcp . 80 }
+\t}
+
+\tchain input {
+\t\ttype filter hook input priority filter; policy drop;
+\t\tct state established,related accept
+\t\tip saddr 192.0.2.1 tcp dport 53 accept comment "the counter in the shop"
+\t\tip saddr 192.0.2.1 udp dport 53 accept comment "the counter in the shop"
+\t\tip saddr 192.0.2.1 meta l4proto . th dport @my_counter accept comment "the counter in the shop"
+\t\tiifname "eth0" jump extra
+\t}
+
+\tchain extra {
+\t\treturn
+\t}
+
+\tchain postrouting {
+\t\ttype nat hook postrouting priority srcnat; policy accept;
+\t\toifname "eth0" masquerade
+\t}
+}
+`;
+        const outdated = async text => { stub.files[PERMANENT_FILE] = text; return (await readFirewall()).outdated };
+        assert.equal(await outdated(text), false);
+        const counted = formatFile(parseModel(text).ruleset);
+        assert.notEqual(counted, text);
+        assert.equal(counted.split("\n")[0], text.split("\n")[0]);
+        assert.equal(await outdated(counted), false);
+
+        // someone changed them by hand
+        assert.equal(await outdated(counted.replace("counter jump extra", "jump extra")), true);
     });
 
     test("a file that cannot be read is named, and is not taken for no zones", async () => {
@@ -579,9 +624,9 @@ describe("the state of the firewall", () => {
                 { table: { family: "inet", name: "firewalld", handle: 1 } },
                 { chain: { family: "inet", table: "firewalld", name: "filter_INPUT", handle: 2, type: "filter", hook: "input", prio: 10, policy: "accept" } },
                 { chain: { family: "inet", table: "firewalld", name: "filter_IN_public", handle: 3 } },
-                { rule: { family: "inet", table: "firewalld", chain: "filter_INPUT", handle: 4, expr: [] } },
-                { rule: { family: "inet", table: "firewalld", chain: "filter_IN_public", handle: 5, expr: [] } },
-                { rule: { family: "inet", table: "firewalld", chain: "filter_IN_public", handle: 6, expr: [] } },
+                { rule: { family: "inet", table: "firewalld", chain: "filter_INPUT", handle: 4, expr: [{ counter: { packets: 3, bytes: 180 } }, { accept: null }] } },
+                { rule: { family: "inet", table: "firewalld", chain: "filter_IN_public", handle: 5, expr: [{ log: { prefix: "a", group: 7 } }, { counter: { packets: 1, bytes: 60 } }] } },
+                { rule: { family: "inet", table: "firewalld", chain: "filter_IN_public", handle: 6, expr: [{ log: { prefix: "for the kernel log" } }, { counter: { packets: 0, bytes: 0 } }] } },
                 { table: { family: "ip", name: "nat", handle: 2 } },
             ]
         }));
@@ -590,12 +635,13 @@ describe("the state of the firewall", () => {
                 family: "inet",
                 name: "firewalld",
                 rules: 3,
+                groups: [7],
                 chains: [
-                    { name: "filter_INPUT", hook: "input", type: "filter", policy: "accept", rules: 1 },
-                    { name: "filter_IN_public", hook: "", type: "", policy: "", rules: 2 },
+                    { name: "filter_INPUT", hook: "input", type: "filter", policy: "accept", rules: 1, counters: [{ packets: 3, bytes: 180 }] },
+                    { name: "filter_IN_public", hook: "", type: "", policy: "", rules: 2, counters: [{ packets: 1, bytes: 60 }, { packets: 0, bytes: 0 }] },
                 ],
             },
-            { family: "ip", name: "nat", rules: 0, chains: [] },
+            { family: "ip", name: "nat", rules: 0, groups: [], chains: [] },
         ]);
         assert.deepEqual(stub.spawns[0].argv, ["nft", "-j", "list", "ruleset"]);
     });
@@ -1290,7 +1336,7 @@ describe("a change of the zones", () => {
         cockpit.transport.host = "other.example";
         host({ connections: ["[10.0.2.15]:22 [10.0.2.2]:40022"] });
         const closing = { zones: [zone({ interfaces: ["enp0s2"], allowed: ["cockpit"] })] };
-        stub.files[PERMANENT_FILE] = formatRuleset(closing).replace("tcp dport 9090 accept", "tcp dport { 22, 9090 } accept");
+        stub.files[PERMANENT_FILE] = formatRuleset(closing).replace("tcp dport 9090 counter accept", "tcp dport { 22, 9090 } counter accept");
         const from = await readFirewall();
         assert.equal(from.active, true);
         assert.equal(from.outdated, true);
@@ -1341,7 +1387,7 @@ describe("a change of the zones", () => {
         // someone changed the rules below the zones since the page read them
         stub.calls.length = 0;
         from = await readFirewall();
-        stub.files[PERMANENT_FILE] = formatRuleset(closing).replace("tcp dport 9090 accept", "tcp dport { 22, 9090 } accept");
+        stub.files[PERMANENT_FILE] = formatRuleset(closing).replace("tcp dport 9090 counter accept", "tcp dport { 22, 9090 } counter accept");
         result = await settle(applyFirewall(next, "permanent", { from }));
         assert.equal(result.error?.message, "The firewall of this host has been changed in the meantime. Close this dialog to see them.");
         assert.equal(asked().includes("prepare"), false);

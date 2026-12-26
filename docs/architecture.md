@@ -44,7 +44,8 @@ ESLint enforces that.
 - `bootc` and `systemd-sysupdate` for the system image. Updates run in a
   transient unit, so that they outlive the page. That of systemd-sysupdate
   starts through `env`, which leaves it unconfined.
-- `nft` for the firewall.
+- `nft` for the firewall. A short Python program reads logged packets from the
+  kernel (NFLOG) while the page is open.
 - `cockpit-machined-backup`, a program of this repository, for backups. It also
   runs without the page, from a systemd timer.
 - `cockpit-machined-notify`, also of this repository, sends notifications with

@@ -5,9 +5,11 @@ export const ready = f => f.locator('#firewall-add-rule:not([disabled])').waitFo
 export const chain = (f, name) => f.locator(`#firewall-chain-${name}`);
 export const rows = (f, name) => chain(f, name).locator('tbody tr[data-row-name]');
 
-// Until the rules of a chain, or of all, are not what they were
+const lines = async f => (await f.locator('.firewall-line').allInnerTexts()).join('\n');
+
+// Until the rules are not what they were; what they count changes by itself
 async function changed(f, before) {
-    for (const until = Date.now() + 15000; await f.locator('#app').innerText() === before;) {
+    for (const until = Date.now() + 15000; await lines(f) === before;) {
         if (Date.now() > until)
             throw new Error('the page looks as before the change');
         await new Promise(resolve => setTimeout(resolve, 100));
@@ -36,7 +38,7 @@ async function side(f, which, value) {
 // Add a rule with the wizard: from and to are [kind, value]; without services it is about everything
 export async function wizard(f, { from = ['any'], to = ['host'], services, action = 'accept', both, comment, keep = 'transient', refused, look }) {
     await ready(f);
-    const before = await f.locator('#app').innerText();
+    const before = await lines(f);
     await f.click('#firewall-add-rule');
     await side(f, 'from', from);
     await side(f, 'to', to);
@@ -63,17 +65,18 @@ export async function wizard(f, { from = ['any'], to = ['host'], services, actio
 export async function fill(f, dialog, fields, { keep = 'transient', refused } = {}) {
     for (const [field, value] of Object.entries(fields)) {
         const input = f.locator(`${dialog}-${field}`);
-        if (await input.evaluate(e => e.tagName) == 'SELECT') await input.selectOption(value);
+        if (typeof value == 'boolean') await input.setChecked(value);
+        else if (await input.evaluate(e => e.tagName) == 'SELECT') await input.selectOption(value);
         else await input.fill(value);
     }
     await f.check(`${dialog}-keep-${keep}`);
     return await finish(f, dialog, refused);
 }
 
-export async function addChain(f, fields) {
+export async function addChain(f, fields, options) {
     await ready(f);
     await f.click('#firewall-add-chain');
-    await fill(f, '#firewall-chain-dialog', fields);
+    await fill(f, '#firewall-chain-dialog', fields, options);
     await chain(f, fields.name || fields.kind).waitFor({ timeout: 15000 });
 }
 

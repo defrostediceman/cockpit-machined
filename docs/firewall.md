@@ -1,7 +1,7 @@
 # Firewall
 
-The "Firewall" page, in the `cockpit-nftables` package. It needs
-only `nft`, and works whatever manages the network.
+The "Firewall" page, in the `cockpit-nftables` package. It needs `nft`, and
+`python3` to list logged packets. It works whatever manages the network.
 
 It speaks the language of nftables: chains, rules and sets, in one table of
 its own.
@@ -28,7 +28,7 @@ rejects or drops goes to the front, after the replies.
   move a rule.
 - The policy of a chain is what happens to everything that no rule decides.
 - Each rule is listed in words, with its nftables lines beside it. **Edit**
-  has every field.
+  has every field, and shows the lines for logging as well.
 - A chain of your own has rules that other chains jump to.
 - A set gives addresses, ports or interfaces a name that many rules can use.
   It is edited in one place.
@@ -43,6 +43,25 @@ bond. The page says so when a rule names a port.
 **Start with a typical host** makes a first firewall: replies, pings, ssh and
 Cockpit come in, and nothing else. It leaves traffic that passes through the
 host alone.
+
+## Counters and logged packets
+
+- Every rule and the policy of a chain count packets and bytes. The numbers
+  start again with every change to the firewall, and at boot. `prerouting` and
+  `postrouting` only see the first packet of a connection.
+- A firewall of an earlier version counts from its next change on.
+- **Log matching packets** in a rule and **Log what the policy drops** in the
+  policy of a chain send packets to NFLOG group 9090: about 10 a second for
+  each nftables line. The counters count all.
+- **Logged packets** lists them while the page is open, with the chain and the
+  number of the rule. Nothing is stored.
+- It also lists the packets of rules in other tables that have `log group N`.
+  Those with a plain `log` are in the journal: `journalctl -k`.
+- Only one program can read a group. While the page is open, a program such as
+  `ulogd` cannot start to read the groups that the page reads.
+
+A version of the page without logging cannot change a firewall that logs. It
+still loads at boot.
 
 ## From zones
 
@@ -60,7 +79,8 @@ file.
 | `cockpit-nftables.service` | Loads the permanent rules at boot with `nft -f` |
 | `nftables.service.d/50-cockpit-nftables.conf` | Loads them again after `nftables.service` starts or reloads |
 
-Nothing else runs on the host.
+Nothing else runs on the host, except a reader of logged packets while the page
+is open.
 
 ## Safety
 

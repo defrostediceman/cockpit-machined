@@ -18,7 +18,7 @@ const link = value => ({ kind: "interface", value });
 const address = value => ({ kind: "address", value });
 const set = value => ({ kind: "set", value });
 const wish = w => ({ from: any, to: host, services: "", action: "accept", both: false, comment: "", ...w });
-const REPLIES = "ct state established,related accept";
+const REPLIES = "ct state established,related counter accept";
 
 const make = (before, w) => {
     const full = wish(w);
@@ -29,26 +29,26 @@ const make = (before, w) => {
     assert.equal(invalidRuleset(result.ruleset), null);
     return result;
 };
-const lines = (ruleset, chain) => ruleset.chains.find(c => c.name == chain).rules.flatMap(formatRule);
+const lines = (ruleset, chain) => ruleset.chains.find(c => c.name == chain).rules.flatMap((rule, i) => formatRule(rule, `${chain} ${i + 1}`));
 
 describe("the chain of a wish", () => {
     test("to this host, from it, and through it", () => {
         const chains = w => addedLines(make({ ...EMPTY, sets: SETS }, w));
         assert.deepEqual(chains({ from: address("10.0.0.5, 10.1.0.0/16"), services: "ssh 443/tcp" }),
-                         [{ chain: "input", lines: [REPLIES, "ip saddr { 10.0.0.5, 10.1.0.0/16 } tcp dport { 22, 443 } accept"] }]);
+                         [{ chain: "input", lines: [REPLIES, "ip saddr { 10.0.0.5, 10.1.0.0/16 } tcp dport { 22, 443 } counter accept"] }]);
         assert.deepEqual(chains({ from: host, to: set("lan"), action: "drop" }),
-                         [{ chain: "output", lines: [REPLIES, "ip daddr @lan_ip drop", "ip6 daddr @lan_ip6 drop"] }]);
+                         [{ chain: "output", lines: [REPLIES, "ip daddr @lan_ip counter drop", "ip6 daddr @lan_ip6 counter drop"] }]);
         assert.deepEqual(chains({ from: set("guests"), to: link("eth0"), services: "@web", comment: " out " }),
-                         [{ chain: "forward", lines: [REPLIES, 'iifname @guests oifname "eth0" meta l4proto . th dport @web accept comment "out"'] }]);
+                         [{ chain: "forward", lines: [REPLIES, 'iifname @guests oifname "eth0" meta l4proto . th dport @web counter accept comment "out"'] }]);
     });
 
     test("both directions", () => {
         const both = make(EMPTY, { from: link("br0"), to: address("10.0.0.5"), both: true });
-        assert.deepEqual(lines(both.ruleset, "forward"), [REPLIES, 'iifname "br0" ip daddr 10.0.0.5 accept', 'oifname "br0" ip saddr 10.0.0.5 accept']);
+        assert.deepEqual(lines(both.ruleset, "forward"), [REPLIES, 'iifname "br0" ip daddr 10.0.0.5 counter accept', 'oifname "br0" ip saddr 10.0.0.5 counter accept']);
         const self = make(EMPTY, { from: address("10.0.0.5"), services: "ssh", both: true });
         assert.deepEqual(addedLines(self), [
-            { chain: "input", lines: [REPLIES, "ip saddr 10.0.0.5 tcp dport 22 accept"] },
-            { chain: "output", lines: [REPLIES, "ip daddr 10.0.0.5 tcp dport 22 accept"] },
+            { chain: "input", lines: [REPLIES, "ip saddr 10.0.0.5 tcp dport 22 counter accept"] },
+            { chain: "output", lines: [REPLIES, "ip daddr 10.0.0.5 tcp dport 22 counter accept"] },
         ]);
         assert.deepEqual(self.created, ["input", "output"]);
         // any to any is the same rule both ways
@@ -59,9 +59,9 @@ describe("the chain of a wish", () => {
 describe("the place of a rule", () => {
     test("what lets in goes to the end, what turns away in front of it", () => {
         const open = make(typicalHost(), { services: "http" }).ruleset;
-        assert.equal(lines(open, "input").at(-1), "tcp dport 80 accept");
+        assert.equal(lines(open, "input").at(-1), "tcp dport 80 counter accept");
         const closed = make(open, { from: address("10.0.0.5"), action: "reject" }).ruleset;
-        assert.deepEqual(lines(closed, "input").slice(0, 4), [REPLIES, 'iifname "lo" accept', "ip saddr 10.0.0.5 reject with icmpx type admin-prohibited", "meta l4proto { icmp, ipv6-icmp } accept"]);
+        assert.deepEqual(lines(closed, "input").slice(0, 4), [REPLIES, 'iifname "lo" counter accept', "ip saddr 10.0.0.5 counter reject with icmpx type admin-prohibited", "meta l4proto { icmp, ipv6-icmp } counter accept"]);
         // and that is what happens
         const at = { link: "eth0", address: "192.168.1.2", port: 22, peer: "10.0.0.5" };
         assert.equal(blocks(open, at), null);
@@ -71,7 +71,7 @@ describe("the place of a rule", () => {
 
     test("before the last word of a chain, and before the chains of converted zones", () => {
         const last = { sets: [], chains: [{ name: "input", rules: [{ ct: "replies", action: { type: "accept" } }, { services: ["ssh"], action: { type: "accept" } }, { action: { type: "drop" } }] }] };
-        assert.deepEqual(lines(make(last, { services: "http" }).ruleset, "input"), [REPLIES, "tcp dport 22 accept", "tcp dport 80 accept", "drop"]);
+        assert.deepEqual(lines(make(last, { services: "http" }).ruleset, "input"), [REPLIES, "tcp dport 22 counter accept", "tcp dport 80 counter accept", "counter drop"]);
 
         const zones = fromZones({ zones: [{ name: "lan", interfaces: ["eth0"], incoming: "reject", allowed: ["ssh"], forwardTo: [], masquerade: false }] });
         const at = { link: "eth0", address: "192.168.1.2", port: 80, peer: "10.0.0.5" };
@@ -116,6 +116,11 @@ describe("the place of a rule", () => {
         const denied = make(EMPTY, { from: link("eth0"), to: link("br0"), action: "drop" }).ruleset;
         assert.equal(follow(denied, "forward", { ...back, open: true }).action, "accept");
         assert.equal(follow(denied, "forward", { ...back, open: false }).action, "drop");
+    });
+
+    test("a rule for replies that logs is one as well", () => {
+        const before = { sets: [], chains: [{ name: "input", policy: "drop", rules: [{ ct: "replies", action: { type: "accept" }, log: true }] }] };
+        assert.equal(make(before, { services: "ssh" }).added.length, 1);
     });
 
     test("new chains come in the order that a packet meets them", () => {
