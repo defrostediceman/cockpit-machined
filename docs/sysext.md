@@ -79,7 +79,9 @@ updates" asks the server; nothing is downloaded until you update.
 
 An update covers the whole component, so images that are released together
 stay together. The page shows no command to remove them, because the next
-update would bring them back: turn them off instead.
+update would bring them back: turn them off instead. An extension that is only a
+link to an image elsewhere can come back as well, when a tool on the host
+manages it. The page points that out.
 
 ## Adding one
 

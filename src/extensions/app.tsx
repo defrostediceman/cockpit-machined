@@ -167,6 +167,8 @@ const Commands = ({ extension, component }: { extension: Extension, component?: 
                 ))}
                 {removable && <Detail label={_("Remove")}><Command>{removeCommand(extension)}</Command></Detail>}
             </DescriptionList>
+            {removable && extension.target != extension.path && !filesOf(extension).includes(extension.target!) &&
+                cockpit.format(_("Its image is kept elsewhere, in $0. What put it there may add this extension again if it was removed. Turn it off or change that configuration instead."), extension.target!)}
             {component && durations.length > 0 && _("An update would install this extension again if it was removed. Turn it off instead.")}
         </Stack>
     );
