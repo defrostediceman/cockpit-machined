@@ -3,7 +3,7 @@ codecheck: deps cockpit-lib
     test/common/static-code
 
 [group('test')]
-unit *files: deps cockpit-lib
+unit *files: deps cockpit-lib programs
     #!/usr/bin/env bash
     set -euo pipefail
     tests=()

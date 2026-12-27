@@ -13,7 +13,8 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, test } from 'node:test';
 
 const PACKAGING = new URL("../../packaging/", import.meta.url).pathname;
-const PROGRAM = PACKAGING + "cockpit-machined-notify";
+// of "just programs"
+const PROGRAM = new URL("../../bin/cockpit-machined-helper", import.meta.url).pathname;
 const UNIT = "cockpit-machined-backup.service";
 
 /* Writes down its command line, which every user of a host can read */
@@ -28,7 +29,7 @@ describe("the program for notifications", () => {
     const CONFIG = "root/var/lib/cockpit-machined/notify.json";
     const file = name => path.join(dir, name);
     const run = (command, { args = [], input = "", env = {} } = {}) => new Promise(resolve => {
-        const child = spawn("python3", ["-I", PROGRAM, "--root", file("root"), command, ...args],
+        const child = spawn(PROGRAM, ["--root", file("root"), "notify", command, ...args],
                             { env: { ...process.env, PATH: file("bin") + ":" + process.env.PATH, DIR: dir, no_proxy: "*", ...env } });
         let [stdout, stderr] = ["", ""];
         child.stdout.on("data", data => { stdout += data });
@@ -125,6 +126,6 @@ describe("the program for notifications", () => {
 
 test("the units start the program for what has failed", () => {
     const read = name => fs.readFileSync(PACKAGING + name, "utf8");
-    assert.match(read("cockpit-machined-notify@.service"), /\nExecStart=\/usr\/bin\/python3 -I \/usr\/libexec\/cockpit-machined-notify send %i\n/);
+    assert.match(read("cockpit-machined-notify@.service"), /\nExecStart=\/usr\/libexec\/cockpit-machined-helper notify send %i\n/);
     assert.match(read("cockpit-machined-notify.conf"), /\nOnFailure=cockpit-machined-notify@%n\.service\n/);
 });

@@ -3,13 +3,13 @@
  */
 
 /* Backups of virtual machines and containers.  All of the work is done by a program on the
- * host, packaging/cockpit-machined-backup, which also runs without this page.
+ * host, programs/cockpit-machined-helper, which also runs without this page.
  */
 
 import cockpit from 'cockpit';
 
 import {
-    type Share, type VmConfig, canShare, findMacs, holdsVmFiles, imageExists, listVmBridges, parseVmBridge, parseVmConfig, parseVmVlan,
+    type Share, type VmConfig, canShare, findMacs, helper, holdsVmFiles, imageExists, listVmBridges, parseVmBridge, parseVmConfig, parseVmVlan,
     realDirectory, validMachineName, validMountPoint, vmAddShare, vmConfigure, vmConfigureAhead, vmDefaultMac, vmsUpTo,
 } from './engine';
 import { normalizeMac, parseCards, randomMac, validMac } from './vmcards';
@@ -20,8 +20,6 @@ import { parseUsb } from './vmusb';
 const _ = cockpit.gettext;
 
 const SERVICE = "cockpit-machined-backup.service";
-/* They are in the second place when they were installed from source */
-const RUN = 'PATH=/usr/libexec:/usr/local/libexec:$PATH; exec "$@"';
 const DISKS = "/var/lib/cockpit-machined/disks";
 
 export const DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
@@ -159,7 +157,7 @@ function run(command: string[], name = "", input = ""): Promise<unknown> {
     });
 }
 
-const program = (...args: string[]) => ["sh", "-c", RUN, "sh", "cockpit-machined-backup", ...args];
+const program = (...args: string[]) => helper("backup", ...args);
 
 export const readStatus = () => run(program("status")) as Promise<Status>;
 export const listBackups = async (): Promise<Backup[]> =>
@@ -181,7 +179,7 @@ export const turnOff = () => run(program("off"));
 export const saveSettings = (settings: Settings, secrets: { password: string, env: string[], create: boolean }) =>
     run(program("setup"), "", JSON.stringify({ ...settings, ...secrets }));
 
-/* Where failures are reported to, by packaging/cockpit-machined-notify.  Of the addresses only the servers are known here. */
+/* Where failures are reported to, by programs/cockpit-machined-helper.  Of the addresses only the servers are known here. */
 export interface Notifications {
     server: string;
     token: boolean;
@@ -189,7 +187,7 @@ export interface Notifications {
     good: string | null;
 }
 
-const notify = (command: string) => ["sh", "-c", RUN, "sh", "cockpit-machined-notify", command];
+const notify = (command: string) => helper("notify", command);
 
 export const readNotifications = () => run(notify("status")) as Promise<Notifications | null>;
 export const saveNotifications = (settings: { address: string, token: string, good: string }) => run(notify("setup"), "", JSON.stringify(settings));

@@ -3,7 +3,7 @@
  */
 
 /* Snapshots of the disks of a virtual machine, and making its disks larger.
- * For one that runs, packaging/cockpit-machined-backup asks QEMU to do it.
+ * For one that runs, programs/cockpit-machined-helper asks QEMU to do it.
  *
  * Copying a disk can take minutes, and must neither be cut short by closing
  * the page nor meet a VM that starts in the meantime.  So a transient unit on
@@ -65,8 +65,8 @@ if [ "$(state)" = active ]; then
     # the second place is for what was installed from source
     PATH=$PATH:/usr/libexec:/usr/local/libexec
     case $action in
-    create) exec cockpit-machined-backup snapshot "$name" "$2" ;;
-    grow) exec cockpit-machined-backup grow "$name" "$1" "$2" ;;
+    create) exec cockpit-machined-helper backup snapshot "$name" "$2" ;;
+    grow) exec cockpit-machined-helper backup grow "$name" "$1" "$2" ;;
     esac
 fi
 

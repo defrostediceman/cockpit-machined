@@ -39,12 +39,8 @@ describe("what the page takes from the reader", () => {
 /* In a network namespace of a user namespace, as the rules are tried in nftables.test.js */
 describe("the reader for real", () => {
     const inNamespace = (argv, input) => spawnSync("unshare", ["-Urn", ...argv], { input, encoding: "utf8", timeout: 60000 });
-    const program = path.resolve("tmp/unit/cockpit-nftables-log");
-    const build = spawnSync("go", ["build", "-C", "programs", "-o", program, "./cockpit-nftables-log"],
-                            { encoding: "utf8", env: { ...process.env, CGO_ENABLED: "0", GOTOOLCHAIN: "local" } });
-    const skip = build.status !== 0
-        ? "the reader cannot be built here: " + (build.error?.message ?? build.stderr)
-        : inNamespace(["sh", "-c", "nft list tables && ip link"]).status === 0 ? false : "nft and ip cannot be run in a user namespace here";
+    const program = path.resolve("bin/cockpit-nftables-log");
+    const skip = inNamespace(["sh", "-c", "nft list tables && ip link"]).status === 0 ? false : "nft and ip cannot be run in a user namespace here";
 
     // where the checks of a change run, skipping is no way out
     if (skip && process.env.CMTEST_REQUIRE_NFT)

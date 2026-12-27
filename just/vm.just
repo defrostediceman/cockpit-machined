@@ -328,7 +328,7 @@ vm-check *args:
     for f in /var/lib/machines/cmtest-* /var/lib/machines/.#cmtest-*; do [ ! -e "$f" ] || { chattr -i "$f" 2>/dev/null; rm -rf -- "$f"; }; done
     rm -rf /etc/systemd/nspawn/cmtest-*.nspawn /etc/systemd/system/systemd-nspawn@cmtest-*.service.d /etc/systemd/system/systemd-vmspawn@cmtest-*.service.d \
         /var/lib/cockpit-machined/images/cmtest-* /var/lib/cockpit-machined/creating/cmtest-* /var/lib/cockpit-machined/disks/cmtest-* /var/lib/cockpit-machined/snapshots/cmtest-*
-    if grep -qs cmtest /var/lib/cockpit-machined/backup/config.json; then /usr/libexec/cockpit-machined-backup off; fi
+    if grep -qs cmtest /var/lib/cockpit-machined/backup/config.json; then /usr/libexec/cockpit-machined-helper backup off; fi
     rm -rf /var/tmp/cmtest-*
     systemctl daemon-reload
     systemctl reset-failed 'cmtest-*' 'cockpit-*-rollback.*' 'systemd-nspawn@cmtest-*' 'systemd-vmspawn@cmtest-*' 2>/dev/null
@@ -868,14 +868,14 @@ vm-check *args:
     for d in /var/tmp/cmtest-bkn /var/tmp/cmtest-bkp $home/cmtest-bku; do timeout 30 sh -c "until [ -s $d/b ]; do sleep 0.5; done"; done
 
     mkdir /var/tmp/cmtest-backup
-    b=/usr/libexec/cockpit-machined-backup
+    b="/usr/libexec/cockpit-machined-helper backup"
     $b setup <<< '{"repository":"/var/tmp/cmtest-backup","host":"cmtest","env":[],"exclude":[],"schedule":null,"keep":{"last":3,"daily":0,"weekly":0,"monthly":0},"password":"cmtest-pw","create":true}'
     $b status | jq -e '(.config | has("containers") | not) and .guests == []'
     EOF
         page tbackups.mjs "containers beside"
         vm 'cat > /run/cmtest/backup.sh && bash /run/cmtest/backup.sh' <<'EOF' || die "containers are not backed up and restored as they should be"
     set -euo pipefail
-    b=/usr/libexec/cockpit-machined-backup state=/var/lib/cockpit-machined/backup/state.json
+    b="/usr/libexec/cockpit-machined-helper backup" state=/var/lib/cockpit-machined/backup/state.json
     fail() { echo "backup: $*" >&2; jq 'del(.seen)' $state >&2; exit 1; }
     jq -e '.problem == null and (.guests | length == 4 and all(.code == null and .how == "paused" and .leftOut == []))' $state || fail "not backed up"
     ! ls /run/cockpit-machined/backup/held-* 2>/dev/null && [ ! -e /run/cockpit-machined/backup/stage ] || fail "something is left"
@@ -998,7 +998,7 @@ vm-check *args:
         vm bash -s "$1" "$n" "${3:-disk1.raw}" <<'EOF' || die "$n is not backed up and restored as it should be"
     set -euo pipefail
     fail() { echo "backup: $*" >&2; cat /var/lib/cockpit-machined/backup/state.json >&2; exit 1; }
-    b=/usr/libexec/cockpit-machined-backup n=$2 disk=$3 since=$(date '+%F %T')
+    b="/usr/libexec/cockpit-machined-helper backup" n=$2 disk=$3 since=$(date '+%F %T')
     state=$(systemctl is-active systemd-vmspawn@$n || true)
     if [ ! -d /var/tmp/cmtest-backup ]; then
         mkdir /var/tmp/cmtest-backup
@@ -1102,7 +1102,7 @@ vm-check *args:
     mkfs.ext4 -q -m 0 /var/tmp/cmtest-snap.img
     mount -o loop /var/tmp/cmtest-snap.img $s
     restorecon $s
-    /usr/libexec/cockpit-machined-backup snapshot cmtest-alp x
+    /usr/libexec/cockpit-machined-helper backup snapshot cmtest-alp x
     check
     EOF
         echo "ok        cmtest-alp has snapshots from while it ran, on both kinds of file systems, and a larger disk"
@@ -1116,7 +1116,7 @@ vm-check *args:
             diff <(sed "s/cmtest-alp/cmtest-rst/g; /^Environment=SYSTEMD_VMSPAWN_NETWORK_MAC/d" $d-alp.service.d/50-cockpit.conf) <(sed "/^Environment=SYSTEMD_VMSPAWN_NETWORK_MAC/d" $d-rst.service.d/50-cockpit.conf)'
         vm bash -s <<'EOF' || die "failed and good backups are not reported as they should be"
     set -euo pipefail
-    b=/usr/libexec/cockpit-machined-backup n=/usr/libexec/cockpit-machined-notify log=/run/cmtest/notify.log since=$(date '+%F %T')
+    b="/usr/libexec/cockpit-machined-helper backup" n="/usr/libexec/cockpit-machined-helper notify" log=/run/cmtest/notify.log since=$(date '+%F %T')
     fail() { echo "notify: $*" >&2; cat $log >&2; exit 1; }
     mkdir -p /run/cmtest; : > $log
     cat > /run/cmtest/listener.py <<'PY'
@@ -1258,7 +1258,7 @@ vm-check *args:
         host "the QEMU of cmtest-fu waits without io_uring" \
             'q=$(pgrep -P $(systemctl show -P MainPID systemd-vmspawn@cmtest-fu) qemu) && f=$(ls -l /proc/$q/fd) && grep -q eventpoll <<< "$f" && ! grep -q io_uring <<< "$f"'
         backup running cmtest-fu cloud-init-seed.img
-        vm '/usr/libexec/cockpit-machined-backup off; rm -rf /var/tmp/cmtest-backup /var/lib/machines/cmtest-rst.raw* /var/lib/cockpit-machined/disks/cmtest-rst' < /dev/null
+        vm '/usr/libexec/cockpit-machined-helper backup off; rm -rf /var/tmp/cmtest-backup /var/lib/machines/cmtest-rst.raw* /var/lib/cockpit-machined/disks/cmtest-rst' < /dev/null
         page tshares.mjs remove
         page tusb.mjs add
         vm 'echo 2-0:1.0 > /sys/bus/usb/drivers/hub/unbind' < /dev/null
@@ -1706,7 +1706,7 @@ vm-check *args:
         CMTEST_MACHINES="cmtest-rb1 cmtest-rb2" page tauto.mjs on
         vm bash -s <<'EOF' || die "the backup could not be set up"
     mkdir /var/tmp/cmtest-backup
-    /usr/libexec/cockpit-machined-backup setup <<< '{"repository":"/var/tmp/cmtest-backup","host":"cmtest","env":[],"exclude":[],"schedule":{"time":"'"$(date -d '+6 minutes' +%H:%M)"'","days":["Mon","Tue","Wed","Thu","Fri","Sat","Sun"]},"keep":{"last":3,"daily":0,"weekly":0,"monthly":0},"password":"cmtest-pw","create":true}'
+    /usr/libexec/cockpit-machined-helper backup setup <<< '{"repository":"/var/tmp/cmtest-backup","host":"cmtest","env":[],"exclude":[],"schedule":{"time":"'"$(date -d '+6 minutes' +%H:%M)"'","days":["Mon","Tue","Wed","Thu","Fri","Sat","Sun"]},"keep":{"last":3,"daily":0,"weekly":0,"monthly":0},"password":"cmtest-pw","create":true}'
     EOF
 
         note "restarting the test host"

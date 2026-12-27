@@ -50,7 +50,7 @@ const DEFAULTS: Omit<Settings, "host"> = {
     repository: "",
     exclude: [],
     containers: true,
-    schedule: { time: "02:00", days: DAYS },
+    schedule: { time: "04:00", days: DAYS },
     keep: { last: 3, daily: 7, weekly: 4, monthly: 6 },
 };
 

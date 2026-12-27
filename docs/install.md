@@ -203,7 +203,7 @@ Build as your user first: `just install` only copies what `just build` made.
 
 This installs the pages into `/usr/local/share/cockpit`, the programs into
 `/usr/local/libexec`, and the units for the firewall and for
-[notifications](backups.md#notifications) into `/usr/local/lib/systemd/system`. `just install-machined`,
+[backups and notifications](backups.md) into `/usr/local/lib/systemd/system`. `just install-machined`,
 `just install-image` and `just install-nftables` install one package. `PREFIX`, `DESTDIR` and
 `UNITDIR` change the paths. Nothing pulls in dependencies this way.
 

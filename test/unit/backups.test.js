@@ -15,7 +15,9 @@ import {
 } from '../../src/machinedApi/backups';
 
 const { cockpitStub } = globalThis;
-const PROGRAM = fs.readFileSync(new URL("../../packaging/cockpit-machined-backup", import.meta.url), "utf8");
+const SOURCE = new URL("../../programs/cockpit-machined-helper/", import.meta.url);
+const PROGRAM = fs.readdirSync(SOURCE).map(name => fs.readFileSync(new URL(name, SOURCE), "utf8"))
+        .join("");
 
 const SETTINGS = {
     repository: "/srv/it's here",
@@ -91,11 +93,11 @@ describe("backupHealth", () => {
 
 describe("problems", () => {
     test("each code of the program has a sentence, or a detail", () => {
-        const codes = new Set([...PROGRAM.matchAll(/Problem\("([A-Z_]+)"/g), ...PROGRAM.matchAll(/\d+: "([A-Z_]+)"/g)].map(match => match[1]));
+        const codes = new Set([...PROGRAM.matchAll(/problem\{"([A-Z_]+)"/g), ...PROGRAM.matchAll(/\d+: +"([A-Z_]+)"/g)].map(match => match[1]));
         assert.ok(codes.size > 12);
         for (const code of codes) {
             // the last two are for vmstorage.ts
-            if (!["RESTIC", "QEMU", "PODMAN", "ERROR", "NOT_ATTACHED", "NOT_LARGER"].includes(code))
+            if (!["RESTIC", "QEMU", "PODMAN", "DELIVERY", "ERROR", "NOT_ATTACHED", "NOT_LARGER"].includes(code))
                 assert.notEqual(problemText({ code, detail: "" }, "web"), "", code);
         }
         assert.equal(problemText({ code: "RESTIC", detail: "Fatal: x" }), "Fatal: x");
@@ -123,7 +125,7 @@ describe("set-up", () => {
         assert.deepEqual(JSON.parse(input), { ...SETTINGS, password: "s3cret", env: ["KEY=t0ken"], create: true });
 
         await saveNotifications({ address: "https://ntfy.example.com/s3cret", token: "t0ken", good: "" });
-        assert.equal(cockpitStub.spawns[1].argv.at(-2), "cockpit-machined-notify");
+        assert.deepEqual(cockpitStub.spawns[1].argv.slice(-3), ["cockpit-machined-helper", "notify", "setup"]);
         assert.doesNotMatch(cockpitStub.spawns[1].argv.join(" "), /s3cret|t0ken/);
     });
 
@@ -139,7 +141,7 @@ describe("set-up", () => {
     });
 
     test("the days are those of the program", () => {
-        assert.ok(PROGRAM.includes(`DAYS = [${DAYS.map(day => `"${day}"`).join(", ")}]`));
+        assert.ok(new RegExp(`days += \\[\\]string{${DAYS.map(day => `"${day}"`).join(", ")}}`).test(PROGRAM));
     });
 });
 
@@ -154,7 +156,7 @@ describe("containers", () => {
         assert.deepEqual((await readContainerBackup("abc12345")).leftOut, ["/srv/a"]);
         await restoreContainer("abc12345");
         const { argv } = cockpitStub.spawns.at(-1);
-        assert.deepEqual([argv[0], argv.slice(-3)], ["systemd-run", ["cockpit-machined-backup", "restore", "abc12345"]]);
+        assert.deepEqual([argv[0], argv.slice(-4)], ["systemd-run", ["cockpit-machined-helper", "backup", "restore", "abc12345"]]);
         assert.ok(argv.includes("--unit=cockpit-machined-restore-abc12345"));
         assert.equal(restoreProgress("abc12345"), "/run/cockpit-machined/backup/restore-abc12345.json");
 

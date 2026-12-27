@@ -19,7 +19,7 @@ import type { Machine } from '../types';
 import { addressToVerify, errorName, logDebug } from '../helpers';
 import { call, machined } from './client';
 import { PREVIOUS, runContainerUpdate } from './containerupdates';
-import { listBridges, machineStart, machineTerminate, setAutostart, validBridgeName as validBridge } from './engine';
+import { helper, listBridges, machineStart, machineTerminate, setAutostart, validBridgeName as validBridge } from './engine';
 import { forceStopUnit, stopUnit } from './guestunits';
 
 const _ = cockpit.gettext;
@@ -1517,299 +1517,8 @@ export function containerLogsChannel(machine: Machine): cockpit.Channel<string> 
     });
 }
 
-/* A shell in the container of a leader, for root: "python3 -I -c SHELL PID UNIT WORDS".
- *
- * It ends up with what the leader has and no more: its namespaces, its
- * control group, with the limits and the device policy of the unit, its
- * capabilities, its "no new privileges" and its system call filters.  The
- * filters are read from the leader as root can, with ptrace, which stops it
- * for that moment, and the shell gets them right before it starts: they are
- * for the container's programs, and need not let this one do its part.  A
- * shell that may not have filters of its own without "no new privileges"
- * gets that as well, which is more than the leader has and not less.
- * Up to the point where the
- * namespaces are entered, nothing of the container is run, loaded or put
- * into the environment of this program, and from there on nothing can be
- * loaded: Python would look for its modules in the files of the container.
- * The capabilities are down to those of the leader before the first process
- * gets into the PID namespace, where the container can get at it.
- *
- * machined knows the leader before systemd-nspawn is done with it: it waits
- * for the leader to become the first program of the container.  A shell
- * that is asked for right at the start would have all that root has.
- *
- * The environment of the leader is only taken when the leader is root in the
- * container.  Another user could set up what a shell of root runs first.
- *
- * What it says when it refuses comes in the language of the user: WORDS are
- * the translations of its messages, see shellMessages().
- */
-export const SHELL_PROGRAM = String.raw`
-import ctypes
-import json
-import os
-import re
-import signal
-import sys
-import time
-
-PATH = b"/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
-PR_CAPBSET_DROP, PR_SET_NO_NEW_PRIVS, PR_CAP_AMBIENT, PR_CAP_AMBIENT_CLEAR_ALL = 24, 38, 47, 4
-PR_SET_SECCOMP, SECCOMP_MODE_FILTER = 22, 2
-PTRACE_DETACH, PTRACE_SEIZE, PTRACE_INTERRUPT, PTRACE_SECCOMP_GET_FILTER = 17, 0x4206, 0x4207, 0x420c
-WALL = 0x40000000
-
-
-class SockFilter(ctypes.Structure):
-    _fields_ = [("code", ctypes.c_uint16), ("jt", ctypes.c_uint8), ("jf", ctypes.c_uint8), ("k", ctypes.c_uint32)]
-
-
-class SockFprog(ctypes.Structure):
-    _fields_ = [("len", ctypes.c_uint16), ("filter", ctypes.POINTER(SockFilter))]
-
-
-try:
-    MESSAGES = dict(json.loads(sys.argv[3]))
-except (IndexError, TypeError, ValueError):
-    MESSAGES = {}
-PLACEHOLDER = re.compile(r"\$(\d)")
-
-
-def say(text, *values):
-    # in the words of the page, with $0, $1, ... as cockpit.format() has them
-    text = MESSAGES.get(text) or text
-    return PLACEHOLDER.sub(lambda m: str(values[int(m[1])]) if int(m[1]) < len(values) else m[0], text)
-
-
-class Refusal(Exception):
-    def __init__(self, text, *values):
-        super().__init__(text)
-        self.text = text
-        self.values = values
-
-
-def refuse(text):
-    os.write(2, (say("No shell: $0", text) + "\r\n").encode())
-    os._exit(1)
-
-
-def enter(pid, unit):
-    proc = "/proc/%d/" % pid
-    libc = ctypes.CDLL(None, use_errno=True)
-    libc.prctl.argtypes = [ctypes.c_int] + [ctypes.c_ulong] * 4
-    header = (ctypes.c_uint32 * 2)(0x20080522, 0)
-    caps = (ctypes.c_uint32 * 6)()
-
-    def read(name):
-        with open(proc + name, "rb") as f:
-            return f.read(1 << 20)
-
-    def field(text, name):
-        for line in text.split(b"\n"):
-            key, colon, value = line.partition(b":")
-            if colon and key == name:
-                return value.split()
-        return []
-
-    def identity(path):
-        info = os.stat(path)
-        return (info.st_dev, info.st_ino)
-
-    def check(result):
-        if result != 0:
-            raise OSError(ctypes.get_errno(), os.strerror(ctypes.get_errno()))
-
-    def cgroup():
-        for line in read("cgroup").split(b"\n"):
-            if line.startswith(b"0::/"):
-                return line[3:]
-        raise Refusal("the container has no control group")
-
-    def elsewhere(name):
-        return identity(proc + "ns/" + name) != identity("/proc/self/ns/" + name)
-
-    # The system call filters of the leader, the oldest first, as they are to
-    # be put on again.  The leader stops while they are read, which no
-    # program of the container sees, and goes on as before.
-    def filters():
-        status = read("status")
-        mode = field(status, b"Seccomp")
-        if mode == [b"0"]:
-            return []
-        if mode != [b"2"]:
-            raise Refusal("the container runs in strict seccomp mode")
-        count = int(field(status, b"Seccomp_filters")[0])
-        libc.ptrace.argtypes = [ctypes.c_long, ctypes.c_long, ctypes.c_void_p, ctypes.c_void_p]
-        libc.ptrace.restype = ctypes.c_long
-        if libc.ptrace(PTRACE_SEIZE, pid, None, None) != 0:
-            raise Refusal("cannot read the system call filters: $0", os.strerror(ctypes.get_errno()))
-        programs = []
-        # a signal that stopped it before the interrupt did goes on to it
-        signal = 0
-        try:
-            check(libc.ptrace(PTRACE_INTERRUPT, pid, None, None))
-            status = os.waitpid(pid, WALL)[1]
-            if os.WIFSTOPPED(status) and status >> 16 == 0:
-                signal = os.WSTOPSIG(status)
-            for index in range(count):
-                size = libc.ptrace(PTRACE_SECCOMP_GET_FILTER, pid, index, None)
-                if size <= 0:
-                    raise Refusal("cannot read the system call filters: $0", os.strerror(ctypes.get_errno()))
-                program = (SockFilter * size)()
-                if libc.ptrace(PTRACE_SECCOMP_GET_FILTER, pid, index, program) != size:
-                    raise Refusal("the system call filters of the container changed")
-                programs.append(program)
-        finally:
-            libc.ptrace(PTRACE_DETACH, pid, None, signal)
-        if int(field(read("status"), b"Seccomp_filters")[0]) != count:
-            raise Refusal("the system call filters of the container changed")
-        # The oldest comes first, whatever ptrace(2) says: get_nth_filter()
-        # of the kernel counts from the oldest.  That is the order to put
-        # them on in, for the newest to decide first as it does in there.
-        return programs
-
-    # the same process until everything about it is read and opened
-    leader = os.pidfd_open(pid)
-
-    # a container, and not a process of the host
-    if not elsewhere("mnt"):
-        raise Refusal("process $0 is not in a container", pid)
-
-    # The leader starts out as a copy of the program that runs the container.
-    # It gives up what the container shall not have, and only then becomes
-    # the first program of the container.  Until then it is not to be copied.
-    for attempt in range(100):
-        try:
-            parent = int(field(read("status"), b"PPid")[0])
-            if identity(proc + "exe") != identity("/proc/%d/exe" % parent):
-                break
-        except FileNotFoundError:
-            break
-        time.sleep(0.1)
-        signal.pidfd_send_signal(leader, 0)
-    else:
-        raise Refusal("the container is still starting")
-
-    namespaces = {}
-    for name in ["user", "cgroup", "ipc", "uts", "net", "pid", "time", "mnt"]:
-        try:
-            if elsewhere(name):
-                namespaces[name] = os.open(proc + "ns/" + name, os.O_RDONLY)
-        except FileNotFoundError:
-            pass
-
-    # In a user namespace of its own the leader is nobody on the host, and
-    # neither is this program once it is in there; without one it has to be
-    # root's.
-    if "mnt" not in namespaces:
-        raise Refusal("process $0 is not in a container", pid)
-    if "user" not in namespaces and os.stat(proc).st_uid != 0:
-        raise Refusal("the container does not run as root")
-    if unit and b"/" + os.fsencode(unit) + b"/" not in cgroup() + b"/":
-        raise Refusal("process $0 is not in $1", pid, unit)
-
-    # the environment, when it is that of root in the container
-    status = read("status")
-    uid = int(field(status, b"Uid")[1])
-    inside = None
-    for line in read("uid_map").split(b"\n"):
-        ids = [int(n) for n in line.split()]
-        if len(ids) == 3 and ids[1] <= uid < ids[1] + ids[2]:
-            inside = uid - ids[1] + ids[0]
-    env = {}
-    if inside == 0:
-        for entry in read("environ").split(b"\0"):
-            name, equals, value = entry.partition(b"=")
-            if equals and name.replace(b"_", b"a").isalnum() and not name[:1].isdigit():
-                env[name] = value
-    env.setdefault(b"PATH", PATH)
-    env[b"TERM"] = b"xterm-256color"
-
-    bounding = int(field(status, b"CapBnd")[0], 16)
-    no_new_privs = field(status, b"NoNewPrivs") == [b"1"]
-    seccomp = filters()
-    with open("/proc/sys/kernel/cap_last_cap", "rb") as f:
-        last_cap = int(f.read())
-
-    # into its control group, wherever the leader has moved meanwhile
-    for attempt in range(5):
-        group = cgroup()
-        if b".." in group.split(b"/"):
-            raise Refusal("the control group of the container is not accessible")
-        with open(b"/sys/fs/cgroup" + group + b"/cgroup.procs", "wb") as f:
-            f.write(b"%d" % os.getpid())
-        if cgroup() == group:
-            break
-    else:
-        raise Refusal("the control group of the container keeps changing")
-
-    signal.pidfd_send_signal(leader, 0)
-
-    # from here on files are those of the container
-    sys.meta_path.clear()
-    sys.path.clear()
-    sys.path_hooks.clear()
-    sys.path_importer_cache.clear()
-
-    # the user namespace first, the mount namespace last
-    if "user" in namespaces:
-        check(libc.setns(namespaces.pop("user"), 0))
-    for cap in range(last_cap + 1):
-        if not bounding >> cap & 1:
-            check(libc.prctl(PR_CAPBSET_DROP, cap, 0, 0, 0))
-    check(libc.prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_CLEAR_ALL, 0, 0, 0))
-    if no_new_privs:
-        check(libc.prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0))
-    for fd in namespaces.values():
-        check(libc.setns(fd, 0))
-    os.setgroups([])
-    os.setgid(0)
-    os.setuid(0)
-    check(libc.capget(header, caps))
-    for word in (0, 3):
-        mask = bounding >> (word // 3 * 32) & 0xffffffff
-        caps[word], caps[word + 1], caps[word + 2] = caps[word] & mask, caps[word + 1] & mask, 0
-    check(libc.capset(header, caps))
-
-    # the child is in the PID namespace
-    child = os.fork()
-    if child == 0:
-        os.chdir("/")
-        for sig in (signal.SIGPIPE, signal.SIGXFSZ):
-            signal.signal(sig, signal.SIG_DFL)
-        for program in seccomp:
-            fprog = SockFprog(len(program), program)
-            if libc.prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, ctypes.addressof(fprog), 0, 0) != 0:
-                if ctypes.get_errno() != 13:
-                    refuse(say("cannot apply the system call filters: $0", os.strerror(ctypes.get_errno())))
-                # EACCES: without CAP_SYS_ADMIN only with "no new privileges"
-                check(libc.prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0))
-                check(libc.prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, ctypes.addressof(fprog), 0, 0))
-        for shell in (b"bash", b"sh"):
-            for directory in env[b"PATH"].split(b":"):
-                if directory.startswith(b"/"):
-                    try:
-                        os.execve(directory + b"/" + shell, [shell], env)
-                    except OSError:
-                        pass
-        refuse(say("the container has no shell"))
-
-    for sig in (signal.SIGINT, signal.SIGQUIT, signal.SIGTSTP, signal.SIGTTOU):
-        signal.signal(sig, signal.SIG_IGN)
-    status = os.waitpid(child, 0)[1]
-    os._exit(os.WEXITSTATUS(status) if os.WIFEXITED(status) else 128 + os.WTERMSIG(status))
-
-
-try:
-    enter(int(sys.argv[1]), sys.argv[2] if len(sys.argv) > 2 else "")
-except Refusal as ex:
-    refuse(say(ex.text, *ex.values))
-except BaseException as ex:
-    refuse(str(ex) or type(ex).__name__)
-`;
-
-/* What SHELL_PROGRAM says, by its English text.  A function, as the
- * translations are loaded after the code of the page.
+/* What the program for the shell says, by its English text.  A function, as
+ * the translations are loaded after the code of the page.
  */
 export const shellMessages = (): Record<string, string> => ({
     "No shell: $0": _("No shell: $0"),
@@ -1827,8 +1536,8 @@ export const shellMessages = (): Record<string, string> => ({
     "the container has no shell": _("the container has no shell"),
 });
 
-/* A shell in a running container, by walking into its namespaces, as
- * "nsenter" does.  "machinectl shell" would ask the systemd in the
+/* A shell in a running container, by walking into its namespaces, see
+ * programs/cockpit-machined-helper/shell.go.  "machinectl shell" would ask the systemd in the
  * container for one, which only some containers have, and only once they
  * are done booting.  A container of the user is beyond our reach, though.
  * See hasShell() for which containers this is for.
@@ -1844,10 +1553,7 @@ export function containerShellChannel(machine: Machine): cockpit.Channel<string>
     }
     return cockpit.channel({
         payload: "stream",
-        // -I: nothing of the environment and of the directory that this is
-        // started in makes Python load anything
-        spawn: ["python3", "-I", "-c", SHELL_PROGRAM, String(machine.running?.leader), machine.running?.unit ?? "",
-            JSON.stringify(shellMessages())],
+        spawn: helper("shell", String(machine.running?.leader), machine.running?.unit ?? "", JSON.stringify(shellMessages())),
         pty: true,
         environ: ["TERM=xterm-256color"],
         superuser: "require",

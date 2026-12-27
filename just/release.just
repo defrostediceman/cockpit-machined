@@ -101,7 +101,8 @@ rpm-check dir:
     set -euo pipefail
     {{ _release_lib }}
     echo "each RPM holds its own pages and nothing of the others', programs of its architecture, what it needs is all in"
-    echo "Fedora, and cockpit-nftables has the unit of packaging/, which installing it does not enable and removing it disables"
+    echo "Fedora, and cockpit-nftables has the unit of packaging/, which installing it does not enable and removing it disables."
+    echo "The unit for backups that an older version wrote runs the program of this one."
     dir=$(realpath "$1")
     podman run --rm --security-opt label=disable -v "$dir:/rpms:ro" \
         -v "$root/packaging/cockpit-nftables.service:/cockpit-nftables.service:ro" "$(build_image)" bash -euo pipefail -c '
@@ -110,7 +111,8 @@ rpm-check dir:
         program=/usr/libexec/cockpit-nftables-log
         unit=/usr/lib/systemd/system/cockpit-nftables.service
         dropin=/usr/lib/systemd/system/nftables.service.d/50-cockpit-nftables.conf
-        machined=$(printf "%s\n" /usr/libexec/cockpit-machined-{backup,notify,vm-stop} /usr/lib/systemd/system/cockpit-machined-notify@.service \
+        machined=$(printf "%s\n" /usr/libexec/cockpit-machined-{helper,vm-stop} \
+            /usr/lib/systemd/system/{cockpit-machined-notify@.service,cockpit-machined-backup.service.d/50-cockpit-machined.conf} \
             /usr/lib/systemd/system/{cockpit-machined-backup,bootc-fetch-apply-updates,systemd-sysupdate,podman-auto-update}.service.d{,/50-cockpit-machined-notify.conf} \
             /usr/lib/systemd/system/systemd-vmspawn@.service.d{,/50-cockpit-machined.conf})
         wanted=/etc/systemd/system/sysinit.target.wants/cockpit-nftables.service
@@ -137,8 +139,10 @@ rpm-check dir:
             for f in $machined; do grep -qxF "$f" <<<"$files" || fail "cockpit-machined lacks $f"; done
             files=$(rpm -qpl --nosignature "$(rpm_of cockpit-nftables)")
             for f in "$program" "$unit" "$dropin"; do grep -qxF "$f" <<<"$files" || fail "cockpit-nftables lacks $f"; done
-            compiled=$(rpm -qp --nosignature --qf "[%{FILENAMES} %{FILECLASS}\n]" "$(rpm_of cockpit-nftables)" | grep " ELF ")
-            ! grep -vF " ${arch/_/-}," <<<"$compiled" || fail "cockpit-nftables for $arch holds a program for something else"
+            for package in cockpit-machined cockpit-nftables; do
+                compiled=$(rpm -qp --nosignature --qf "[%{FILENAMES} %{FILECLASS}\n]" "$(rpm_of "$package")" | grep " ELF ")
+                ! grep -vF " ${arch/_/-}," <<<"$compiled" || fail "$package for $arch holds a program for something else"
+            done
         done
 
         arch=x86_64
@@ -177,7 +181,9 @@ rpm-check dir:
         rpm -i --nodeps --nosignature /rpms/cockpit-*.{x86_64,noarch}.rpm
         cmp -s /cockpit-nftables.service "$unit" || fail "the unit in cockpit-nftables is not packaging/cockpit-nftables.service"
         [[ "$(systemctl is-enabled cockpit-nftables.service)" == disabled ]] || fail "installing cockpit-nftables enabled its unit"
-        said=$(systemd-analyze verify "$unit" /usr/lib/systemd/system/cockpit-machined-notify@.service 2>&1) && [[ -z "$said" ]] || fail "systemd-analyze verify: $said"
+        backup=/etc/systemd/system/cockpit-machined-backup.service
+        printf "[Service]\nType=oneshot\nExecStart=/old run\nExecStopPost=/old cleanup\n" > "$backup"
+        said=$(systemd-analyze verify "$unit" "$backup" /usr/lib/systemd/system/cockpit-machined-notify@.service 2>&1) && [[ -z "$said" ]] || fail "systemd-analyze verify: $said"
         systemctl -q enable cockpit-nftables.service
         [[ -L "$wanted" ]] || fail "the unit cannot be enabled"
         rpm -e cockpit-nftables
