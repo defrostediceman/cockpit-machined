@@ -6,6 +6,7 @@
   "conditions": [
        {"path-not-exists": "/usr/share/cockpit/storaged"}
   ],
+  "preload": ["index"],
   "menu": {
      "index": {
         "label": "Storage",
@@ -13,7 +14,7 @@
         "order": 30,
         "keywords": [
             {
-                "matches": ["disk", "drive", "partition", "filesystem", "mount", "raid", "lvm", "luks", "nfs", "lsblk"]
+                "matches": ["disk", "drive", "partition", "filesystem", "mount", "raid", "lvm", "luks", "nfs", "lsblk", "smart"]
             }
         ]
      }

@@ -32,9 +32,11 @@ export interface Device extends Omit<Found, "children" | "mountpoints"> {
     mountpoints: string[],
 }
 
+const isMounted = (device: Found): boolean =>
+    !!device.mountpoints?.some(Boolean) || !!device.children?.some(isMounted);
+
 /* Every image that is attached somewhere is a loop device, also those of extensions and of guests */
-const isInUse = (device: Found): boolean =>
-    device.type != "loop" || !!device.children?.length || !!device.mountpoints?.some(Boolean);
+const isInUse = (device: Found): boolean => device.type != "loop" || isMounted(device);
 
 /* One can be mounted over another at the same place */
 const places = (paths: (string | null)[]): string[] => [...new Set(paths.filter(path => path !== null))].sort();
@@ -58,6 +60,17 @@ export const deviceKind = ({ type, model, rota, rm, tran }: Device): string =>
         : rm || tran == "usb"
             ? "removable"
             : !model || rota === undefined ? "disk" : rota ? "hdd" : "ssd";
+
+/* Whether each disk passes its own SMART test, by name.  One that sleeps is not woken up for this, and a virtual
+ * one has no such test: both are left out, as all are without administrative access or without smartctl. */
+export async function readHealth(disks: string[]): Promise<Map<string, boolean>> {
+    const each = 'for disk; do timeout 10 smartctl --nocheck=standby,0 --health --json=c "/dev/$disk"; echo; done';
+    const answers = await cockpit.spawn(["sh", "-c", each, "sh", ...disks], { superuser: "try", err: "ignore" });
+    return new Map(answers.split("\n").filter(Boolean)
+            .map(line => JSON.parse(line))
+            .filter(answer => answer.smart_status)
+            .map(({ device, smart_status }) => [device.name.replace("/dev/", ""), smart_status.passed]));
+}
 
 /* A share can be mounted in several places */
 export function parseShares(json: string): Device[] {

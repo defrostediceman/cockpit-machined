@@ -1,6 +1,6 @@
 // The disks of the test host, compared with what lsblk says there.  just vm-check attaches two images: one is
-// mounted, and nothing uses the other.
-// Steps (CMTEST_STEPS): look follow
+// mounted, and nothing uses the other.  Its smartctl says that vda fails.
+// Steps (CMTEST_STEPS): look health follow overview
 import { hostHas, onHost, start, steps } from './lib.mjs';
 const DIR = '/var/tmp/cmtest-storage';
 const t = await start('storage');
@@ -61,10 +61,26 @@ await steps(t, 'storage', {
         await shot('look');
         return count + ' devices';
     },
+    health: async () => {
+        await row('vda').getByText('Failing', { exact: true })
+                .waitFor({ timeout: 15000 });
+        await f.locator('#storage-failing', { hasText: '1 disk is failing' }).getByText('sudo smartctl -a /dev/vda', { exact: true })
+                .waitFor({ timeout: 5000 });
+        await shot('health');
+    },
     follow: async () => {
         const mounted = await loopOf('mounted.raw');
         await row(mounted).waitFor({ timeout: 5000 });
         await hostHas(f, ['umount', DIR + '/at']);
         await row(mounted).waitFor({ state: 'detached', timeout: 20000 });
     },
-}, 'look follow');
+    // which says so before anybody has opened the page
+    overview: async () => {
+        await t.page.goto(process.env.CMTEST_URL + '/system');
+        await t.page.frameLocator('iframe[name="cockpit1:localhost/system"]').getByText('1 disk is failing')
+                .click({ timeout: 30000 });
+        await t.page.frameLocator('iframe[name="cockpit1:localhost/storage"]').locator('#storage-failing')
+                .waitFor({ timeout: 10000 });
+        await shot('overview');
+    },
+}, 'look health follow overview');
