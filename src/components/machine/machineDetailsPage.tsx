@@ -553,7 +553,7 @@ const DisksCard = ({ machine } : { machine: Machine }) => {
     }
 
     const growButton = (buttonId: string, path: string, size: number) =>
-        <Button id={buttonId} variant="secondary" size="sm" isDisabled={!!machine.running}
+        <Button id={buttonId} variant="secondary" size="sm"
                 onClick={() => Dialogs.show(<GrowDiskDialog machine={machine} path={path} size={size} used={sizes[path]?.usage ?? 0} onDone={load} />)}>
             {_("Grow")}
         </Button>;

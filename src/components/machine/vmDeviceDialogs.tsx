@@ -236,7 +236,9 @@ export const GrowDiskDialog = ({ machine, path, size, used, onDone } : {
                            validated={problem ? "error" : "default"} onChange={(_ev, v) => setValue(v)} />
                 <HelperText>
                     <HelperTextItem variant={problem ? "error" : "default"}>
-                        {problem ?? _("A disk cannot be made smaller again. Many cloud images use the new space at the next start; otherwise, extend the partition and file system in the virtual machine.")}
+                        {problem ?? (machine.running
+                            ? _("The virtual machine sees the new size at once. Extend the partition and file system in it to use the space. A disk cannot be made smaller again.")
+                            : _("A disk cannot be made smaller again. Many cloud images use the new space at the next start; otherwise, extend the partition and file system in the virtual machine."))}
                     </HelperTextItem>
                 </HelperText>
                 <FreeSpace path={path} growth={+value * 1024 ** 3 - used} />

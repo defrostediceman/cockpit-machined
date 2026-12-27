@@ -50,8 +50,9 @@ building it needs no network.
   starts through `env`, which leaves it unconfined.
 - `nft` for the firewall. `cockpit-nftables-log`, a program of this repository,
   reads logged packets from the kernel (NFLOG) while the page is open.
-- `cockpit-machined-backup`, a program of this repository, for backups. It also
-  runs without the page, from a systemd timer.
+- `cockpit-machined-backup`, a program of this repository, for backups, and
+  for larger disks and snapshots of VMs that run. It also runs without the page,
+  from a systemd timer.
 - `cockpit-machined-notify`, also of this repository, sends notifications with
   `curl`. systemd starts it with `OnFailure=` of the units that it watches.
 

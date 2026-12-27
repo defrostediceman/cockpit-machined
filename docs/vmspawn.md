@@ -20,8 +20,8 @@ The "Virtual machines" page runs disk images with
 - Edits vCPUs and memory.
 - Adds and removes disks: new empty disks, existing images or block devices.
   Refuses a disk that is [in use](#disks-in-use).
-- Makes raw disks larger, and takes and restores
-  [snapshots](#snapshots) while the VM is shut off.
+- Makes raw disks [larger](#larger-disks), and takes and restores
+  [snapshots](#snapshots). Only restoring needs the VM to be shut off.
 - Switches networking between a tap interface on the host, a bridge of the
   host, QEMU user networking, and none. Sets the MAC address, and adds more
   [interfaces](#networks).
@@ -122,19 +122,39 @@ also holds for a VM that cannot start.
 A snapshot is a copy of the image of a VM, its EFI variables, the state of its
 TPM, and the disks that this page made for it. Restoring puts all of them back.
 
-- The VM must be shut off, and cannot be started until the copy is complete.
-  The copy is made by a temporary unit, `cockpit-machined-storage-NAME.service`,
+- **Shut off**, the VM cannot be started until the copy is complete.
+- **While it runs**, the snapshot has what is on the disks, not what is in
+  memory, as after a power cut: there is no agent in the guest that would
+  prepare its file systems or databases. All disks, the EFI variables and the
+  TPM are of one moment, for which the VM is paused: usually well below a
+  second, some seconds when the disks of the host are busy. Where the disks are
+  copied in full, that happens before the pause, makes writes of the VM slower,
+  and the snapshot is of its end. If the VM shuts down before that, or is resumed
+  during the pause, there is no snapshot.
+- The copy is made by a temporary unit, `cockpit-machined-storage-NAME.service`,
   and is finished even if the page is closed.
+- A snapshot is refused while a backup of the VM runs. A backup that meets a
+  snapshot tries that VM once more, after the others.
+- Shut the VM down to restore one.
 - On Btrfs, and on XFS with reflinks, a snapshot shares its data with the disk:
   it takes no time, and only needs space for what changes later. Elsewhere,
   such as on ext4, it is a full copy. The page refuses when less than 1 GiB
-  would stay free.
+  would stay free. Images that systemd downloaded or imported have copy-on-write
+  turned off on Btrfs, and are copied in full.
 - Restoring makes the copy first and then replaces the disks, so a restore that
   fails leaves them as they were.
 - Disks from elsewhere on the host and block devices are not included. The
   dialog names them. CPU, memory and network settings are not included either.
 - Snapshots are on the same host as the VM, so they are no backup. See
   [Backups](backups.md).
+
+## Larger disks
+
+**Grow** makes a raw disk that belongs to the VM larger, and never smaller. While
+the VM runs, it sees the new size at once. Extend the partition and the file
+system in it, such as with `growpart /dev/vda 3` and `resize2fs` or `xfs_growfs`;
+many cloud images do that at their next start. Block devices are grown with the
+tool that made them.
 
 ## Disk space
 
@@ -267,8 +287,7 @@ takes effect when the VM is started again, and needs `virtiofsd` on the host.
 
 ## Not done yet
 
-- The send key menu, storage pools, networks, snapshots of a running VM, and
-  migration.
+- The send key menu, storage pools, networks, and migration.
 - Consoles and additional network interfaces rely on
   `SYSTEMD_VMSPAWN_QEMU_EXTRA`, an environment variable for developers. A
   systemd update may break them.

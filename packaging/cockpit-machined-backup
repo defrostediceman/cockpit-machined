@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: LGPL-2.1-or-later
 
 """Backs up virtual machines and containers with restic, and restores them.
+It also grows disks and takes snapshots of a VM that runs, for vmstorage.ts.
 
 The Backups page and cockpit-machined-backup.service run this as root.  What
 it prints is JSON, and a problem is a code that the page has a sentence for.
@@ -35,6 +36,7 @@ if sys.argv[1:2] == ["--root"]:  # for the tests
 
 IMAGES = ROOT + "/var/lib/machines"
 DISKS = ROOT + "/var/lib/cockpit-machined/disks"
+SNAPSHOTS = ROOT + "/var/lib/cockpit-machined/snapshots"
 DATA = ROOT + "/var/lib/cockpit-machined/backup"
 RUN = ROOT + "/run/cockpit-machined/backup"
 UNITS = ROOT + "/etc/systemd/system"
@@ -69,6 +71,10 @@ SYSTEM = [ROOT + path for path in ("/usr", "/proc", "/sys", "/dev", "/run")]
 # not all of it, as that has the environment, with its passwords
 INSPECT = """{"id":{{json .ID}},"unit":{{json (index .Config.Labels "PODMAN_SYSTEMD_UNIT")}},"status":{{json .State.Status}},\
 "cgroup":{{json .State.CgroupPath}},"mounts":{{json .Mounts}},"image":{{json .ImageName}},"digest":{{json .ImageDigest}}}"""
+
+# exit codes, which vmstorage.ts has sentences for
+STATUS = {"OTHER_IMAGE": 91, "NOT_ATTACHED": 92, "LOCAL_SPACE": 94, "NOT_LARGER": 95, "BUSY": 98, "RESTART_NEEDED": 99, "CHANGED": 100}
+STOPPING = {signal.SIGTERM, signal.SIGHUP}
 
 # each disk or directory goes read-only onto its place in the stage, where only restic sees it.
 # The third one is what was opened: the first one can be gone meanwhile, or another one, also a link that a user has put there.
@@ -285,10 +291,21 @@ def own_disks(name, argv):
     return [f"{IMAGES}/{name}.raw", *(p for p in paths if os.path.dirname(p) == f"{DISKS}/{name}")]
 
 
+def numbered(name, argv):
+    """Its own disks, each after the number that systemd-vmspawn gives it"""
+    own = own_disks(name, argv)
+    return [(0, own[0]), *((number, path) for number, path in enumerate(drives(argv), 1) if path in own)]
+
+
+def check_image(name, argv):
+    if any(re.match(r"-[qh]*[iDx]|--(image|directory|ephemeral)(=|$)", arg) and arg != f"--image={IMAGES}/{name}.raw" for arg in argv[1:]):
+        raise Problem("OTHER_IMAGE")
+
+
 class Qmp:
     def __init__(self, name):
         self.socket = socket.socket(socket.AF_UNIX)
-        self.socket.settimeout(30)
+        self.socket.settimeout(2 if ROOT else 30)
         self.lines = self.socket.makefile("r")
         try:
             self.socket.connect(f"{ROOT}/run/cockpit-vm-{name}/qmp")
@@ -298,7 +315,7 @@ class Qmp:
         except FileNotFoundError as ex:
             raise Problem("RESTART_NEEDED") from ex
         except (TimeoutError, BlockingIOError) as ex:
-            raise Problem("QEMU", "another program uses the QMP socket") from ex
+            raise Problem("BUSY", "another program uses the QMP socket") from ex
         except OSError as ex:
             raise Problem("CHANGED", "QEMU has ended") from ex
 
@@ -340,8 +357,29 @@ class Qmp:
     def jobs(self):
         return [job for job in self("query-jobs") if job["id"].startswith(PREFIX)]
 
+    def mirror(self, disks, watch):
+        """Copies disks without their holes, and then writes what the guest writes to both.  "disks" have a third part, the copy."""
+        for number, path, copy in disks:
+            node = f"{PREFIX}{number}"
+            # with the owner and the SELinux label
+            subprocess.run(["cp", "-a", "--attributes-only", "-T", "--", path, copy], check=True)
+            os.truncate(copy, os.stat(path).st_size)
+            self("blockdev-add", driver="file", filename=copy, node_name=node + "-cow", discard="unmap")
+            self("blockdev-mirror", job_id=node, device=f"vmspawn-{number}-storage", target=node + "-cow", sync="full",
+                 copy_mode="write-blocking", on_target_error="report", auto_dismiss=False)
+        while not self.all_jobs("ready"):
+            watch()
+            time.sleep(0.5)
+
+    def all_jobs(self, status):
+        jobs = self.jobs()
+        for job in jobs:
+            if "error" in job:
+                raise Problem("QEMU", job["error"])
+        return all(job["status"] == status for job in jobs)
+
     def thaw(self):
-        """Takes back all of freeze(), also what an earlier run has left"""
+        """Takes back all of freeze() and mirror(), also what an earlier run has left"""
         def exports():
             return [export["id"] for export in self("query-block-exports") if export["id"].startswith(PREFIX)]
         for export in exports():
@@ -499,8 +537,7 @@ def back_up(config, name, progress):
     if off and os.path.exists(f"{ROOT}/run/systemd/machines/{name}"):
         raise Problem("OTHER_UNIT")
     argv = command_line(name) if off else running_command_line(name)
-    if any(re.match(r"-[qh]*[iDx]|--(image|directory|ephemeral)(=|$)", arg) and arg != f"--image={IMAGES}/{name}.raw" for arg in argv[1:]):
-        raise Problem("OTHER_IMAGE")
+    check_image(name, argv)
     paths = drives(argv)
     disks = own_disks(name, argv)
     left_out = [path for path in paths if path not in disks]
@@ -519,8 +556,7 @@ def back_up(config, name, progress):
     summary = {}
     try:
         watch()
-        # the disk that systemd-vmspawn gives the number 0 is the image
-        sources = qmp.freeze([(0, disks[0]), *((i, path) for i, path in enumerate(paths, 1) if path in disks)]) if qmp else disks
+        sources = qmp.freeze(numbered(name, argv)) if qmp else disks
         mounts = [path for source, place in zip(sources, places) for path in (source, place, source)]
         restic_backup(config, tag_of(name), how, mounts, progress, summary, watch)
         watch()
@@ -1062,7 +1098,7 @@ def run():
                 done.append(tag)
             except Problem as problem:
                 print(f"{name}: {problem.code} {problem.detail}", file=sys.stderr)
-                if problem.code == "CHANGED" and tag not in again:
+                if problem.code in ("CHANGED", "BUSY") and tag not in again:
                     again.add(tag)
                     queue.append(tag)
                     time.sleep(3)  # until its unit has started or stopped
@@ -1509,12 +1545,95 @@ def restore(snapshot, name="", autostart=""):
         lock.close()
 
 
+# the disks of a VM that runs
+
+def attach(name):
+    """QEMU has one client at a time there, so nothing else works on the disks while this does"""
+    qmp = Qmp(name)
+    # it only answers when what it does with the disks is done
+    qmp.socket.settimeout(None)
+    argv = running_command_line(name)
+    check_image(name, argv)
+    qmp.thaw()
+    return qmp, argv
+
+
+def grow(name, path, size):
+    qmp, argv = attach(name)
+    node = next((f"vmspawn-{number}-storage" for number, disk in numbered(name, argv) if disk == path), None)
+    if node is None:
+        raise Problem("NOT_ATTACHED", path)
+    # QEMU would cut the disk off
+    if int(size) <= qmp.nodes()[node]:
+        raise Problem("NOT_LARGER", f"{size} bytes")
+    qmp("block_resize", node_name=node, size=int(size))
+
+
+def snapshot(name, description):
+    """With the same files as those that the script in vmstorage.ts makes"""
+    qmp, argv = attach(name)
+    # a signal between a command and its answer, or during the pause, would leave QEMU as it is then
+    signal.pthread_sigmask(signal.SIG_BLOCK, STOPPING)
+    work = f"{SNAPSHOTS}/{name}/.0"
+    disks = [(number, path, f"{work}/disks/{os.path.basename(path)}" if number else f"{work}/image") for number, path in numbered(name, argv)]
+
+    def share():
+        return all(subprocess.run(["cp", "-a", "--reflink=always", "-T", "--", path, copy], stderr=subprocess.DEVNULL).returncode == 0
+                   for _number, path, copy in disks)
+
+    def watch(needed=0):
+        if signal.sigpending():
+            raise Problem("ERROR", "stopped")
+        if shutil.disk_usage(work).free < needed + SPARE:
+            raise Problem("LOCAL_SPACE")
+
+    remove(work)
+    os.makedirs(work + "/disks")
+    try:
+        shared = share()
+        # to replace them takes longer than to make them, and the VM waits
+        for _number, _path, copy in disks:
+            remove(copy)
+        if not shared:
+            watch(sum(os.stat(path).st_blocks * 512 for _number, path, _copy in disks))
+            qmp.mirror(disks, watch)
+        # QEMU does it as well when it stops, which should not take long
+        subprocess.run(["sync", "--", *(path for _number, path, _copy in disks)], check=True)
+        running = qmp("query-status")["running"]
+        try:
+            if running:
+                qmp("stop")
+            moment = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+            copy_state(name, work)
+            if shared and not share():
+                raise Problem("LOCAL_SPACE")
+            for job in qmp.jobs():
+                # ends it with a complete copy; block-job-complete would have the VM go on in the copy
+                qmp("block-job-cancel", device=job["id"])
+            qmp.wait(lambda: qmp.all_jobs("concluded"))
+            # by the page, or by cockpit-machined-vm-stop: the copies are not of one moment then
+            if qmp("query-status")["running"]:
+                raise Problem("CHANGED", "resumed")
+        finally:
+            if running:
+                qmp("cont")
+        write(work + "/description", description + "\n")
+        if any(re.match(r"--firmware-features=(.*,)?enrolled-keys(,|$)", arg) for arg in argv):
+            write(work + "/secure-boot", "")
+        subprocess.run(["sync", "-f", work], check=True)
+        os.rename(work, f"{SNAPSHOTS}/{name}/{moment}")
+    finally:
+        with contextlib.suppress(Problem):  # QEMU has ended
+            qmp.thaw()
+        remove(work)
+
+
 COMMANDS = {"setup": setup, "off": turn_off, "start": start, "run": run, "cleanup": cleanup, "status": status, "look": look,
-            "list": backups, "show": show, "forget": forget, "restore": restore}
+            "list": backups, "show": show, "forget": forget, "restore": restore, "grow": grow, "snapshot": snapshot}
 
 
 def main():
-    for number in (signal.SIGTERM, signal.SIGHUP):
+    for number in STOPPING:
         signal.signal(number, lambda *_: sys.exit(1))
     os.umask(0o077)
     command, args = sys.argv[1:2], sys.argv[2:]
@@ -1522,12 +1641,11 @@ def main():
         sys.exit("usage: cockpit-machined-backup " + "|".join(COMMANDS))
     try:
         result = COMMANDS[command[0]](*args)
-    except Problem as problem:
-        print(json.dumps({"code": problem.code, "detail": problem.detail}))
-        return 1
     except Exception as ex:
-        print(json.dumps({"code": "ERROR", "detail": f"{type(ex).__name__}: {ex}"}))
-        return 1
+        problem = ex if isinstance(ex, Problem) else Problem("ERROR", f"{type(ex).__name__}: {ex}")
+        print(json.dumps({"code": problem.code, "detail": problem.detail}))
+        print(problem.detail, file=sys.stderr)
+        return STATUS.get(problem.code, 1)
     if isinstance(result, int):
         return result
     print(json.dumps(result))

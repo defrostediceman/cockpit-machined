@@ -94,7 +94,8 @@ describe("problems", () => {
         const codes = new Set([...PROGRAM.matchAll(/Problem\("([A-Z_]+)"/g), ...PROGRAM.matchAll(/\d+: "([A-Z_]+)"/g)].map(match => match[1]));
         assert.ok(codes.size > 12);
         for (const code of codes) {
-            if (!["RESTIC", "QEMU", "PODMAN", "ERROR"].includes(code))
+            // the last two are for vmstorage.ts
+            if (!["RESTIC", "QEMU", "PODMAN", "ERROR", "NOT_ATTACHED", "NOT_LARGER"].includes(code))
                 assert.notEqual(problemText({ code, detail: "" }, "web"), "", code);
         }
         assert.equal(problemText({ code: "RESTIC", detail: "Fatal: x" }), "Fatal: x");

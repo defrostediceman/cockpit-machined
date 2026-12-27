@@ -2,8 +2,8 @@
  * SPDX-License-Identifier: LGPL-2.1-or-later
  */
 
-/* Snapshots of the disks of a virtual machine that is shut off, and making
- * its disks larger.
+/* Snapshots of the disks of a virtual machine, and making its disks larger.
+ * For one that runs, packaging/cockpit-machined-backup asks QEMU to do it.
  *
  * Copying a disk can take minutes, and must neither be cut short by closing
  * the page nor meet a VM that starts in the meantime.  So a transient unit on
@@ -30,12 +30,17 @@ export const ownsImage = (machine: Machine): boolean =>
     machine.connectionName == "system" && !machine.guest && machine.image?.type == "raw" &&
     machine.image.fsPath == `${IMAGES}/${machine.name}.raw` && NAME.test(machine.name);
 
-/* What the script exits with; the shell and cp do not use these */
+/* What the script and the program exit with; the shell and cp do not use these */
+export const OTHER_IMAGE = 91;
+export const NOT_ATTACHED = 92;
 export const IN_USE = 93;
 export const NO_SPACE = 94;
 export const NOT_LARGER = 95;
 export const MISSING = 96;
 export const OTHER_KEYS = 97;
+export const BUSY = 98;
+export const RESTART_NEEDED = 99;
+export const CHANGED = 100;
 
 /* Left free on the file system when disks are copied, in KiB */
 const SPARE = 1024 * 1024;
@@ -54,6 +59,16 @@ umask 077
 image=$images/$name.raw
 dropin=$units/systemd-vmspawn@$name.service.d
 busy=$dropin/90-cockpit-busy.conf
+state() { systemctl show -P ActiveState "systemd-vmspawn@$name.service"; }
+
+if [ "$(state)" = active ]; then
+    # the second place is for what was installed from source
+    PATH=$PATH:/usr/libexec:/usr/local/libexec
+    case $action in
+    create) exec cockpit-machined-backup snapshot "$name" "$2" ;;
+    grow) exec cockpit-machined-backup grow "$name" "$1" "$2" ;;
+    esac
+fi
 
 finish() {
     result=$?
@@ -94,7 +109,7 @@ keys() {
 mkdir -p "$dropin"
 printf '[Unit]\\nAssertPathExists=!%s\\n' "$busy" > "$busy"
 systemctl daemon-reload
-case $(systemctl show -P ActiveState "systemd-vmspawn@$name.service") in
+case $(state) in
     inactive|failed) ;;
     *) exit ${IN_USE} ;;
 esac
@@ -199,6 +214,11 @@ function explain(ex: unknown): unknown {
     case NOT_LARGER: return new Error(_("The new size must be larger than the current one"));
     case MISSING: return new Error(_("A file of this virtual machine was not found"));
     case OTHER_KEYS: return new Error(_("This snapshot was made with another setting for Secure Boot. Change that at Firmware first."));
+    case OTHER_IMAGE: return new Error(_("The virtual machine does not run from its own image"));
+    case NOT_ATTACHED: return new Error(_("The virtual machine has this disk from its next start on. Shut it down first."));
+    case BUSY: return new Error(_("A backup of this virtual machine is running. Try again when it is done."));
+    case RESTART_NEEDED: return new Error(_("This needs settings that the virtual machine was started without. Shut it down and start it once, or do this while it is off."));
+    case CHANGED: return new Error(_("The virtual machine was shut down or resumed meanwhile. Try again."));
     default: return ex;
     }
 }
