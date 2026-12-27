@@ -1421,7 +1421,7 @@ vm-check *args:
         host "it is off for good, and its image is still there" 'test -d /etc/extensions/cmtest-good && test -d /var/lib/extensions/cmtest-good'
         page text.mjs "on boot"
         host "it is off until the next boot" 'test ! -e /etc/extensions/cmtest-good && test -d /run/extensions/cmtest-good && test ! -e /usr/share/cmtest/cmtest-good'
-        page text.mjs on
+        page text.mjs "on run0"
         merged "and on again" cmtest-good good
         absent "with no mask left" "/etc/extensions/cmtest-good /run/extensions/cmtest-good"
 

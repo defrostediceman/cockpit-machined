@@ -14,6 +14,7 @@ import {
     checkForUpdate, componentOf, filesOf, isPending, maskDurations, mismatch, parseListing, parseRelease, readComponents, readExtensions,
     refreshExtensions, removeCommand, turnOffCommand, turnOnCommand, updateComponent, versionOf,
 } from '../../src/machinedApi/extensions.ts';
+import { withRun0 } from '../../src/shared/util.ts';
 
 const stub = globalThis.cockpitStub;
 beforeEach(() => stub.reset());
@@ -265,6 +266,11 @@ describe("changes", () => {
         assert.deepEqual(calls(), Array(3).fill("systemd-sysext refresh"));
         assert.equal(fs.existsSync(at("var/lib/extensions/tools.raw")), true);
         assert.equal(turnOffCommand(extension({ class: "confext" }), "boot"), "sudo mkdir -p /run/confexts/tools && sudo systemd-confext refresh");
+    });
+
+    test("on a host without sudo", () => {
+        assert.equal(withRun0(turnOffCommand(extension(), "boot")), "run0 mkdir -p /run/extensions/tools && run0 systemd-sysext refresh");
+        assert.equal(withRun0("sudo rm '/etc/a sudo b' && sudo x"), "run0 rm '/etc/a sudo b' && run0 x");
     });
 
     test("one that is removed takes its image and its masks along, and nothing else", () => {

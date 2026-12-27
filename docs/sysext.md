@@ -13,7 +13,8 @@ into `/etc`. On image-based hosts they add software without a new image.
   `systemd-sysupdate` component keeps.
 - Lists the files of each, and which of those in `/etc` this host has changed.
 - Shows the commands to add, remove, turn off and turn on an extension, and to
-  go back to a file of it. Run them in a terminal on the host.
+  go back to a file of it. Run them in a terminal on the host. They start with
+  `run0` where the host has no `sudo`.
 
 ## Turning one off
 

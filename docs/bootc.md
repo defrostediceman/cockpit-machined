@@ -5,7 +5,8 @@ The "System image" page is for hosts that boot a container image with
 [systemd-sysupdate updates](#systemd-sysupdate). On a bootc host it shows which version runs,
 checks for a newer one, and lists what in `/etc` differs from the image. It
 also shows which file systems are transient. For an update, a rollback and
-automatic updates it shows the command to run in a terminal.
+automatic updates it shows the command to run in a terminal, with `run0` where
+the host has no `sudo`.
 Other hosts do not show the page. It works with
 OSTree and with the composefs backend, and needs administrative access, as
 `bootc status` and `systemd-sysupdate` do.

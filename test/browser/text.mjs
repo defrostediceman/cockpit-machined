@@ -1,5 +1,5 @@
 // The page for system extensions: the cmtest-* extensions that just vm-check puts on the host.
-// Steps (CMTEST_STEPS): look off on boot merge remove check update add, and with a configuration extension,
+// Steps (CMTEST_STEPS): look off on boot run0 merge remove check update add, and with a configuration extension,
 // by themselves, conffiles confback confdir
 // What the host has after them is checked from the host, by just vm-check.
 import { onHost, runShown, start, steps } from './lib.mjs';
@@ -53,6 +53,23 @@ await steps(t, 'ext', {
     off: async () => { const c = await run('cmtest-good', 'Turn off permanently'); await state('cmtest-good', 'Off'); return c },
     boot: async () => { const c = await run('cmtest-good', 'Turn off until the next boot'); await state('cmtest-good', 'Off'); return c },
     on: async () => { const c = await run('cmtest-good', 'Turn on'); await state('cmtest-good', 'Merged'); return c },
+    // on a host without sudo, which is how this page got to be root already
+    run0: async () => {
+        await onHost(f, ['mount', '--bind', '/dev/null', '/usr/bin/sudo']);
+        try {
+            await f.evaluate(() => { setTimeout(() => window.location.reload(), 100) });
+            await t.page.waitForTimeout(3000);
+            const commands = [await run('cmtest-good', 'Turn off permanently')];
+            await state('cmtest-good', 'Off');
+            commands.push(await run('cmtest-good', 'Turn on'));
+            await state('cmtest-good', 'Merged');
+            if (!commands.every(c => /^run0 .* && run0 /.test(c)))
+                throw new Error('not with run0: ' + commands.join(' and '));
+            return commands.join(' and ');
+        } finally {
+            await onHost(f, ['umount', '/usr/bin/sudo']);
+        }
+    },
     // one that was put there behind the back of the page
     merge: async () => {
         await f.locator('#extensions-pending', { hasText: 'cmtest-late' }).waitFor({ timeout: 20000 });
