@@ -20,6 +20,8 @@ export function need(name) {
 }
 
 export const state = (f, m, s, t = 90000) => f.locator(id(m) + '-state', { hasText: s }).waitFor({ timeout: t });
+// Click a switch once it stays in its place: its input is hidden, and what loads above it moves it
+export const flip = (f, input) => f.locator('.pf-v6-c-switch', { has: f.locator(input) }).click({ timeout: 15000 });
 export const dialogGone = (f, t) => f.locator(D).waitFor({ state: 'detached', timeout: t });
 
 // Pick a file of the host in the dialog for a new virtual machine
