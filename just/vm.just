@@ -57,9 +57,9 @@ vm-run outdir keep="":
 vm-deploy key:
     #!/usr/bin/env bash
     set -euo pipefail
-    echo "dist/, dist-image/ and dist-nftables/ on the test host, before the installed packages: in ~/.local/share/cockpit of root and of every user"
+    echo "dist/, dist-storage/, dist-image/ and dist-nftables/ on the test host, before the installed packages: in ~/.local/share/cockpit of root and of every user"
     key=$(cd {{ quote(invocation_directory()) }} && realpath "$1")
-    for pair in dist:machined dist-image/extensions:extensions dist-image/system-image:system-image dist-nftables:nftables; do
+    for pair in dist:machined dist-storage:storage dist-image/extensions:extensions dist-image/system-image:system-image dist-nftables:nftables; do
         name=${pair##*:}
         tar -C "${pair%%:*}" -c . | ssh -q -i "$key" -p 29022 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o IdentitiesOnly=yes root@127.0.0.1 "
             set -e
@@ -184,7 +184,7 @@ vm-check *args:
              Alpine cloud image with cloud-init (see vm-ci).  limited looks at every page as "viewer", who has no
              administrative access.  foreign is for the nm test host (vm-build VARIANT), where NetworkManager and
              firewalld run; the other groups are for the networkd one.
-      -n     do not put the builds of dist/, dist-image/ and dist-nftables/ on the test host first
+      -n     do not put the builds of dist/, dist-storage/, dist-image/ and dist-nftables/ on the test host first
     The pages are used as the ordinary user "admin", who asks for administrative access, when the test host has
     that user, and as root on a test host from before there was one.  CMTEST_USER and CMTEST_PASSWORD name
     someone else.
@@ -301,6 +301,8 @@ vm-check *args:
         /usr/lib/systemd/systemd-sysupdate cleanup 2>/dev/null
         losetup -j /var/tmp/cmtest-sysupdate/disk.img | cut -d: -f1 | while read -r loop; do losetup -d "$loop"; done
     fi
+    ! mountpoint -q /var/tmp/cmtest-storage/at || umount -l /var/tmp/cmtest-storage/at
+    losetup -j /var/tmp/cmtest-storage/idle.raw 2>/dev/null | cut -d: -f1 | while read -r loop; do losetup -d "$loop"; done
     rm -rf /run/cockpit-machined/system-image /run/cockpit-machined/system-update /etc/cmtest /etc/ssh/ssh_host_cmtest_key
     rm -rf /etc/systemd/system/cmtest-* /etc/systemd/system/systemd-timedated.service.d/cmtest.conf
     rmdir /etc/systemd/system/systemd-timedated.service.d 2>/dev/null
@@ -1491,6 +1493,21 @@ vm-check *args:
     systemd-run --quiet --collect --unit=cmtest-run sleep 600
     EOF
         page tunits.mjs
+
+        note "the disks, with an image that is mounted and one that nothing uses"
+        vm bash -s <<'EOF' || die "the images could not be attached"
+    set -e
+    d=/var/tmp/cmtest-storage
+    mkdir -p $d/at
+    truncate -s 64M $d/mounted.raw $d/idle.raw
+    mkfs.ext4 -q -L cmtest-fs $d/mounted.raw
+    mount -o loop $d/mounted.raw $d/at
+    head -c 30M /dev/zero > $d/at/zeros
+    sync -f $d/at
+    losetup -f $d/idle.raw
+    udevadm settle
+    EOF
+        page tstorage.mjs
     }
 
     sysimage() {
@@ -1800,7 +1817,7 @@ vm-check *args:
     fi
 
     if [ $deploy = yes ]; then
-        [ -e "$top/dist/manifest.json" ] && [ -e "$top/dist-image/extensions/manifest.json" ] && [ -e "$top/dist-nftables/manifest.json" ] || { echo "build first: just build production" >&2; exit 2; }
+        [ -e "$top/dist/manifest.json" ] && [ -e "$top/dist-storage/manifest.json" ] && [ -e "$top/dist-image/extensions/manifest.json" ] && [ -e "$top/dist-nftables/manifest.json" ] || { echo "build first: just build production" >&2; exit 2; }
         note "deploying the builds"
         just vm-deploy "$key" || exit 1
     fi

@@ -1,0 +1,153 @@
+/*
+ * SPDX-License-Identifier: LGPL-2.1-or-later
+ */
+
+/* Which disks does this host have, what is on them, and how full are they? */
+
+import React, { useEffect, useState } from 'react';
+import cockpit from 'cockpit';
+
+import { Alert } from "@patternfly/react-core/dist/esm/components/Alert";
+import { Card, CardBody, CardHeader, CardTitle } from "@patternfly/react-core/dist/esm/components/Card";
+import { Label, LabelGroup } from "@patternfly/react-core/dist/esm/components/Label";
+import { Page, PageSection } from "@patternfly/react-core/dist/esm/components/Page";
+import { Progress, ProgressMeasureLocation } from "@patternfly/react-core/dist/esm/components/Progress";
+import { Stack } from "@patternfly/react-core/dist/esm/layouts/Stack";
+
+import { EmptyStatePanel } from "cockpit-components-empty-state.jsx";
+import { ListingTable, type ListingTableRowProps } from "cockpit-components-table.jsx";
+import { superuser } from "superuser.js";
+
+import { type Device, deviceKind, readDevices, readShares } from '../machinedApi/storage';
+import { errorMessage } from '../shared/util';
+
+const _ = cockpit.gettext;
+
+const REFRESH_INTERVAL = 10000;
+
+superuser.reload_page_on_change();
+
+function useDevices(read: () => Promise<Device[]>) {
+    const [devices, setDevices] = useState<Device[] | null>(null);
+    const [problem, setProblem] = useState<string | null>(null);
+
+    useEffect(() => {
+        let busy = false;
+        const refresh = () => {
+            // one that waits for a server is enough
+            if (busy)
+                return;
+            busy = true;
+            read().then(found => { setDevices(found); setProblem(null) }, ex => setProblem(errorMessage(ex)))
+                    .finally(() => { busy = false });
+        };
+        refresh();
+        const timer = window.setInterval(() => { if (!cockpit.hidden) refresh(); }, REFRESH_INTERVAL);
+        return () => window.clearInterval(timer);
+    }, [read]);
+
+    return { devices, problem };
+}
+
+/* In the units of lsblk */
+const bytes = (size: number) => cockpit.format_bytes(size, { base2: true });
+
+/* A RAID is called by its level, as lsblk does */
+const kindText = (kind: string): string => ({
+    ssd: _("SSD"),
+    hdd: _("HDD"),
+    disk: _("Disk"),
+    removable: _("Removable disk"),
+    part: _("Partition"),
+    // also dm-verity and dm-integrity
+    crypt: _("Encrypted or verified volume"),
+    lvm: _("Logical volume"),
+    mpath: _("Multipath device"),
+    loop: _("Loop device"),
+    rom: _("Optical drive"),
+    share: _("Shared directory"),
+})[kind] ?? kind;
+
+const Usage = ({ device: { fssize, fsused } }: { device: Device }) =>
+    !fssize || fsused == null
+        ? null
+        : <Progress className="storage-usage" size="sm" measureLocation={ProgressMeasureLocation.outside}
+                    title={cockpit.format(_("$0 of $1"), bytes(fsused), bytes(fssize))}
+                    value={Math.round(fsused / fssize * 100)} />;
+
+const StoragePage = ({ devices, problem }: { devices: Device[], problem: string | null }) => {
+    const rows: ListingTableRowProps[] = devices.map(device => ({
+        columns: [
+            {
+                title: (
+                    <div className="storage-name" style={{ paddingInlineStart: `${device.depth * 1.5}rem` }}>
+                        {device.name} <span className="storage-subtle">{device.model}</span>
+                    </div>
+                )
+            },
+            { title: kindText(deviceKind(device)) },
+            { title: device.size ? bytes(device.size) : "", props: { modifier: "nowrap" } },
+            { title: <>{device.fstype} <span className="storage-subtle">{device.label}</span></> },
+            {
+                title: (
+                    <LabelGroup numLabels={4} aria-label={_("Mounted at")}>
+                        {device.mountpoints.map(path => <Label key={path} variant="outline" textMaxWidth="30ch">{path}</Label>)}
+                    </LabelGroup>
+                )
+            },
+            { title: <Usage device={device} /> },
+        ],
+        props: { key: device.id, ...({ "data-row-id": device.id } as object) },
+    }));
+
+    return (
+        <Page id="storage" className="pf-m-no-sidebar">
+            <PageSection hasBodyWrapper={false}>
+                <Stack hasGutter>
+                    {problem &&
+                        <Alert isInline variant="danger" id="storage-problem"
+                               title={_("The disks could not be read. The information shown may be out of date.")}>
+                            {problem}
+                        </Alert>}
+                    <Card id="storage-list" className="ct-card">
+                        <CardHeader>
+                            <CardTitle component="h2">{_("Storage")}</CardTitle>
+                        </CardHeader>
+                        <CardBody>
+                            <ListingTable variant="compact" aria-label={_("Storage")}
+                                          emptyCaption={_("This host has no disks")}
+                                          columns={[
+                                              { title: _("Name"), header: true, props: { width: 25 } },
+                                              _("Type"),
+                                              _("Size"),
+                                              { title: _("File system"), props: { modifier: "nowrap" } },
+                                              { title: _("Mounted at"), props: { modifier: "nowrap" } },
+                                              _("Used"),
+                                          ]}
+                                          rows={rows} />
+                        </CardBody>
+                    </Card>
+                </Stack>
+            </PageSection>
+        </Page>
+    );
+};
+
+export const StorageApp = () => {
+    const { devices, problem } = useDevices(readDevices);
+    // apart from the disks, which do not wait for a server that is gone
+    const { devices: shares } = useDevices(readShares);
+
+    if (!devices) {
+        return (
+            <Page className="pf-m-no-sidebar">
+                <PageSection hasBodyWrapper={false}>
+                    {problem
+                        ? <EmptyStatePanel title={_("The disks of this host could not be read")} paragraph={problem} />
+                        : <EmptyStatePanel title={_("Loading...")} loading />}
+                </PageSection>
+            </Page>
+        );
+    }
+    return <StoragePage devices={[...devices, ...shares ?? []]} problem={problem} />;
+};

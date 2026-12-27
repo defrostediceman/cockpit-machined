@@ -4,14 +4,15 @@
 
 | Package | Pages | Source |
 | --- | --- | --- |
-| `cockpit-machined` | Virtual machines, Containers, Networking, Backups, Customised units | `src/` except the directories below |
+| `cockpit-machined` | Virtual machines, Containers, Networking, Backups, Customised units, Storage | `src/` except the directories below |
 | `cockpit-image` | Extensions, System image | `src/extensions`, `src/system-image`, `src/shared` |
 | `cockpit-nftables` | Firewall | `src/nftables`, `src/shared` |
 
 `build.js` bundles each package with esbuild, into `dist/`,
 `dist-image/` and `dist-nftables/`. The pages of `cockpit-image` have a
 manifest each, so that only hosts with bootc or with definitions for
-systemd-sysupdate show "System image".
+systemd-sysupdate show "System image". So has "Storage", in `dist-storage/`,
+as it is hidden where `cockpit-storaged` is installed.
 `cockpit-nftables` imports nothing from the other package.
 ESLint enforces that.
 
@@ -48,6 +49,7 @@ building it needs no network.
 - `bootc` and `systemd-sysupdate` for the system image. Updates run in a
   transient unit, so that they outlive the page. That of systemd-sysupdate
   starts through `env`, which leaves it unconfined.
+- `lsblk` and `findmnt` for the storage page.
 - `nft` for the firewall. `cockpit-nftables-log`, a program of this repository,
   reads logged packets from the kernel (NFLOG) while the page is open.
 - `cockpit-machined-backup`, a program of this repository, for backups, and

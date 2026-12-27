@@ -58,7 +58,8 @@ just vm-deploy KEY
   using sudo. The `nm` variant has NetworkManager and firewalld instead.
 - `vm-run` boots it. Cockpit is on `https://127.0.0.1:29090` and SSH on port
   29022, with a second interface on 29122.
-- `vm-deploy` copies the current `dist/`, `dist-image/` and `dist-nftables/` onto it.
+- `vm-deploy` copies the current `dist/`, `dist-storage/`, `dist-image/` and
+  `dist-nftables/` onto it.
   The programs in `/usr/libexec` stay those of the RPMs.
 
 It needs KVM, and nested virtualisation for VMs inside it. The passwords are

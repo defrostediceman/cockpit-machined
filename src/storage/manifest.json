@@ -1,0 +1,21 @@
+{
+  "priority": 0,
+  "requires": {
+       "cockpit": "215"
+  },
+  "conditions": [
+       {"path-not-exists": "/usr/share/cockpit/storaged"}
+  ],
+  "menu": {
+     "index": {
+        "label": "Storage",
+        "path": "index.html",
+        "order": 30,
+        "keywords": [
+            {
+                "matches": ["disk", "drive", "partition", "filesystem", "mount", "raid", "lvm", "luks", "nfs", "lsblk"]
+            }
+        ]
+     }
+  }
+}
