@@ -30,7 +30,7 @@ await steps(t, 'backups', {
         await gone(D);
         await health('No backup has been made yet');
         await f.locator('#backups-same-disk').waitFor({ timeout: 10000 });
-        await f.locator('#backups-list', { hasText: 'Every day at 04:00' }).waitFor({ timeout: 10000 });
+        await f.locator('#backups-list', { hasText: 'Every day at 03:00' }).waitFor({ timeout: 10000 });
         if (!/^([a-z2-9]{8}-){3}[a-z2-9]{8}$/.test(password))
             throw new Error('no password was generated');
     },
