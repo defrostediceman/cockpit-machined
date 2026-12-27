@@ -3,8 +3,8 @@ pot: build cockpit-lib
     #!/usr/bin/env bash
     set -euo pipefail
     echo "po/machined.pot, po/image.pot and po/nftables.pot: each package has a catalogue of its own, po/PACKAGE/LANG.po"
-    declare -A html=([machined]="src/index.html src/containers.html src/network.html src/units.html src/backups.html" [image]="src/extensions/index.html src/system-image/index.html" [nftables]="src/nftables/index.html")
-    declare -A manifest=([machined]=src/manifest.json [image]="src/extensions/manifest.json src/system-image/manifest.json" [nftables]=src/nftables/manifest.json)
+    declare -A html=([machined]="src/index.html src/containers.html src/network.html src/units.html src/backups.html src/storage/index.html" [image]="src/extensions/index.html src/system-image/index.html" [nftables]="src/nftables/index.html")
+    declare -A manifest=([machined]="src/manifest.json src/storage/manifest.json" [image]="src/extensions/manifest.json src/system-image/manifest.json" [nftables]=src/nftables/manifest.json)
     declare -A metainfo=([machined]={{ metainfo_machined }} [image]={{ metainfo_image }} [nftables]={{ metainfo_nftables }})
     mkdir -p po
     for p in machined image nftables; do

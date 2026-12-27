@@ -18,12 +18,17 @@
       configuration files.
     </p>
     <p>
-      A last page lists the units of systemd that were changed on this
+      Another page lists the units of systemd that were changed on this
       host, and the files that change them.
+    </p>
+    <p>
+      A last page shows the disks of the host, what is on them, and how full
+      they are.
     </p>
   </description>
   <extends>org.cockpit_project.cockpit</extends>
   <launchable type="cockpit-manifest">machined</launchable>
+  <launchable type="cockpit-manifest">storage</launchable>
   <url type="homepage">https://github.com/defrostediceman/cockpit-machined</url>
   <url type="bugtracker">https://github.com/defrostediceman/cockpit-machined/issues</url>
   <developer id="io.github.defrostediceman">

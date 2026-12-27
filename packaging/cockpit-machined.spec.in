@@ -123,7 +123,7 @@ for page in machined nftables image; do
     metainfo=io.github.defrostediceman.cockpit_$page.metainfo.xml
     mkdir -p %{buildroot}%{_datadir}/cockpit %{buildroot}%{_datadir}/metainfo po/$page
     case $page in
-        machined) cp -r dist %{buildroot}%{_datadir}/cockpit/machined ;;
+        machined) cp -r dist %{buildroot}%{_datadir}/cockpit/machined; cp -r dist-storage %{buildroot}%{_datadir}/cockpit/storage ;;
         nftables) cp -r dist-nftables %{buildroot}%{_datadir}/cockpit/nftables ;;
         image) cp -r dist-image/* %{buildroot}%{_datadir}/cockpit ;;
     esac
@@ -170,8 +170,9 @@ fi
 
 %files
 %doc README.md
-%license LICENSE dist/*.LEGAL.txt
+%license LICENSE dist/*.LEGAL.txt dist-storage/*.LEGAL.txt
 %{_datadir}/cockpit/machined
+%{_datadir}/cockpit/storage
 %{_libexecdir}/cockpit-machined-backup
 %{_libexecdir}/cockpit-machined-vm-stop
 %dir %{_unitdir}/systemd-vmspawn@.service.d

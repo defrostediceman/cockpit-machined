@@ -48,24 +48,29 @@ parser.add_argument('-w', '--watch', { action: 'store_true', help: "Enable watch
 const args = parser.parse_args();
 
 const outdir = path.join(args.outdir, 'dist');
-// the firewall's package
-const nftablesOutdir = `${outdir}-nftables`;
 // The package for image-based hosts.  Its pages have a directory and a manifest each, as Cockpit shows
 // or hides all pages of a manifest together.
 const imageOutdir = `${outdir}-image`;
 const imagePages = ['extensions', 'system-image'];
+// The pages with a manifest of their own, and where they go: the firewall is a package too, and the
+// storage page is not shown where Cockpit's own is installed.
+const ownOutdirs = {
+    nftables: `${outdir}-nftables`,
+    storage: `${outdir}-storage`,
+    ...Object.fromEntries(imagePages.map(page => [page, `${imageOutdir}/${page}`])),
+};
 
 if (args.rsync)
     process.env.RSYNC = args.rsync;
 
 // The rsync plugin of pkg/lib uploads dist/ alone.  This uploads the
-// other packages to the same host, next to that one.
+// others to the same host, next to that one.
 function rsyncOthers() {
     const host = process.env.RSYNC || process.env.RSYNC_DEVEL;
     if (!host)
         return;
     const dir = process.env.RSYNC ? "/usr/local/share/cockpit/" : "~/.local/share/cockpit/";
-    for (const [from, name] of [[nftablesOutdir, 'nftables'], ...imagePages.map(page => [`${imageOutdir}/${page}`, page])]) {
+    for (const [name, from] of Object.entries(ownOutdirs)) {
         const proc = child_process.spawn("rsync", ["--recursive", "--info=PROGRESS2", "--delete",
             `${from}/`, `${host}:${dir}${name}`], { stdio: "inherit" });
         proc.on('close', code => {
@@ -121,7 +126,7 @@ function watch_dirs(dir, on_change) {
 const context = await esbuild.context({
     ...!production ? { sourcemap: "linked" } : {},
     bundle: true,
-    entryPoints: [`${srcdir}/src/index.js`, `${srcdir}/src/containers.js`, `${srcdir}/src/network.js`, `${srcdir}/src/extensions/extensions.js`, `${srcdir}/src/units.js`, `${srcdir}/src/backups.js`, `${srcdir}/src/system-image/system-image.js`, `${srcdir}/src/nftables/nftables.js`],
+    entryPoints: [`${srcdir}/src/index.js`, `${srcdir}/src/containers.js`, `${srcdir}/src/network.js`, `${srcdir}/src/extensions/extensions.js`, `${srcdir}/src/units.js`, `${srcdir}/src/backups.js`, `${srcdir}/src/storage/storage.js`, `${srcdir}/src/system-image/system-image.js`, `${srcdir}/src/nftables/nftables.js`],
     // Allow external font files which live in ../../static/fonts
     external: ['*.woff', '*.woff2', '*.jpg', '*.svg', '../../assets*'],
     // Move all legal comments to a .LEGAL.txt file
@@ -173,7 +178,7 @@ const context = await esbuild.context({
             name: 'po',
             setup(build) {
                 build.onEnd(output => {
-                    for (const [podir, dir] of [['machined', outdir], ...imagePages.map(page => ['image', `${outdir}/${page}`]), ['nftables', `${outdir}/nftables`]]) {
+                    for (const [podir, dir] of [['machined', outdir], ['machined', `${outdir}/storage`], ...imagePages.map(page => ['image', `${outdir}/${page}`]), ['nftables', `${outdir}/nftables`]]) {
                         cockpitPoEsbuildPlugin({ podir: `${srcdir}/po/${podir}` })
                                 .setup({ initialOptions: { outdir: dir }, onEnd: callback => callback(output) });
                     }
@@ -181,26 +186,22 @@ const context = await esbuild.context({
             }
         },
         ...production ? [cockpitCompressPlugin()] : [],
-        // The firewall and the pages for image-based hosts are packages of
-        // their own.  Once the files are all there, theirs move into
-        // directories next to dist/, with their own manifests.
+        // Once the files are all there, those of the pages with a manifest
+        // of their own move into directories next to dist/.
         {
-            name: 'split-packages',
+            name: 'split-pages',
             setup(build) {
                 build.onEnd(output => {
                     if (output?.errors.length !== 0)
                         return;
-                    // its bundle is in a directory of dist/, named like the one in src/
-                    fs.rmSync(nftablesOutdir, { recursive: true, force: true });
-                    fs.renameSync(`${outdir}/nftables`, nftablesOutdir);
-                    fs.copyFileSync(`${srcdir}/src/nftables/index.html`, `${nftablesOutdir}/index.html`);
-                    fs.copyFileSync(`${srcdir}/src/nftables/manifest.json`, `${nftablesOutdir}/manifest.json`);
                     fs.rmSync(imageOutdir, { recursive: true, force: true });
                     fs.mkdirSync(imageOutdir);
-                    for (const page of imagePages) {
-                        fs.renameSync(`${outdir}/${page}`, `${imageOutdir}/${page}`);
-                        fs.copyFileSync(`${srcdir}/src/${page}/index.html`, `${imageOutdir}/${page}/index.html`);
-                        fs.copyFileSync(`${srcdir}/src/${page}/manifest.json`, `${imageOutdir}/${page}/manifest.json`);
+                    // the bundle of each is in a directory of dist/, named like the one in src/
+                    for (const [page, dir] of Object.entries(ownOutdirs)) {
+                        fs.rmSync(dir, { recursive: true, force: true });
+                        fs.renameSync(`${outdir}/${page}`, dir);
+                        fs.copyFileSync(`${srcdir}/src/${page}/index.html`, `${dir}/index.html`);
+                        fs.copyFileSync(`${srcdir}/src/${page}/manifest.json`, `${dir}/manifest.json`);
                     }
                 });
             }

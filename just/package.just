@@ -24,7 +24,7 @@ dist: (build "production") spec node-cache
         --exclude '*.in' --exclude test/browser \
         $(git ls-files | grep -v node_modules) \
         {{ cockpit_files }} runtime-npm-modules.txt runtime-npm-modules-nftables.txt runtime-npm-modules-image.txt {{ spec }} \
-        dist/ dist-nftables/ dist-image/ .release
+        dist/ dist-nftables/ dist-image/ dist-storage/ .release
     ls -1 {{ tarfile }} {{ node_cache }}
 
 [group('package')]

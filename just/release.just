@@ -50,6 +50,7 @@ check:
         step sh -c "git ls-files -z | xargs -0 codespell"
         step env NODE_ENV=production ./build.js
         for f in dist/manifest.json dist/index.js.gz dist/containers.js.gz dist/network.js.gz dist/units.js.gz dist/backups.js.gz \
+            dist-storage/manifest.json dist-storage/storage.js.gz \
             dist-image/extensions/manifest.json dist-image/extensions/extensions.js.gz \
             dist-image/system-image/manifest.json dist-image/system-image/system-image.js.gz \
             dist-nftables/manifest.json dist-nftables/nftables.js.gz; do
@@ -129,7 +130,7 @@ rpm-check dir:
             done
         }
         for arch in x86_64 aarch64; do
-            check_files cockpit-machined machined manifest.json index.html index.js.gz containers.html containers.js.gz network.html network.js.gz units.html units.js.gz backups.html backups.js.gz
+            check_files cockpit-machined "machined|storage" manifest.json index.html index.js.gz containers.html containers.js.gz network.html network.js.gz units.html units.js.gz backups.html backups.js.gz storage.js.gz
             check_files cockpit-image "extensions|system-image" manifest.json index.html extensions.js.gz system-image.js.gz
             check_files cockpit-nftables nftables manifest.json index.html nftables.js.gz
             files=$(rpm -qpl --nosignature "$(rpm_of cockpit-machined)")

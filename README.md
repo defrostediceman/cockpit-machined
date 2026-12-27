@@ -28,6 +28,9 @@ not instead of it.
   notification when a backup or a system update fails.
 - **Customised units**: what was added, overridden, extended or masked on
   the host, with its files and state.
+- **Storage**: disks, partitions, RAID, LUKS and LVM as a tree, with what is on
+  them, where it is mounted and how full it is. It only reads, and leaves the
+  place to cockpit-storaged where that is installed.
 - **System image**: on bootc hosts, check for a newer image, download it,
   restart into it and roll back, with OSTree or composefs. Lists what in `/etc`
   differs from the image, and which changes of the image were not applied. Also
@@ -39,7 +42,7 @@ not instead of it.
 
 | Package | Pages |
 | --- | --- |
-| `cockpit-machined` | Virtual machines, Containers, Networking, Backups, Customised units |
+| `cockpit-machined` | Virtual machines, Containers, Networking, Backups, Customised units, Storage |
 | `cockpit-image` | System image, Extensions |
 | `cockpit-nftables` | Firewall |
 
@@ -65,7 +68,7 @@ checking signatures and installing from source.
 
 | Recipe | What it does |
 | --- | --- |
-| `just build` | Fetch the Cockpit libraries and npm modules, build `dist/`, `dist-image/` and `dist-nftables/` |
+| `just build` | Fetch the Cockpit libraries and npm modules, build `dist/`, `dist-storage/`, `dist-image/` and `dist-nftables/` |
 | `just watch` | Rebuild on every change |
 | `just devel-install` | Link the build into `~/.local/share/cockpit` |
 | `just unit` | Unit tests, no host needed |
@@ -86,6 +89,7 @@ checking signatures and installing from source.
 | [Networking](docs/networking.md) | The networking page: systemd-networkd & NetworkManager |
 | [Extensions](docs/sysext.md) | The sysext and confext page |
 | [Customised units](docs/units.md) | The page for changed units |
+| [Storage](docs/storage.md) | The page with the disks |
 | [System image](docs/bootc.md) | The page for bootc hosts and systemd-sysupdate |
 | [Firewall](docs/firewall.md) | The nftables page |
 | [Development](docs/development.md) | Building, linting, translations |

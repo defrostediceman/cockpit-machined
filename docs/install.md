@@ -54,8 +54,10 @@ echo '{ "menu": { "network": { "label": "Networking (systemd)" } } }' |
 ```
 
 The menu entries of `machined` are `index`, `containers`, `network`, `backups` and `units`.
-The firewall is `index` of `nftables`, and the pages of `cockpit-image` are
-`index` of `extensions` and of `system-image`.
+The storage page is `index` of `storage`, the firewall `index` of `nftables`, and
+the pages of `cockpit-image` are `index` of `extensions` and of `system-image`.
+
+"Storage" is hidden while cockpit-storaged is installed, see [Storage](storage.md).
 
 ## On bootc and other image-based hosts
 

@@ -1,6 +1,6 @@
 // The pages as somebody sees them who has no administrative access (CMTEST_USER=viewer): each says
 // so, offers nothing that needs it, and changes nothing.  What is on the host is checked by just vm-check.
-// Steps (CMTEST_STEPS): vms containers network firewall extensions units
+// Steps (CMTEST_STEPS): vms containers network firewall extensions units storage
 import { start, steps } from './lib.mjs';
 const t = await start('machined', { readOnly: true, superuser: false });
 const { page, shot } = t;
@@ -72,4 +72,13 @@ await steps(t, 'limited', {
         await shot('limited-units');
         return (await f.locator('#app').innerText()).slice(0, 400);
     },
-}, 'vms containers network firewall extensions units');
+    // the same as with it: what is on a disk comes from udev
+    storage: async () => {
+        const f = await open('storage');
+        const row = f.locator('#storage-list tr', { hasText: '/sysroot' }).first();
+        await row.locator('[data-label="File system"]', { hasText: /\w/ }).waitFor({ timeout: 20000 });
+        await row.locator('[data-label="Used"]', { hasText: /\d+%/ }).waitFor({ timeout: 5000 });
+        await shot('limited-storage');
+        return (await f.locator('#app').innerText()).slice(0, 400);
+    },
+}, 'vms containers network firewall extensions units storage');

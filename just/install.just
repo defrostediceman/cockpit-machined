@@ -6,19 +6,20 @@ destdir := env("DESTDIR", "")
 devel-install: build
     mkdir -p ~/.local/share/cockpit
     ln -sfn {{ quote(root / "dist") }} ~/.local/share/cockpit/machined
+    ln -sfn {{ quote(root / "dist-storage") }} ~/.local/share/cockpit/storage
     ln -sfn {{ quote(root / "dist-image/extensions") }} ~/.local/share/cockpit/extensions
     ln -sfn {{ quote(root / "dist-image/system-image") }} ~/.local/share/cockpit/system-image
     ln -sfn {{ quote(root / "dist-nftables") }} ~/.local/share/cockpit/nftables
 
 [group('dev')]
 devel-uninstall:
-    rm -f ~/.local/share/cockpit/{machined,extensions,system-image} ~/.local/share/cockpit/nftables
+    rm -f ~/.local/share/cockpit/{machined,storage,extensions,system-image} ~/.local/share/cockpit/nftables
 
 [group('install')]
 install: install-machined install-image install-nftables
 
 [group('install')]
-install-machined: (_install "machined" "dist" metainfo_machined)
+install-machined: (_install "machined" "dist" metainfo_machined) (_install "storage" "dist-storage" metainfo_machined "machined")
     install -D -m 755 packaging/cockpit-machined-backup {{ quote(destdir + prefix) }}/libexec/cockpit-machined-backup
     install -D -m 755 packaging/cockpit-machined-vm-stop {{ quote(destdir + prefix) }}/libexec/cockpit-machined-vm-stop
     install -d {{ quote(destdir + unitdir) }}/systemd-vmspawn@.service.d

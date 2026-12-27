@@ -17,8 +17,8 @@ just build
 
 This fetches Cockpit's shared libraries into `pkg/lib`, installs the npm
 modules at the versions in `package-lock.json`, and builds `dist/`,
-`dist-image/` and `dist-nftables/`, and with `just programs` the Go programs of
-`programs/` into `bin/`. The first run needs the network.
+`dist-storage/`, `dist-image/` and `dist-nftables/`, and with `just programs` the
+Go programs of `programs/` into `bin/`. The first run needs the network.
 
 ## Run from the checkout
 
