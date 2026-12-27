@@ -3,7 +3,7 @@
 The "Backups" page backs virtual machines and containers up with
 [restic](https://restic.net), which encrypts them and stores each block once.
 Nothing happens until it is set up. The work is done by a program,
-`/usr/libexec/cockpit-machined-backup`, which also runs without the page.
+`/usr/libexec/cockpit-machined-helper backup`, which also runs without the page.
 
 ## What a backup of a VM has
 
@@ -183,7 +183,7 @@ that are started on a page are not. To watch another one, give it a drop-in with
 Without the page:
 
 ```sh
-n=/usr/libexec/cockpit-machined-notify
+n="/usr/libexec/cockpit-machined-helper notify"
 sudo $n setup <<'EOT'
 { "address": "https://ntfy.example.com/topic", "token": "", "good": "" }
 EOT
@@ -198,7 +198,7 @@ sudo $n off                # forget the addresses and the token
 
 ```sh
 sudo mkdir -p /var/mnt/backup/host1
-sudo /usr/libexec/cockpit-machined-backup setup <<'EOT'
+sudo /usr/libexec/cockpit-machined-helper backup setup <<'EOT'
 {
   "repository": "/var/mnt/backup/host1",
   "password": "a long password",
@@ -207,7 +207,7 @@ sudo /usr/libexec/cockpit-machined-backup setup <<'EOT'
   "env": [],
   "exclude": [],
   "containers": true,
-  "schedule": { "time": "02:00", "days": ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"] },
+  "schedule": { "time": "04:00", "days": ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"] },
   "keep": { "last": 3, "daily": 7, "weekly": 4, "monthly": 6 }
 }
 EOT
@@ -236,7 +236,7 @@ EOT
 ## Use without the page
 
 ```sh
-b=/usr/libexec/cockpit-machined-backup
+b="/usr/libexec/cockpit-machined-helper backup"
 sudo $b start              # back up now, or: start vm-web
 sudo $b status             # settings, results and progress
 sudo $b look               # the containers, with their directories
@@ -283,12 +283,20 @@ when root runs it:
 restic restore ID:/data/srv --target /var/tmp/web --include /app
 ```
 
+## Go back to an older version
+
+An upgrade needs nothing. After going back, `cockpit-machined-backup.service` fails
+with the status `203/EXEC` when the settings of the backups were saved with the newer
+version: save them once more, on the page or with `setup`. A rollback of the whole
+system image takes `/etc` along, and needs nothing either.
+
 ## Files
 
 | Path | What |
 | --- | --- |
 | `/var/lib/cockpit-machined/backup` | Settings, password, results, and the cache of restic |
 | `/etc/systemd/system/cockpit-machined-backup.service` | Makes the backups |
+| `/usr/lib/systemd/system/cockpit-machined-backup.service.d/50-cockpit-machined.conf` | Which program it starts |
 | `/etc/systemd/system/cockpit-machined-backup.timer` | The schedule |
 | `/var/lib/cockpit-machined/notify.json` | The addresses and the token for notifications |
 | `/usr/lib/systemd/system/cockpit-machined-notify@.service` | Sends a notification |

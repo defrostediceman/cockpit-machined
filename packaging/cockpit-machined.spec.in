@@ -6,7 +6,7 @@ Name:           cockpit-machined
 Version:        %{VERSION}
 Release:        1%{?dist}
 Summary:        Cockpit user interface for systemd-machined containers and virtual machines
-License:        LGPL-2.1-or-later AND MIT AND MPL-2.0 AND 0BSD
+License:        LGPL-2.1-or-later AND MIT AND MPL-2.0 AND 0BSD AND BSD-3-Clause
 URL:            https://github.com/defrostediceman/cockpit-machined
 
 %if 0%{?fedora} >= 42
@@ -43,7 +43,6 @@ Recommends: virtiofsd
 Recommends: restic
 # its page for extensions was in this package
 Recommends: cockpit-image
-Requires: python3
 Requires: openssl
 Requires: curl
 Requires: gnupg2
@@ -134,10 +133,10 @@ for page in machined nftables image; do
             %{buildroot}%{_datadir}/metainfo/$metainfo
     fi
 done
-install -D -m 755 packaging/cockpit-machined-backup %{buildroot}%{_libexecdir}/cockpit-machined-backup
+install -D -m 755 bin/cockpit-machined-helper %{buildroot}%{_libexecdir}/cockpit-machined-helper
 install -D -m 755 packaging/cockpit-machined-vm-stop %{buildroot}%{_libexecdir}/cockpit-machined-vm-stop
 install -D -m 644 packaging/systemd-vmspawn@-cockpit-machined.conf %{buildroot}%{_unitdir}/systemd-vmspawn@.service.d/50-cockpit-machined.conf
-install -D -m 755 packaging/cockpit-machined-notify %{buildroot}%{_libexecdir}/cockpit-machined-notify
+install -D -m 644 packaging/cockpit-machined-backup.conf %{buildroot}%{_unitdir}/cockpit-machined-backup.service.d/50-cockpit-machined.conf
 install -D -m 644 packaging/cockpit-machined-notify@.service %{buildroot}%{_unitdir}/cockpit-machined-notify@.service
 for unit in cockpit-machined-backup bootc-fetch-apply-updates systemd-sysupdate podman-auto-update; do
     install -D -m 644 packaging/cockpit-machined-notify.conf %{buildroot}%{_unitdir}/$unit.service.d/50-cockpit-machined-notify.conf
@@ -170,16 +169,16 @@ fi
 
 %files
 %doc README.md
-%license LICENSE dist/*.LEGAL.txt dist-storage/*.LEGAL.txt
+%license LICENSE LICENSE.golang dist/*.LEGAL.txt dist-storage/*.LEGAL.txt
 %{_datadir}/cockpit/machined
 %{_datadir}/cockpit/storage
-%{_libexecdir}/cockpit-machined-backup
+%{_libexecdir}/cockpit-machined-helper
 %{_libexecdir}/cockpit-machined-vm-stop
 %dir %{_unitdir}/systemd-vmspawn@.service.d
 %{_unitdir}/systemd-vmspawn@.service.d/50-cockpit-machined.conf
-%{_libexecdir}/cockpit-machined-notify
 %{_unitdir}/cockpit-machined-notify@.service
 %dir %{_unitdir}/cockpit-machined-backup.service.d
+%{_unitdir}/cockpit-machined-backup.service.d/50-cockpit-machined.conf
 %dir %{_unitdir}/bootc-fetch-apply-updates.service.d
 %dir %{_unitdir}/systemd-sysupdate.service.d
 %dir %{_unitdir}/podman-auto-update.service.d

@@ -15,12 +15,11 @@ import { afterEach, beforeEach, describe, mock, test } from 'node:test';
 import cockpit from 'cockpit';
 
 import {
-    SHELL_PROGRAM, shellMessages,
     canUpdate, checkPorts, containerCreate, containerDelete, containerForgetPrevious, containerRename, containerSetNetwork, containerShellChannel, withNetwork, defaultSettings, emptyStore,
     cancelDownload, downloadFailure, forgetDownload, formatDropin, formatSettings, hasShell, imageDelete, imageNameFor,
     iniLines, isContainer, isImage, parseDownloads, readDownloads, startDownload,
     parseDropin, parseIni, parseListeners, parsePullHelp, parseSettings, parseStoreListing, portProblems, quoteWord,
-    quoteWords, readContainerStore, readDownloadSupport, readLayeredSizes, settingsProblem, splitWords,
+    quoteWords, readContainerStore, readDownloadSupport, readLayeredSizes, settingsProblem, shellMessages, splitWords,
     validEnvName, validPath, validPort, validateContainerName,
 } from '../../src/machinedApi/containers.ts';
 import { containerState } from '../../src/containers/state.ts';
@@ -802,7 +801,7 @@ Options:
 describe("the shell in a container", () => {
     test("is a program for root that gets the leader and its unit, and nothing of the container", () => {
         containerShellChannel(up(tree("web"), { leader: 4242 }));
-        assert.deepEqual(channels[0].spawn, ["python3", "-I", "-c", SHELL_PROGRAM, "4242", "systemd-nspawn@web.service", JSON.stringify(shellMessages())]);
+        assert.deepEqual(channels[0].spawn.slice(-5), ["cockpit-machined-helper", "shell", "4242", "systemd-nspawn@web.service", JSON.stringify(shellMessages())]);
         assert.equal(channels[0].superuser, "require");
         assert.equal(channels[0].pty, true);
 
@@ -811,45 +810,82 @@ describe("the shell in a container", () => {
         assert.equal(channels[1].superuser, undefined);
     });
 
-    const python = spawnSync("python3", ["--version"]).status === 0;
-    const run = (...args) => spawnSync("python3", ["-I", "-c", SHELL_PROGRAM, ...args], { encoding: "utf8" });
+    const program = path.resolve("bin/cockpit-machined-helper");
+    const run = (pid, words = "{}") => spawnSync(program, ["shell", pid, "", words], { encoding: "utf8" });
 
-    test("the program is Python that says what its escapes say", { skip: !python }, () => {
-        const result = spawnSync("python3", ["-I", "-c", "import ast, sys; ast.parse(sys.stdin.read())"], { input: SHELL_PROGRAM, encoding: "utf8" });
-        assert.equal(result.stderr, "");
-        assert.equal(result.status, 0);
-        // a line break in the program is one for Python to make, not one of ours
-        assert.match(SHELL_PROGRAM, /split\(b"\\n"\)/);
-        assert.match(SHELL_PROGRAM, /split\(b"\\0"\)/);
-    });
-
-    test("it refuses a process of the host, before it does anything", { skip: !python }, () => {
+    test("it refuses a process of the host, before it does anything", () => {
         // this process is in no container
-        const result = run(String(process.pid), "");
+        const result = run(String(process.pid));
         assert.equal(result.status, 1);
         assert.equal(result.stdout, "");
         assert.match(result.stderr, /^No shell: process \d+ is not in a container\r\n$/);
     });
 
-    test("it says what it says in the words that it is given, and has words for all of it", { skip: !python }, () => {
-        const said = [...SHELL_PROGRAM.matchAll(/(?:Refusal|say)\("([^"]+)"/g)].map(m => m[1]);
+    test("it says what it says in the words that it is given, and has words for all of it", () => {
+        const source = ["shell", "leader", "confine"].map(name => fs.readFileSync(`programs/cockpit-machined-helper/${name}.go`, "utf8")).join("");
+        const said = [...source.matchAll(/refusal\{"([^"]+)"/g)].map(m => m[1]);
         assert.ok(said.length > 5);
         assert.deepEqual([...new Set(said)].sort(), Object.keys(shellMessages()).sort());
 
         const words = { "No shell: $0": "[$0] -- $1", "process $0 is not in a container": "<$0>" };
-        const result = run(String(process.pid), "", JSON.stringify(words));
+        const result = run(String(process.pid), JSON.stringify(words));
         assert.equal(result.status, 1);
         assert.equal(result.stderr, `[<${process.pid}>] -- $1\r\n`);
 
         // words that are no good are no words
-        assert.match(run(String(process.pid), "", "[").stderr, /^No shell: process \d+ is not in a container\r\n$/);
+        assert.match(run(String(process.pid), "[").stderr, /^No shell: process \d+ is not in a container\r\n$/);
     });
 
-    test("it refuses what is not a process", { skip: !python }, () => {
-        for (const args of [[], ["x"], ["0x10"], ["4194305000"]]) {
-            const result = run(...args);
-            assert.equal(result.status, 1, JSON.stringify(args));
+    test("it refuses what is not a process", () => {
+        for (const pid of ["", "x", "0x10", "0", "-1", "4194305000"]) {
+            const result = run(pid);
+            assert.equal(result.status, 1, pid);
             assert.match(result.stderr, /^No shell: /);
+        }
+    });
+
+    // as root of a user namespace that has more than one user, with a container in namespaces of its own below that
+    const SHOW = `
+grep -E '^(Cap(Prm|Eff|Bnd|Amb)|NoNewPrivs|SigBlk)' $proc/status
+for name in user mnt pid net uts ipc cgroup; do readlink $proc/ns/$name; done
+echo ---
+`;
+    const CONTAINER = `
+unshare -U sh -c 'until [ "$(id -u)" = 0 ]; do sleep 0.05; done
+    exec unshare -mpfiunC setpriv --bounding-set -net_raw,-sys_admin --no-new-privs env OF_THE_CONTAINER=yes sleep 60' &
+for map in gid_map uid_map; do
+    until echo 0 0 1 2>/dev/null > /proc/$!/$map; do sleep 0.05; done
+done
+until leader=$(pgrep -P $! -xf 'sleep 60'); do sleep 0.05; done
+mkdir -p "$2/sys/fs/cgroup$(sed 's/^0:://' /proc/self/cgroup)"
+proc=/proc/$leader
+${SHOW}
+exec 9< /dev/null
+OF_THE_HOST=yes "$1" --root "$2" shell $leader "" "{}" || echo "ended with $?"
+`;
+    const inNamespace = (args, input) => spawnSync("unshare", ["-rpf", "--map-auto", "--mount-proc", "--kill-child", ...args], { input, encoding: "utf8", timeout: 60000 });
+    // where system calls are filtered, as in a container, only root of the host can read the filters
+    const skip = inNamespace(["sh", "-c", "grep -q '^Seccomp:.0$' /proc/self/status && unshare -UmpfiunC true"]).status === 0
+        ? false
+        : "a container cannot be made here";
+
+    test("it has what the first process of the container has, and nothing of the host", { skip }, () => {
+        const root = fs.mkdtempSync(path.join(os.tmpdir(), "cmtest-shell-"));
+        try {
+            const result = inNamespace(["sh", "-ec", CONTAINER, "sh", program, root], `
+proc=/proc/self
+${SHOW}
+echo $(ls /proc/self/fd), $OF_THE_CONTAINER, $OF_THE_HOST, $TERM
+exit 7
+`);
+            assert.equal(result.stderr, "");
+            const [leader, shell, rest] = result.stdout.split("---\n");
+            assert.match(leader, /^NoNewPrivs:\t1$/m);
+            assert.equal(shell, leader);
+            // the last one is that of ls
+            assert.equal(rest, "0 1 2 3, yes, , xterm-256color\nended with 7\n");
+        } finally {
+            fs.rmSync(root, { recursive: true, force: true });
         }
     });
 });

@@ -105,12 +105,12 @@ describe("the script", () => {
     });
 
     test("a running VM is left to the program", () => {
-        program("cockpit-machined-backup", 'printf "%s\\n" "$@" > "$DIR/asked"; exit 98');
+        program("cockpit-machined-helper", 'printf "%s\\n" "$@" > "$DIR/asked"; exit 98');
         write("state", "active\n");
         assert.equal(run("create", ID, "before the update", "disk1.raw"), BUSY);
-        assert.equal(read("asked"), "snapshot\nweb\nbefore the update\n");
+        assert.equal(read("asked"), "backup\nsnapshot\nweb\nbefore the update\n");
         assert.equal(run("grow", file("disks/web/disk1.raw"), "100000"), BUSY);
-        assert.equal(read("asked"), `grow\nweb\n${file("disks/web/disk1.raw")}\n100000\n`);
+        assert.equal(read("asked"), `backup\ngrow\nweb\n${file("disks/web/disk1.raw")}\n100000\n`);
         assert.equal(fs.statSync(file("disks/web/disk1.raw")).size, 6);
         assertClean();
     });
@@ -228,7 +228,7 @@ describe("the requests", () => {
         stub.onSpawn(() => stub.fail({ exit_status: NO_SPACE, message: "exited" }));
         await assert.rejects(vmSnapshotCreate("web", "", []), /not enough free space/);
         // those of the program as well
-        const codes = /^STATUS = (.*)$/m.exec(fs.readFileSync(new URL("../../packaging/cockpit-machined-backup", import.meta.url), "utf8"))[1];
+        const codes = /^var statuses = (.*)$/m.exec(fs.readFileSync(new URL("../../programs/cockpit-machined-helper/main.go", import.meta.url), "utf8"))[1];
         for (const [, status] of codes.matchAll(/: (\d+)/g)) {
             stub.onSpawn(() => stub.fail({ exit_status: +status, message: "exited" }));
             await assert.rejects(vmSnapshotCreate("web", "", []), ({ message }) => message != "exited");

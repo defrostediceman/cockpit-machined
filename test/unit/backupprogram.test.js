@@ -15,7 +15,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, test } from 'node:test';
 
-const PROGRAM = new URL("../../packaging/cockpit-machined-backup", import.meta.url).pathname;
+// of "just programs"
+const PROGRAM = new URL("../../bin/cockpit-machined-helper", import.meta.url).pathname;
 const IMAGE = "root/var/lib/machines/web.raw";
 const DISK = "root/var/lib/cockpit-machined/disks/web/disk1.raw";
 const DATA = "root/var/lib/cockpit-machined/backup";
@@ -142,13 +143,13 @@ describe("the program for backups", () => {
                 .split("\n")
         : [];
     const run = (command, { args = [], input = "" } = {}) => new Promise(resolve => {
-        const child = spawn("python3", ["-I", PROGRAM, "--root", file("root"), command, ...args],
+        const child = spawn(PROGRAM, ["--root", file("root"), "backup", command, ...args],
                             { env: { ...process.env, PATH: file("bin") + ":" + process.env.PATH, DIR: dir } });
         let [stdout, stderr] = ["", ""];
         child.stdout.on("data", data => { stdout += data });
         child.stderr.on("data", data => { stderr += data });
         child.on("close", status => {
-            assert.doesNotMatch(stderr, /Traceback/, stderr);
+            assert.doesNotMatch(stderr, /^(panic|fatal error):/m, stderr);
             resolve({ status, answer: stdout ? JSON.parse(stdout) : null });
         });
         child.stdin.end(input);
@@ -184,7 +185,7 @@ describe("the program for backups", () => {
 
     test("a VM that is shut off is backed up, and restored under another name", async () => {
         assert.equal((await setup()).status, 0);
-        assert.deepEqual(restic(), ["init", "cat config"]);
+        assert.deepEqual(restic(), ["init", "unlock", "cat config"]);
         assert.equal(fs.statSync(file("root/etc/systemd/system/cockpit-machined-backup.service")).mode & 0o777, 0o644);
         assert.equal(await start(), 0);
         const { code, how, leftOut, snapshot } = guest();
@@ -241,7 +242,7 @@ describe("the program for backups", () => {
         fs.symlinkSync("/etc/passwd", file("store/image/efinvramstate2"));
         assert.equal((await run("restore", { args: ["0123456789abcdef", "web2"] })).answer.code, "FORMAT");
         assert.equal(exists("root/var/lib/machines/web2.raw"), false);
-        write("store/guest.json", " ".repeat(17 * 1024 ** 2));
+        write("store/guest.json", " ".repeat(2 * 1024 ** 2));
         assert.equal((await run("show", { args: ["0123456789abcdef"] })).answer.code, "FORMAT");
         write("store/guest.json", "[]");
         assert.equal((await run("show", { args: ["0123456789abcdef"] })).answer.code, "ERROR");
@@ -285,6 +286,12 @@ describe("the program for backups", () => {
         assert.equal(restic().filter(line => line.startsWith("backup")).length, 2);
         assert.equal(json(DATA + "/state.json").problem.code, "RESTIC");
         assert.deepEqual(Object.values(json(DATA + "/state.json").guests).map(g => g.code), [null, null]);
+    });
+
+    test("VMs are in the order of their names, and not of their files", async () => {
+        for (const name of ["web.old", "web-db", "Web"])
+            write(`root/var/lib/machines/${name}.raw`, "another");
+        assert.deepEqual((await run("status")).answer.guests, ["vm-Web", "vm-web", "vm-web-db", "vm-web.old"]);
     });
 
     test("only a VM that is there can be asked for, and nothing changes during a run", async () => {
@@ -355,6 +362,16 @@ describe("the program for backups", () => {
         assert.deepEqual((await run("list")).answer, []);
     });
 
+    test("a command that waits for its settings can be stopped", async () => {
+        for (const command of ["backup", "notify"]) {
+            const child = spawn(PROGRAM, ["--root", file("root"), command, "setup"], { stdio: ["pipe", "ignore", "ignore"] });
+            const ended = new Promise(resolve => { child.on("close", resolve) });
+            await new Promise(resolve => { setTimeout(resolve, 200) });
+            child.kill();
+            assert.notEqual(await ended, 0);
+        }
+    });
+
     test("a place that is empty, locked or not ours is never written to", async () => {
         await setup();
         for (const [status, code] of [[10, "MISSING"], [12, "PASSWORD"], [11, "LOCKED"], [1, "RESTIC"]]) {
@@ -363,6 +380,10 @@ describe("the program for backups", () => {
             assert.equal(json(DATA + "/state.json").problem.code, code);
         }
         fs.rmSync(file("answers/cat"));
+        fs.writeFileSync(file("bin/restic"), "#!/bin/sh\nkill -9 $$", { mode: 0o755 });
+        assert.equal(await start(), 1);
+        assert.deepEqual(json(DATA + "/state.json").problem, { code: "RESTIC", detail: "signal: killed" });
+        fs.writeFileSync(file("bin/restic"), "#!/bin/sh\n" + RESTIC);
         write(DATA + "/config.json", JSON.stringify({ ...json(DATA + "/config.json"), id: "another" }));
         await start();
         assert.equal(json(DATA + "/state.json").problem.code, "OTHER");
@@ -423,8 +444,13 @@ describe("the program for backups", () => {
         assert.equal((await run("start")).answer.code, "NOT_SET_UP");
     });
 
+    test("a device is unused when it can be opened for this alone", async () => {
+        assert.equal((await run("unused", { args: ["/dev/null"] })).status, 0);
+        assert.equal((await run("unused", { args: [file("missing")] })).status, 1);
+    });
+
     describe("a VM that runs", () => {
-        let server, machine, asked, nodes, exports, jobs, unseen, status, broken, resumed, busy;
+        let server, machine, asked, nodes, exports, jobs, unseen, status, broken, resumed, busy, slow;
         /* As much of QEMU as the program needs.  A file that it exports has what the disk has. */
         const qemu = {
             "query-named-block-nodes": () => [...nodes].map(([name, size]) => ({ "node-name": name, image: { "virtual-size": size } })),
@@ -450,7 +476,7 @@ describe("the program for backups", () => {
 
         beforeEach(async () => {
             [asked, exports, jobs, unseen] = [[], new Set(), new Map(), null];
-            [status, broken, resumed, busy] = ["running", false, false, 0];
+            [status, broken, resumed, busy, slow] = ["running", false, false, 0, null];
             nodes = new Map([["vmspawn-0-storage", 9], ["vmspawn-1-storage", 500], ["vmspawn-2-storage", 6]]);
             machine = spawn("python3", ["-c", "import time; time.sleep(60)", "--machine=web", "--extra-drive=raw:scsi-cd:/srv/a.iso", "--extra-drive=raw:" + file(DISK)]);
             write("pid", String(machine.pid));
@@ -467,7 +493,8 @@ describe("the program for backups", () => {
                             .split("\n")) {
                         const { execute, arguments: args } = JSON.parse(line);
                         asked.push({ execute, args });
-                        socket.write('{"event":"JOB_STATUS_CHANGE"}\n' + JSON.stringify({ return: qemu[execute]?.(args) ?? {} }) + "\n");
+                        const answer = '{"event":"JOB_STATUS_CHANGE"}\n' + JSON.stringify({ return: qemu[execute]?.(args) ?? {} }) + "\n";
+                        setTimeout(() => socket.write(answer), execute == slow ? 3000 : 0);
                     }
                 });
             });
@@ -504,6 +531,19 @@ describe("the program for backups", () => {
             clean();
         });
 
+        test("another VM that gives wrong answers does not keep it from its backup", async () => {
+            await setup();
+            fs.mkdirSync(file("root/run/cockpit-vm-other"));
+            const other = net.createServer(socket => {
+                socket.write('{"QMP":{}}\n');
+                socket.on("data", () => socket.write('{"return":{}}\n'));
+            });
+            await new Promise(resolve => { other.listen(file("root/run/cockpit-vm-other/qmp"), resolve) });
+            assert.equal(await start(), 0);
+            other.close();
+            assert.equal(guest().code, null);
+        });
+
         test("one whose disks are not those of its files is not backed up, one that ends is", async () => {
             await setup();
             nodes.set("vmspawn-0-storage", 10);
@@ -511,8 +551,8 @@ describe("the program for backups", () => {
             assert.equal(guest().code, "QEMU");
             nodes.set("vmspawn-0-storage", 9);
             clean();
-            // shut down during its backup: once more, as one that is off
-            write("during", `echo inactive > '${file("state")}'`);
+            // shut down during its backup, long after the last answer of QEMU: once more, as one that is off
+            write("during", `grep -q inactive '${file("state")}' || { sleep 3; echo inactive > '${file("state")}'; }`);
             assert.equal(await start(), 0);
             assert.deepEqual([guest().how, restic().filter(line => line.startsWith("backup")).length], ["off", 2]);
         });
@@ -604,6 +644,19 @@ exec /usr/bin/cp "$@"
             assert.equal(await grow(file(DISK), "4096"), 95);
             assert.equal(await grow(file(DISK), "10"), 95);
             assert.equal(await grow("/srv/a.iso", "8192"), 92);
+            assert.equal(asked.filter(({ execute }) => execute == "block_resize").length, 1);
+        });
+
+        test("growing a disk can be stopped while QEMU does not answer", async () => {
+            for (slow of ["query-block-exports", "block_resize"]) {
+                const child = spawn(PROGRAM, ["--root", file("root"), "backup", "grow", "web", file(DISK), "4096"],
+                                    { env: { ...process.env, PATH: file("bin") + ":" + process.env.PATH, DIR: dir }, stdio: "ignore" });
+                const ended = new Promise(resolve => { child.on("close", resolve) });
+                while (asked.at(-1)?.execute != slow)
+                    await new Promise(resolve => { setTimeout(resolve, 20) });
+                child.kill();
+                assert.equal(await ended, 1);
+            }
             assert.equal(asked.filter(({ execute }) => execute == "block_resize").length, 1);
         });
 
@@ -825,6 +878,19 @@ exec /usr/bin/cp "$@"
             assert.deepEqual(Object.keys(json(DATA + "/state.json").guests), [TAG]);
         });
 
+        test("the path of a mount is the one without links, whatever its user has written", async () => {
+            fs.symlinkSync("../gone/data", file("root/srv/link"));
+            podman({ mounts: [{ ...mount(APP), Source: file(APP).slice(1) }, mount("root/srv/link")] });
+            assert.deepEqual((await begin())[TAG].paths.map(({ path }) => path), [file(APP), file("root/gone/data")]);
+            await setup({ containers: true, exclude: ["vm-web", `${TAG}:${file("root/gone/data")}`] });
+            assert.equal(await start(TAG), 0);
+            // in a circle
+            fs.symlinkSync("../gone/../srv/circle/x", file("root/srv/circle"));
+            podman({ mounts: [mount("root/srv/circle")] });
+            assert.equal(await start(TAG), 1);
+            assert.equal(result(TAG).code, "LINK");
+        });
+
         test("one that cannot be paused, or not for long enough, keeps the first pass", async () => {
             podman({ mounts: [mount(APP)] });
             await begin();
@@ -856,7 +922,7 @@ exec /usr/bin/cp "$@"
                 fs.rmSync(file("ready"), { force: true });
                 write("during", `case "$*" in *"--tag paused"*) touch "$DIR/ready"; sleep 4;; esac`);
                 await run("start", { args: [TAG] });
-                const child = spawn("python3", ["-I", PROGRAM, "--root", file("root"), "run"], { env: { ...process.env, PATH: file("bin") + ":" + process.env.PATH, DIR: dir }, stdio: "ignore" });
+                const child = spawn(PROGRAM, ["--root", file("root"), "backup", "run"], { env: { ...process.env, PATH: file("bin") + ":" + process.env.PATH, DIR: dir }, stdio: "ignore" });
                 const ended = new Promise(resolve => { child.on("close", resolve) });
                 while (!exists("ready")) {
                     assert.equal(child.exitCode, null);
@@ -919,13 +985,22 @@ exec /usr/bin/cp "$@"
             assert.equal(result(TAG).code, "INCOMPLETE");
         });
 
+        test("a file and a directory whose names only differ in their ends are both saved", async () => {
+            write("root/srv/conf.new/a", "");
+            write("root/srv/conf", "");
+            podman({ mounts: [mount("root/srv/conf.new"), mount("root/srv/conf")] });
+            await begin();
+            assert.equal(await start(TAG), 0);
+            assert.deepEqual(data(), [file("root/srv/conf.new"), file("root/srv/conf")]);
+        });
+
         test("podman of one user cannot hold up the others, and what it says is reported", async () => {
             const user = os.userInfo().username;
             podman({ mounts: [mount(APP)] });
             await begin();
             const state = json(DATA + "/state.json");
             write(DATA + "/state.json", JSON.stringify({ ...state, seen: { ...state.seen, "podman-old@bob": { ...state.seen[TAG], user: "no-such-user", unit: "old.service" } } }));
-            for (const bad of ['{"id":' + "[".repeat(200000), '{"unit":"app.service","mounts":1}', inspected([{ cgroup: "/../../home" }])]) {
+            for (const bad of ['{"id":' + "[".repeat(200000), '{"unit":"app.service","mounts":1}', inspected([{ cgroup: "/../../home" }]), " ".repeat(2 * 1024 ** 2)]) {
                 write("containers", bad);
                 assert.equal(await start(), 1);
                 assert.deepEqual([result("ct-web").code, typeof result(TAG).code], [null, "string"]);
@@ -1051,6 +1126,9 @@ exec /usr/bin/cp "$@"
             assert.equal(await code({ paths: [{ ...guest.paths[0], size: 2 ** 60 }] }), "RESTORE_SPACE");
             for (const bad of ["/etc/passwd", file("root/etc"), file("root/usr/app"), file("root/srv") + "/../app", "app"])
                 assert.equal(await code({ paths: [{ ...guest.paths[0], path: bad }] }), "FORMAT", bad);
+            // nor does a backup say where its paths go
+            write("store/guest.json", JSON.stringify({ ...guest, paths: [{ ...guest.paths[0], kind: "layer", target: file("root/usr/app") }] }));
+            assert.equal((await run("show", { args: [ID] })).answer.paths[0].target, null);
             write("store/guest.json", JSON.stringify(guest));
             assert.equal((await run("restore", { args: [ID, "web2"] })).answer.code, "SETTINGS");
             assert.ok(!restic().some(line => line.startsWith("restore")));

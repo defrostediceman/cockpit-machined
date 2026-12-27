@@ -37,8 +37,9 @@ building it needs no network.
   `machinectl start` does, and reads resource use.
 - The Varlink control socket of `systemd-vmspawn`, through `varlinkctl`:
   shuts down virtual machines.
-- `machinectl shell` on a pty for container shells, because Cockpit's D-Bus
-  channel cannot carry the file descriptors that systemd-machined hands out.
+- `machinectl shell` on a pty for shells in containers of the user, because
+  Cockpit's D-Bus channel cannot carry the file descriptors that
+  systemd-machined hands out.
 - Files under `/etc/systemd` and `/run/systemd`, written through
   `cockpit.file`, for settings, drop-ins and networkd configuration.
 - `systemd-pull`, as a command, for cloud images of Fedora: systemd-importd does
@@ -52,11 +53,11 @@ building it needs no network.
 - `lsblk` and `findmnt` for the storage page.
 - `nft` for the firewall. `cockpit-nftables-log`, a program of this repository,
   reads logged packets from the kernel (NFLOG) while the page is open.
-- `cockpit-machined-backup`, a program of this repository, for backups, and
-  for larger disks and snapshots of VMs that run. It also runs without the page,
-  from a systemd timer.
-- `cockpit-machined-notify`, also of this repository, sends notifications with
-  `curl`. systemd starts it with `OnFailure=` of the units that it watches.
+- `cockpit-machined-helper`, a program of this repository. `backup` is for backups,
+  and for larger disks and snapshots of VMs that run. It also runs without the page,
+  from a systemd timer. `notify` sends notifications with `curl`. systemd starts it
+  with `OnFailure=` of the units that it watches. `shell` opens the terminal of a
+  container of the system, with the namespaces and the restrictions of its first process.
 
 ## System and session
 

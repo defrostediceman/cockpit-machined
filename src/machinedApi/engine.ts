@@ -36,6 +36,10 @@ const IMAGE = "org.freedesktop.machine1.Image";
 const SYSTEMD_PATH = "/org/freedesktop/systemd1";
 const SYSTEMD_MANAGER = "org.freedesktop.systemd1.Manager";
 
+/* The program of this package, which is in the second place when it was installed from source */
+const HELPERS = "PATH=/usr/libexec:/usr/local/libexec:$PATH";
+export const helper = (...args: string[]) => ["sh", "-c", `${HELPERS}; exec "$@"`, "sh", "cockpit-machined-helper", ...args];
+
 /* Copying a large image can take a while */
 const CLONE_TIMEOUT = 30 * 60 * 1000;
 
@@ -1718,13 +1722,12 @@ async function removeVmDiskFiles(name: string, paths: string[]): Promise<string[
  *
  * A VM that has it already comes on the next line, also when that has the disk
  * and this is a partition of it: QEMU only locks one and the same device.  And
- * mounts, LVM, RAID and swap ignore that lock.  All of them claim a device, so
- * that it cannot be opened with O_EXCL, nor can the disk that it is on.
+ * mounts, LVM, RAID and swap ignore that lock, so the helper asks the kernel.
  */
 const HOST_USES = 93;
 const DISK_KIND = `
 if test -b "$1"; then
-    python3 -Ic 'import os, sys; os.open(sys.argv[1], os.O_EXCL)' "$1" 2>/dev/null || exit ${HOST_USES}
+    ${HELPERS} cockpit-machined-helper backup unused "$1" >/dev/null 2>&1 || exit ${HOST_USES}
     echo block
     parts=$(lsblk -nrpo KNAME -- "$1"; lsblk -nrpso KNAME -- "$1")
 elif test -f "$1"; then

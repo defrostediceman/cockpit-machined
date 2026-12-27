@@ -8,7 +8,7 @@ RUN case "$VARIANT" in \
         *) echo "unknown VARIANT $VARIANT" >&2; exit 1 ;; \
     esac && \
     dnf -y install cockpit-ws cockpit-system openssh-server systemd-resolved /tmp/rpms/*.rpm \
-        qemu-kvm-core swtpm swtpm-tools edk2-ovmf && \
+        qemu-kvm-core swtpm swtpm-tools edk2-ovmf python3 && \
     dnf clean all && rm -r /tmp/rpms
 
 RUN if [ "$VARIANT" = networkd ]; then \

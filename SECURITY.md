@@ -3,9 +3,11 @@
 ## What runs as root
 
 The pages act through the Cockpit session of whoever is logged in, which runs
-as root once they turn on administrative access. One program runs on its own:
-once backups are set up, `cockpit-machined-backup.service` starts
-`/usr/libexec/cockpit-machined-backup` as root, on the schedule or on request.
+as root once they turn on administrative access. Two programs also run on their
+own, as root. `/usr/libexec/cockpit-machined-helper` makes the backups once they
+are set up, on the schedule or on request, and once notifications are set up it
+sends a message when a backup or an automatic update has failed.
+`/usr/libexec/cockpit-machined-vm-stop` shuts a VM down when its unit is stopped.
 
 The password of the backups is in `/var/lib/cockpit-machined/backup`, readable
 by root only. The backups have the files with the settings of containers in
