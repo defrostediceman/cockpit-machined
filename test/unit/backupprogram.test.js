@@ -424,7 +424,7 @@ describe("the program for backups", () => {
     });
 
     describe("a VM that runs", () => {
-        let server, machine, asked, nodes, exports, jobs;
+        let server, machine, asked, nodes, exports, jobs, unseen;
         /* As much of QEMU as the program needs.  A file that it exports has what the disk has. */
         const qemu = {
             "query-named-block-nodes": () => [...nodes].map(([name, size]) => ({ "node-name": name, image: { "virtual-size": size } })),
@@ -435,7 +435,8 @@ describe("the program for backups", () => {
             transaction: a => { for (const { data } of a.actions) jobs.set(data["job-id"], "running"); },
             "block-export-add": a => {
                 exports.add(a.id);
-                fs.copyFileSync(a.id.endsWith("-0") ? file(IMAGE) : file(DISK), a.mountpoint);
+                if (a.id != unseen)
+                    fs.copyFileSync(a.id.endsWith("-0") ? file(IMAGE) : file(DISK), a.mountpoint);
             },
             "block-export-del": a => { exports.delete(a.id) },
             "block-job-cancel": a => { jobs.set(a.device, "concluded") },
@@ -443,7 +444,7 @@ describe("the program for backups", () => {
         };
 
         beforeEach(async () => {
-            [asked, exports, jobs] = [[], new Set(), new Map()];
+            [asked, exports, jobs, unseen] = [[], new Set(), new Map(), null];
             nodes = new Map([["vmspawn-0-storage", 9], ["vmspawn-1-storage", 500], ["vmspawn-2-storage", 6]]);
             machine = spawn("python3", ["-c", "import time; time.sleep(60)", "--machine=web", "--extra-drive=raw:scsi-cd:/srv/a.iso", "--extra-drive=raw:" + file(DISK)]);
             write("pid", String(machine.pid));
@@ -505,6 +506,20 @@ describe("the program for backups", () => {
             write("during", `echo inactive > '${file("state")}'`);
             assert.equal(await start(), 0);
             assert.deepEqual([guest().how, restic().filter(line => line.startsWith("backup")).length], ["off", 2]);
+        });
+
+        test("one whose disks cannot be seen here is not backed up, and an empty file is never taken for a disk", async () => {
+            await setup();
+            for (unseen of ["cockpit-backup-0", "cockpit-backup-2"]) {
+                assert.equal(await start(), 1);
+                assert.equal(guest().code, "SANDBOX");
+                assert.equal(guest().good, undefined);
+                assert.ok(!restic().some(line => line.startsWith("backup")));
+                clean();
+            }
+            unseen = null;
+            assert.equal(await start(), 0);
+            assert.equal(guest().code, null);
         });
 
         test("one from before there were backups has to be started again first", async () => {

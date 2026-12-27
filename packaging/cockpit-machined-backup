@@ -9,6 +9,7 @@ See docs/backups.md.
 """
 
 import contextlib
+import ctypes
 import datetime
 import fcntl
 import glob
@@ -21,6 +22,7 @@ import shutil
 import signal
 import socket
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -290,6 +292,7 @@ class Qmp:
         self.lines = self.socket.makefile("r")
         try:
             self.socket.connect(f"{ROOT}/run/cockpit-vm-{name}/qmp")
+            self.pid = struct.unpack("3i", self.socket.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))[0]
             self.answer()
             self("qmp_capabilities")
         except FileNotFoundError as ex:
@@ -364,6 +367,9 @@ class Qmp:
         there is no space for that the files break, and not the guest.
         "disks" are pairs of the number of a disk for systemd-vmspawn and its path.
         """
+        os.makedirs(EXPORT, exist_ok=True)
+        if not os.access(f"/proc/{self.pid}/root{COW}", os.W_OK) or not os.path.exists(f"/proc/{self.pid}/root{EXPORT}"):
+            raise Problem("SANDBOX", "QEMU cannot use the files of the backup")
         sizes = self.nodes()
         actions = []
         for number, path in disks:
@@ -383,7 +389,47 @@ class Qmp:
             write(file, "")
             self("blockdev-add", driver="snapshot-access", file=node + "-cbw", node_name=node)
             self("block-export-add", type="fuse", id=node, node_name=node, mountpoint=file, writable=False, allow_other="off")
-        return [f"{EXPORT}/{number}" for number, _path in disks]
+        files = {f"{EXPORT}/{number}": sizes[f"vmspawn-{number}-storage"] for number, _path in disks}
+
+        def missing():
+            """What is still the empty file, which must never pass for a disk"""
+            return [file for file, size in files.items() if os.stat(file).st_size != size]
+        try:
+            if missing():
+                fetch_mounts(self.pid, missing())
+            if missing():
+                raise Problem("SANDBOX", "the disks that QEMU shows cannot be seen")
+        except OSError as ex:
+            raise Problem("SANDBOX", str(ex)) from ex
+        return list(files)
+
+
+def fetch_mounts(pid, files):
+    """Mounts here what a process has mounted on these files.
+
+    With ReadOnlyPaths= or the like in its unit it has mounts of its own.  The
+    kernel only copies them from within, and "mount --bind" of a path below
+    /proc/PID/root silently takes the file of this side.
+    """
+    libc = ctypes.CDLL(None, use_errno=True)
+    at_fdcwd, open_tree_clone, move_mount_f_empty_path = -100, 1, 4
+
+    def checked(result):
+        if result < 0:
+            raise OSError(ctypes.get_errno(), os.strerror(ctypes.get_errno()))
+        return result
+
+    with open("/proc/self/ns/mnt") as here, open(f"/proc/{pid}/ns/mnt") as there:
+        for file in map(os.fsencode, files):
+            try:
+                os.setns(there.fileno(), os.CLONE_NEWNS)
+                tree = checked(libc.open_tree(at_fdcwd, file, open_tree_clone | os.O_CLOEXEC))
+            finally:
+                os.setns(here.fileno(), os.CLONE_NEWNS)
+            try:
+                checked(libc.move_mount(tree, b"", at_fdcwd, file, move_mount_f_empty_path))
+            finally:
+                os.close(tree)
 
 
 def running_command_line(name):

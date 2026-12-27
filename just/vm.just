@@ -814,7 +814,7 @@ vm-check *args:
     loginctl disable-linger admin
     rm /run/cmtest/forget.sh
     SH
-    LC_ALL=C date '+%x %T' > /run/cmtest/since
+    date '+%F %T' > /run/cmtest/since
     admin() { systemd-run --user -M admin@ --pipe --wait --collect --quiet "$@"; }
     loginctl enable-linger admin
     systemctl start user@$(id -u admin)
@@ -902,7 +902,7 @@ vm-check *args:
     check podman-cmtest-bkp cmtest-bkp.service /var/tmp/cmtest-bkp /etc/containers/systemd/cmtest-bkp.container systemctl
     check podman-cmtest-bku@admin cmtest-bku.service /var/home/admin/cmtest-bku /var/home/admin/.config/containers/systemd/cmtest-bku.container systemctl --user -M admin@
     ! ls -d /var/tmp/cmtest-out.restored-* 2>/dev/null | grep . || fail "a directory that was left out is restored"
-    ! LC_ALL=C ausearch -m avc -ts $(cat /run/cmtest/since) 2>/dev/null | grep denied || fail "SELinux refused something"
+    ! journalctl -q --no-pager -o cat --since="$(cat /run/cmtest/since)" | grep 'avc:  denied' || fail "SELinux refused something"
     $b off
     sh /run/cmtest/forget.sh
     EOF
@@ -983,28 +983,29 @@ vm-check *args:
     }
 
     backup() {
-        note "backup: $1"
-        vm bash -s "$1" <<'EOF' || die "cmtest-alp is not backed up and restored as it should be"
+        local n=${2:-cmtest-alp}
+        note "backup: $n, $1"
+        vm bash -s "$1" "$n" "${3:-disk1.raw}" <<'EOF' || die "$n is not backed up and restored as it should be"
     set -euo pipefail
     fail() { echo "backup: $*" >&2; cat /var/lib/cockpit-machined/backup/state.json >&2; exit 1; }
-    b=/usr/libexec/cockpit-machined-backup disk=/var/lib/cockpit-machined/disks/cmtest-alp/disk1.raw
-    state=$(systemctl is-active systemd-vmspawn@cmtest-alp || true)
+    b=/usr/libexec/cockpit-machined-backup n=$2 disk=$3 since=$(date '+%F %T')
+    state=$(systemctl is-active systemd-vmspawn@$n || true)
     if [ ! -d /var/tmp/cmtest-backup ]; then
         mkdir /var/tmp/cmtest-backup
         $b setup <<< '{"repository":"/var/tmp/cmtest-backup","host":"cmtest","env":[],"exclude":[],"schedule":null,"keep":{"last":3,"daily":0,"weekly":0,"monthly":0},"password":"cmtest-pw","create":true}'
     fi
-    $b start vm-cmtest-alp
+    $b start vm-$n
     while [ "$(systemctl show -P ActiveState cockpit-machined-backup.service)" = activating ]; do sleep 1; done
-    jq -e --arg how "$1" '.problem == null and (.guests["vm-cmtest-alp"] | .code == null and .how == $how and .leftOut == [])' /var/lib/cockpit-machined/backup/state.json || fail "not backed up"
-    [ "$(systemctl is-active systemd-vmspawn@cmtest-alp || true)" = "$state" ] || fail "cmtest-alp was $state before"
+    jq -e --arg how "$1" --arg n "vm-$n" '.problem == null and (.guests[$n] | .code == null and .how == $how and .leftOut == [])' /var/lib/cockpit-machined/backup/state.json || fail "not backed up"
+    [ "$(systemctl is-active systemd-vmspawn@$n || true)" = "$state" ] || fail "$n was $state before"
     ! grep cockpit-machined/backup /proc/self/mounts || fail "something is left mounted"
     ! ls -d /run/cockpit-machined/backup/{stage,export} /var/lib/cockpit-machined/backup/cow 2>/dev/null || fail "something is left"
-    ! ausearch -m avc -ts boot 2>/dev/null | grep denied || fail "SELinux refused something"
+    ! journalctl -q --no-pager -o cat --since="$since" | grep 'avc:  denied' || fail "SELinux refused something"
     rm -rf /var/lib/machines/cmtest-rst.raw* /var/lib/cockpit-machined/disks/cmtest-rst
     $b restore "$($b list | jq -r 'max_by(.time).id')" cmtest-rst
-    cmp $disk /var/lib/cockpit-machined/disks/cmtest-rst/disk1.raw
+    cmp /var/lib/cockpit-machined/disks/{$n,cmtest-rst}/$disk
     if [ "$1" = off ]; then
-        cmp /var/lib/machines/cmtest-alp.raw /var/lib/machines/cmtest-rst.raw
+        cmp /var/lib/machines/$n.raw /var/lib/machines/cmtest-rst.raw
         $b off
         rm -rf /var/lib/machines/cmtest-rst.raw* /var/lib/cockpit-machined/disks/cmtest-rst /var/tmp/cmtest-backup
         ! ls /etc/systemd/system/cockpit-machined-backup.* 2>/dev/null || fail "units are left"
@@ -1016,7 +1017,7 @@ vm-check *args:
         [ $r -le 1 ] || fail "e2fsck: $r"
     fi
     EOF
-        echo "ok        cmtest-alp is backed up while it is $1, and restored"
+        echo "ok        $n is backed up while it is $1, and restored"
     }
 
     serve() {
@@ -1075,7 +1076,7 @@ vm-check *args:
             diff <(sed "s/cmtest-alp/cmtest-rst/g; /^Environment=SYSTEMD_VMSPAWN_NETWORK_MAC/d" $d-alp.service.d/50-cockpit.conf) <(sed "/^Environment=SYSTEMD_VMSPAWN_NETWORK_MAC/d" $d-rst.service.d/50-cockpit.conf)'
         vm bash -s <<'EOF' || die "failed and good backups are not reported as they should be"
     set -euo pipefail
-    b=/usr/libexec/cockpit-machined-backup n=/usr/libexec/cockpit-machined-notify log=/run/cmtest/notify.log
+    b=/usr/libexec/cockpit-machined-backup n=/usr/libexec/cockpit-machined-notify log=/run/cmtest/notify.log since=$(date '+%F %T')
     fail() { echo "notify: $*" >&2; cat $log >&2; exit 1; }
     mkdir -p /run/cmtest; : > $log
     cat > /run/cmtest/listener.py <<'PY'
@@ -1104,7 +1105,7 @@ vm-check *args:
     arrives "^GET|/cmtest-good|None|"
     [ "$(wc -l < $log)" = 2 ] || fail "more than two calls"
     ! journalctl -b --no-pager | grep -v listener | grep -E "cmtest-(topic|token|good)" || fail "the journal has an address or the token"
-    ! ausearch -m avc -ts boot 2>/dev/null | grep denied || fail "SELinux refused something"
+    ! journalctl -q --no-pager -o cat --since="$since" | grep 'avc:  denied' || fail "SELinux refused something"
     $n off
     systemctl stop cmtest-listener
     EOF
@@ -1168,6 +1169,8 @@ vm-check *args:
                 done
                 sleep 3
             done
+            (page tfirst.mjs console) || true
+            vm 'journalctl -q --no-pager -n 60 -u systemd-vmspawn@cmtest-fu; ls -la /var/lib/machines; ip -br neigh show dev vt-cmtest-fu' < /dev/null || true
             die "anna cannot log into cmtest-fu with her key"
         }
         login
@@ -1210,6 +1213,10 @@ vm-check *args:
         echo "$out" | grep -q the-guest-is-done || die "the directories are not shared as they should be: $out"
         host "the guest wrote to the directory that is writeable, and could not write to the other" \
             'grep -qx from-the-guest /var/tmp/cmtest-share/c && test "$(ls /var/tmp/cmtest-share-ro)" = b'
+        host "cmtest-fu has mounts of its own, for its read-only directory" \
+            'test "$(readlink /proc/$(systemctl show -P MainPID systemd-vmspawn@cmtest-fu)/ns/mnt)" != "$(readlink /proc/1/ns/mnt)"'
+        backup running cmtest-fu cloud-init-seed.img
+        vm '/usr/libexec/cockpit-machined-backup off; rm -rf /var/tmp/cmtest-backup /var/lib/machines/cmtest-rst.raw* /var/lib/cockpit-machined/disks/cmtest-rst' < /dev/null
         page tshares.mjs remove
         page tsecboot.mjs on
         for i in $(seq 25); do
@@ -1746,7 +1753,7 @@ vm-check *args:
             if [ $? -ne 0 ]; then
                 failed="$failed $group"
                 echo "--- the journal of the test host during $group"
-                vm "journalctl -q --no-pager -o short-precise --since=@${since:-0} | grep -v ' audit' | grep -v gnutls_handshake | tail -n 150" < /dev/null
+                vm "journalctl -q --no-pager -o short-precise --since=@${since:-0} | grep -vE ' audit|gnutls_handshake|sshd-session|systemd-logind|session-[0-9]+' | tail -n 200" < /dev/null
                 echo "---"
                 cleanup
                 trap cleanup EXIT

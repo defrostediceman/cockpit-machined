@@ -123,6 +123,7 @@ export function problemText({ code, detail }: Problem, name: string = ""): strin
         OTHER_UNIT: cockpit.format(_("$0 was started by other software, which has to back it up."), name),
         OTHER_IMAGE: cockpit.format(_("$0 does not start from its own image, so its backup would be of the wrong disk."), name),
         RESTART_NEEDED: cockpit.format(_("Shut $0 down and start it once. After that it can be backed up while it runs."), name),
+        SANDBOX: cockpit.format(_("Settings of its unit, such as ProtectSystem=, keep $0 from being backed up while it runs. Shut it down to back it up."), name),
         LOCAL_SPACE: cockpit.format(_("This host has too little free space to back up $0 while it runs."), name),
         CHANGED: cockpit.format(_("$0 was started, stopped or changed during its backup, twice in a row."), name),
         INCOMPLETE: _("Not everything could be read."),
