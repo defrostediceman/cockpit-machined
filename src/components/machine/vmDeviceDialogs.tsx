@@ -22,7 +22,7 @@ import { appState } from '../../state';
 import { errorMessage, isVm, logDebug, validDisk } from '../../helpers';
 import {
     type ExtraDisk, type VmCards, type VmNetwork,
-    getVmSettings, listVlanBridges, listVmBridges, networkdActive, validMachineName, vmAddDisk, vmConfigure, vmOwnsDisk, vmRemoveDisk,
+    getVmSettings, listVlanBridges, listVmBridges, networkdActive, validMachineName, vmAddDisk, vmConfigure, vmInsertCd, vmOwnsDisk, vmRemoveDisk,
 } from '../../machinedApi/engine';
 import { type VmVlan, freeCardId, normalizeMac, randomMac, validMac, validVlan } from '../../machinedApi/vmcards';
 import { MAX_DELAY, type StartOrder, validDelay } from '../../machinedApi/vmorder';
@@ -209,6 +209,27 @@ export const AddDiskDialog = ({ machine, onDone } : { machine: Machine, onDone: 
                                       placeholder={_("Raw or qcow2 image, or block device, on the host")}
                                       onChange={value => setPath(value ?? "")} />
                 </FormGroup>}
+        </ActionDialog>
+    );
+};
+
+export const CdDialog = ({ machine, change, onDone } : { machine: Machine, change: boolean, onDone: () => void }) => {
+    const [path, setPath] = useState("");
+
+    return (
+        <ActionDialog id="vm-cd-dialog" title={cockpit.format(change ? _("Change CD of $0") : _("Insert CD into $0"), machine.name)}
+                      failure={_("The CD could not be inserted")} actionLabel={change ? _("Change") : _("Insert")} onDone={onDone}
+                      problem={!path.startsWith("/") || path.endsWith("/")}
+                      action={() => vmInsertCd(machine.name, path)}>
+            <AfterShutdown machine={machine} />
+            <FormGroup label={_("ISO image")} fieldId="vm-cd-path">
+                <FileAutoComplete id="vm-cd-path" superuser="try" onlyDirectories={false}
+                                  placeholder={_("Path to ISO file on host's file system")}
+                                  onChange={value => setPath(value ?? "")} />
+                <HelperText>
+                    <HelperTextItem>{_("Eject the CD before you delete the file: the virtual machine does not start without it.")}</HelperTextItem>
+                </HelperText>
+            </FormGroup>
         </ActionDialog>
     );
 };

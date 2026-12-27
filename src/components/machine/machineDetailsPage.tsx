@@ -42,11 +42,12 @@ import type { StartOrder } from '../../machinedApi/vmorder';
 import { ownsImage } from '../../machinedApi/vmstorage';
 import { MachineStateLabel } from '../common/stateIcon.jsx';
 import {
-    AddDiskDialog, GrowDiskDialog, RemoveCardDialog, RemoveDiskDialog, SecureBootDialog, StartOrderDialog, VmNetworkDialog, bridgeLabel, networkLabels,
+    AddDiskDialog, CdDialog, GrowDiskDialog, RemoveCardDialog, RemoveDiskDialog, SecureBootDialog, StartOrderDialog, VmNetworkDialog, bridgeLabel, networkLabels,
 } from './vmDeviceDialogs.jsx';
 import { VmResourceDialog } from './vmResourceDialog.jsx';
 import { VncConsole } from './VncConsole.jsx';
 import { SharesCard } from './vmShares.jsx';
+import { UsbCard } from './vmUsb.jsx';
 import { SnapshotsCard } from './vmSnapshots.jsx';
 import {
     MachineActions, ProblemAlert, accessProblem, machineResourceId, startMachine, vmConfigProblem,
@@ -567,11 +568,16 @@ const DisksCard = ({ machine } : { machine: Machine }) => {
     return (
         <Card id={`${id}-disks`} className="disks-card">
             <CardHeader actions={{
-                actions: canEdit &&
+                actions: canEdit && <>
+                    <Button id={`${id}-insert-cd`} variant="secondary" isDisabled={blocked}
+                            onClick={() => Dialogs.show(<CdDialog machine={machine} change={!!cdrom} onDone={load} />)}>
+                        {cdrom ? _("Change CD") : _("Insert CD")}
+                    </Button>
                     <Button id={`${id}-disks-adddisk`} variant="secondary" isDisabled={blocked}
                             onClick={() => Dialogs.show(<AddDiskDialog machine={machine} onDone={load} />)}>
                         {_("Add disk")}
                     </Button>
+                </>
             }}>
                 <CardTitle component="h2">{vm ? _("Disks") : _("Storage")}</CardTitle>
             </CardHeader>
@@ -826,6 +832,7 @@ export const MachineDetailsPage = ({ machine } : { machine: Machine }) => {
                         <ConsoleCard machine={machine} />
                         <DisksCard machine={machine} />
                         <SharesCard machine={machine} />
+                        <UsbCard machine={machine} />
                         <SnapshotsCard machine={machine} />
                         <NetworksCard machine={machine} />
                     </Gallery>

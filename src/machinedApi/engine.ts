@@ -24,6 +24,7 @@ import { type VmCard, type VmVlan, cardArgs, macSetting, parseCards, randomMac, 
 import { NO_ORDER, type StartOrder, afterSettings, delaySettings, parseOrder, validDelay, vmsOfUnits } from './vmorder';
 import { GONE, NO_REACTION, STILL_ACTIVE, cancelVmPower, runVmPower, RESTART, RESTART_LIMIT, parseRestart } from './vmpower';
 import { ownsImage, vmSnapshotsForget } from './vmstorage';
+import { type HostUsbDevice, type UsbDevice, parseHostUsb, parseUsb, usbArgs, usbOverlap } from './vmusb';
 
 const _ = cockpit.gettext;
 
@@ -367,10 +368,10 @@ async function getUnitArgv(connectionName: ConnectionName, unit: string): Promis
 }
 
 /* What a VM has configured, which a running one might not have yet */
-export async function getVmSettings(machine: Pick<Machine, "connectionName" | "name" | "guest">): Promise<ReturnType<typeof parseVmConfig> & VmCards & { order: StartOrder, restart: boolean }> {
+export async function getVmSettings(machine: Pick<Machine, "connectionName" | "name" | "guest">): Promise<ReturnType<typeof parseVmConfig> & VmCards & { order: StartOrder, restart: boolean, usb: UsbDevice[] }> {
     const settings = parseVmConfig(machine.guest?.argv ?? await getUnitArgv(machine.connectionName, runnerUnit("vmspawn", machine.name)));
     if (machine.connectionName != "system" || machine.guest || !validMachineName(machine.name))
-        return { ...settings, bridge: null, mac: null, cards: [], order: NO_ORDER, restart: false };
+        return { ...settings, bridge: null, mac: null, cards: [], order: NO_ORDER, restart: false, usb: [] };
 
     // with a strict umask only root can read them, and taking that for "none" would lose them at the next change
     const read = (path: string) => cockpit.file(path, { superuser: "try" }).read()
@@ -389,6 +390,7 @@ export async function getVmSettings(machine: Pick<Machine, "connectionName" | "n
         cards: await Promise.all(cards.map(async card => ({ ...card, ...await network(card.id) }))),
         order: parseOrder(dropin),
         restart: parseRestart(dropin),
+        usb: parseUsb(dropin),
     };
 }
 
@@ -1177,18 +1179,25 @@ export function vmImageInstall(
     };
 }
 
+async function checkIso(iso: string): Promise<void> {
+    checkPath(iso);
+    await cockpit.spawn(["test", "-f", iso], { err: "message", superuser: "require" })
+            .catch(() => { throw new Error(cockpit.format(_("$0 is not a file"), iso)) });
+}
+
+/* Put an ISO image into the CD drive of a VM, from its next start on */
+export async function vmInsertCd(name: string, iso: string): Promise<void> {
+    await checkIso(iso);
+    await vmConfigure(name, { cdrom: iso });
+}
+
 /* Make an empty disk, to install an operating system on from an ISO image.
  * The size is in MiB.
  */
 export async function vmCreateDisk(name: string, size: number, iso: string): Promise<void> {
     const options: cockpit.SpawnOptions & { binary?: false } = { err: "message", superuser: "require" };
     checkName(name);
-    checkPath(iso);
-    try {
-        await cockpit.spawn(["test", "-f", iso], options);
-    } catch {
-        throw new Error(cockpit.format(_("$0 is not a file"), iso));
-    }
+    await checkIso(iso);
     // "set -C" makes this fail instead of overwriting an existing disk
     await cockpit.spawn(["sh", "-ec", 'mkdir -p -m 700 /var/lib/machines; set -C; : > "$1"; truncate -s "$2" "$1"', "sh",
         `/var/lib/machines/${name}.raw`, size + "M"], options);
@@ -1226,6 +1235,8 @@ export interface VmConfig {
     order?: StartOrder;
     /* start again after a crash */
     restart?: boolean;
+    /* all of them */
+    usb?: UsbDevice[];
 }
 
 /* Where QEMU listens; only root can get there */
@@ -1317,18 +1328,21 @@ export function vmDropin(
     name: string, argv: string[],
     { mac, cards }: ReturnType<typeof parseCards> = { mac: null, cards: [] },
     order: StartOrder = NO_ORDER,
-    restart = false
+    restart = false,
+    usb: UsbDevice[] = []
 ): string {
     const qemu = [
         `-vnc unix:${vmSocket(name, "vnc")}`,
         "-device virtio-vga",
         // a tablet, for a mouse pointer that is where the one of the browser is
-        "-device qemu-xhci,id=cockpit-usb -device usb-tablet,bus=cockpit-usb.0",
+        // with its usual four ports, a third device of the host would be behind an old, slow hub
+        `-device qemu-xhci,id=cockpit-usb${usb.length > 0 ? ",p2=15,p3=15" : ""} -device usb-tablet,bus=cockpit-usb.0`,
         `-chardev socket,id=cockpit-serial,path=${vmSocket(name, "serial")},server=on,wait=off`,
         "-device virtio-serial-pci,id=cockpit-vs -device virtconsole,bus=cockpit-vs.0,chardev=cockpit-serial",
         // for backups, which let QEMU show them the disks as they were at one moment, as files of FUSE
         `-qmp unix:${vmSocket(name, "qmp")},server=on,wait=off`,
         ...cardArgs(cards, id => vmTapName(name, id)),
+        ...usbArgs(usb),
     ];
 
     // The unit lets its processes open only a few devices, and
@@ -1360,6 +1374,8 @@ export function vmDropin(
         `Environment="SYSTEMD_VMSPAWN_QEMU_EXTRA=${qemu.join(" ")}"`,
         ...(mac ? [macSetting(mac)] : []),
         "DeviceAllow=/dev/fuse rw",
+        // all of them: a device gets another node each time that it is plugged in
+        ...(usb.length > 0 ? ["DeviceAllow=char-usb_device rw"] : []),
         ...devices.map(path => `DeviceAllow=${quoteWord(path, false)} rw`),
         ...readOnly.map(path => `ReadOnlyPaths=${quoteWord(path, false)}`),
         ...writeable.map(path => `ReadWritePaths=${quoteWord(path, false)}`),
@@ -1412,15 +1428,17 @@ async function setVmBridges(name: string, bridges: Omit<VmCard, "mac">[]): Promi
     }
 }
 
-/* The VMs that have one of these MAC addresses in their settings, each with it */
-export async function findMacs(macs: string[]): Promise<{ name: string, mac: string }[]> {
-    if (macs.length == 0)
-        return [];
+/* What matches in the settings of all VMs, each with the VM */
+async function grepVms(pattern: string): Promise<{ name: string, text: string }[]> {
     const script = 'grep -sHoiE -e "$2" -- "$1"/systemd-vmspawn@*.service.d/*.conf || :';
-    const found = await cockpit.spawn(["sh", "-c", script, "sh", "/etc/systemd/system", macs.join("|")],
+    const found = await cockpit.spawn(["sh", "-c", script, "sh", "/etc/systemd/system", pattern],
                                       { err: "message", superuser: "require" });
-    return [...found.matchAll(/systemd-vmspawn@(.+)\.service\.d\/.*\.conf:(.+)$/gm)].map(([, name, mac]) => ({ name, mac: mac.toLowerCase() }));
+    return [...found.matchAll(/systemd-vmspawn@(.+)\.service\.d\/.*\.conf:(.+)$/gm)].map(([, name, text]) => ({ name, text }));
 }
+
+/* The VMs that have one of these MAC addresses in their settings, each with it */
+export const findMacs = async (macs: string[]): Promise<{ name: string, mac: string }[]> =>
+    macs.length == 0 ? [] : (await grepVms(macs.join("|"))).map(({ name, text }) => ({ name, mac: text.toLowerCase() }));
 
 /* Two cards with the same MAC address in one network take each other's
  * packets, and nothing says why
@@ -1553,7 +1571,9 @@ export async function vmConfigure(name: string, config: VmConfig, fresh: boolean
     if (config.order)
         await checkOrder(name, config.order);
     // this refuses what cannot be written, before anything is
-    const dropin = vmDropin(name, argv, after, config.order ?? parseOrder(previous), config.restart ?? parseRestart(previous));
+    const dropin = vmDropin(
+        name, argv, after, config.order ?? parseOrder(previous), config.restart ?? parseRestart(previous), config.usb ?? parseUsb(previous)
+    );
     // a copy already has the variables that belong to its setting
     const reset = config.secureBoot !== undefined && !keepFirmware;
     if (reset)
@@ -1894,6 +1914,28 @@ export async function vmAddShare(machine: Pick<Machine, "name" | "image">, share
 export const canShare = (): Promise<boolean> =>
     cockpit.spawn(["sh", "-c", "command -v virtiofsd || test -x /usr/libexec/virtiofsd || test -x /usr/lib/virtiofsd"], { err: "ignore" })
             .then(() => true, () => false);
+
+/* The USB devices of the host */
+export const listHostUsb = async (): Promise<HostUsbDevice[]> =>
+    parseHostUsb(await cockpit.spawn(["udevadm", "info", "--export-db", "--json=short", "--subsystem-match=usb",
+        "--property-match=DEVTYPE=usb_device"], { err: "message" }));
+
+/* This is in a package of its own, and QEMU does not start without it.  It exits with 0 either way. */
+export const canUsb = (): Promise<boolean> =>
+    cockpit.spawn(["qemu-kvm", "-device", "usb-host,help"], { err: "ignore" })
+            .then(out => out.includes("hostport"), () => false);
+
+/* Give a USB device of the host to a VM, from its next start on.  QEMU does
+ * not notice when another VM has it, and then it works in neither.
+ */
+export async function vmAddUsb(name: string, device: UsbDevice): Promise<void> {
+    const other = (await grepVms('-device usb-host,[^ "]*'))
+            .find(found => found.name != name && parseUsb(found.text).some(usb => usbOverlap(usb, device)));
+    if (other)
+        throw new Error(cockpit.format(_("The virtual machine $0 already has this USB device. Remove it there first."), other.name));
+    const { usb } = await getVmSettings({ connectionName: "system", name });
+    await vmConfigure(name, { usb: [...usb.filter(old => !usbOverlap(old, device)), device] });
+}
 
 /* Take a disk away from a VM, and delete it if this page made it and that
  * is asked for.

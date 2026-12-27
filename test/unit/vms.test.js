@@ -17,7 +17,7 @@ import {
     canConfigureVms, cloudUserData, downloadWarning, getSpawnahConsoles, getVmSettings, listVlanBridges, listVmBridges, parseVmBridge, parseVmVlan, vmNetworkFileContent, hashPassword, vmAddFirstLogin, vmConfigureAhead, findVmTap, getVmDiskFiles, getVmLinks, imageClone, imageRemove,
     imageSetReadOnly, initConnection, listMachines, machineStart, machineTerminate, ownsControlSocket,
     parseSystemdVersion, parseVmConfig, quoteArg, setAutostart, siphash24, startFailure, vmAddDisk,
-    shareArg, validMountPoint, vmAddShare, vmCommandLine, vmConfigure, vmControlAddress, vmCreateDisk, vmDefaultMac, vmDropin, vmImageInstall, vmPause, vmRemoveDisk, vmTapName,
+    shareArg, validMountPoint, vmAddShare, vmCommandLine, vmAddUsb, vmConfigure, vmControlAddress, vmCreateDisk, vmDefaultMac, vmDropin, vmImageInstall, vmInsertCd, vmPause, vmRemoveDisk, vmTapName,
 } from '../../src/machinedApi/engine.ts';
 import { freeCardId, normalizeMac, parseCards, randomMac, validMac } from '../../src/machinedApi/vmcards.ts';
 
@@ -1022,6 +1022,55 @@ describe("Secure Boot", () => {
         stub.onSpawn(argv => argv[0] == "systemctl" ? stub.fail({ exit_status: 1, message: "no reload" }) : undefined);
         await assert.rejects(vmConfigure("web", { secureBoot: true }), /no reload/);
         assert.equal(exists(NVRAM), true);
+    });
+});
+
+describe("the CD of a VM", () => {
+    test("is replaced, and the disks stay", async () => {
+        unitArgv = [...TEMPLATE, "--extra-drive=raw:scsi-cd:/srv/a.iso", "--extra-drive=raw:/srv/a.raw"];
+        await vmInsertCd("web", "/srv/b c.iso");
+        assert.deepEqual(stub.replaced[DROPIN].match(/--extra-drive=[^"\n]*/g), ["--extra-drive=raw:/srv/a.raw --console=headless --notify-ready=no ", "--extra-drive=raw:scsi-cd:/srv/b c.iso"]);
+    });
+
+    test("has to be a file", async () => {
+        stub.onSpawn(argv => argv[0] == "test" ? stub.fail({ exit_status: 1 }) : undefined);
+        await assert.rejects(vmInsertCd("web", "/srv"), /\/srv is not a file/);
+        assert.deepEqual(stub.replaced, {});
+    });
+});
+
+describe("the USB devices of a VM", () => {
+    const stick = { id: "46f4:0001" };
+    const args = "-device usb-host,bus=cockpit-usb.0,vendorid=0x46f4,productid=0x0001";
+
+    test("need a larger controller and access to them, and are kept by other changes", async () => {
+        assert.doesNotMatch(vmDropin("web", TEMPLATE), /p2=|usb-host|usb_device/);
+        await vmAddUsb("web", stick);
+        const dropin = stub.replaced[DROPIN];
+        assert.ok(dropin.includes(args + '"\n') && dropin.includes("id=cockpit-usb,p2=15,p3=15 ") && dropin.includes("\nDeviceAllow=char-usb_device rw\n"));
+        await vmConfigure("web", { restart: true });
+        await vmConfigure("web", { cpus: 2 });
+        assert.ok(stub.replaced[DROPIN].includes(args));
+        assert.deepEqual((await getVmSettings({ ...machine(), running: null })).usb, [stick]);
+        await vmConfigure("web", { usb: [] });
+        assert.doesNotMatch(stub.replaced[DROPIN], /p2=|usb-host|usb_device/);
+        assert.equal((await getVmSettings(machine())).restart, true);
+    });
+
+    test("are replaced by the same device in one port, or in any", async () => {
+        for (const port of [undefined, "2-1", "2-2"])
+            await vmAddUsb("web", { ...stick, port });
+        assert.deepEqual((await getVmSettings(machine())).usb, [{ ...stick, port: "2-1" }, { ...stick, port: "2-2" }]);
+        await vmAddUsb("web", stick);
+        assert.deepEqual((await getVmSettings(machine())).usb, [stick]);
+    });
+
+    test("are for one VM", async () => {
+        runScripts();
+        write("/etc/systemd/system/systemd-vmspawn@db.service.d/50-cockpit.conf", vmDropin("db", TEMPLATE, undefined, undefined, false, [{ ...stick, port: "2-1" }]));
+        await assert.rejects(vmAddUsb("web", stick), /db already has this USB device/);
+        assert.deepEqual(stub.replaced, {});
+        await vmAddUsb("web", { ...stick, port: "2-2" });
     });
 });
 

@@ -12,6 +12,9 @@ exec qemu-kvm -name cmtest-host -machine q35,accel=kvm -cpu "${CMTEST_CPU:-host}
     -netdev user,id=n0,hostfwd=tcp:127.0.0.1:29090-:9090,hostfwd=tcp:127.0.0.1:29022-:22 \
     -device virtio-net-pci,netdev=n0 \
     -netdev user,id=n1,net=10.0.3.0/24,hostfwd=tcp:127.0.0.1:29122-:22 -device virtio-net-pci,netdev=n1 \
+    -device qemu-xhci,id=usb \
+    -drive if=none,id=usb1,driver=null-co,read-zeroes=on,size=1M -device usb-storage,bus=usb.0,port=1,drive=usb1,serial=cmtest1 \
+    -drive if=none,id=usb2,driver=null-co,read-zeroes=on,size=1M -device usb-storage,bus=usb.0,port=2,drive=usb2,serial=cmtest2 \
     -display none -serial file:"$out/console.log" -monitor none
 '''
 
@@ -319,6 +322,7 @@ vm-check *args:
     ! mountpoint -q /var/lib/cockpit-machined/disks/cmtest-full || umount -l /var/lib/cockpit-machined/disks/cmtest-full
     ! mountpoint -q /var/tmp/cmtest-used || umount -l /var/tmp/cmtest-used
     ! mountpoint -q /var/lib/cockpit-machined/snapshots/cmtest-alp || umount -l /var/lib/cockpit-machined/snapshots/cmtest-alp
+    [ -e /sys/bus/usb/drivers/hub/2-0:1.0 ] || echo 2-0:1.0 2>/dev/null > /sys/bus/usb/drivers/hub/bind
     for f in /var/lib/machines/cmtest-* /var/lib/machines/.#cmtest-*; do [ ! -e "$f" ] || { chattr -i "$f" 2>/dev/null; rm -rf -- "$f"; }; done
     rm -rf /etc/systemd/nspawn/cmtest-*.nspawn /etc/systemd/system/systemd-nspawn@cmtest-*.service.d /etc/systemd/system/systemd-vmspawn@cmtest-*.service.d \
         /var/lib/cockpit-machined/images/cmtest-* /var/lib/cockpit-machined/creating/cmtest-* /var/lib/cockpit-machined/disks/cmtest-* /var/lib/cockpit-machined/snapshots/cmtest-*
@@ -1047,7 +1051,10 @@ vm-check *args:
     for i in $(seq 40); do ip link show cmtest-vmbr >/dev/null 2>&1 && exit 0; sleep 0.25; done
     exit 1
     EOF
-        page tdev.mjs "off adddisk addbad rmdisk netuser nettap netbridge run lease"
+        vm 'truncate -s 1M /var/tmp/cmtest-1.iso /var/tmp/cmtest-2.iso' < /dev/null
+        page tdev.mjs "off adddisk addbad rmdisk netuser nettap netbridge insertcd changecd run ejectcd lease"
+        host "cmtest-alp started with the CD that was changed, and has none from its next start on" \
+            'u=systemd-vmspawn@cmtest-alp; c=$(tr "\0" " " < /proc/$(systemctl show -P MainPID $u)/cmdline) && grep -q scsi-cd:/var/tmp/cmtest-2.iso <<< "$c" && ! grep -q cmtest-1.iso <<< "$c" && ! grep scsi-cd /etc/systemd/system/$u.service.d/50-cockpit.conf && rm /var/tmp/cmtest-1.iso /var/tmp/cmtest-2.iso'
         host "the tap interface of cmtest-alp is in cmtest-vmbr, although the interfaces of VMs are left alone" \
             'test -f /etc/systemd/network/50-cockpit-vm-cmtest-alp.network && ip -j link show master cmtest-vmbr | grep -q "\"vt-cmtest-alp\""'
         soon "cmtest-alp got its address from the DHCP server of cmtest-vmbr" \
@@ -1249,6 +1256,17 @@ vm-check *args:
         backup running cmtest-fu cloud-init-seed.img
         vm '/usr/libexec/cockpit-machined-backup off; rm -rf /var/tmp/cmtest-backup /var/lib/machines/cmtest-rst.raw* /var/lib/cockpit-machined/disks/cmtest-rst' < /dev/null
         page tshares.mjs remove
+        page tusb.mjs add
+        vm 'echo 2-0:1.0 > /sys/bus/usb/drivers/hub/unbind' < /dev/null
+        page tusb.mjs restart
+        login
+        vm 'echo 2-0:1.0 > /sys/bus/usb/drivers/hub/bind' < /dev/null
+        driver='driver() { basename "$(readlink /sys/bus/usb/devices/$1:1.0/driver)"; };'
+        soon "cmtest-fu got the USB stick in its port when it was plugged in, and the host has the other" \
+            "$driver"' test "$(driver 2-2)" = usbfs && test "$(driver 2-1)" = usb-storage'
+        page tusb.mjs "remove restart"
+        soon "the host has the USB stick again" "$driver"' test "$(driver 2-2)" = usb-storage'
+        host "cmtest-fu has no USB devices any more" '! grep usb-host /etc/systemd/system/systemd-vmspawn@cmtest-fu.service.d/50-cockpit.conf'
         page tsecboot.mjs on
         for i in $(seq 25); do
             ! vm "$ssh anna@$address true" < /dev/null || die "an image that is not signed starts with Secure Boot"
