@@ -1,6 +1,6 @@
 # Extensions
 
-The "Extensions" page manages images that systemd merges into the
+The "Extensions" page shows the images that systemd merges into the
 running system: `systemd-sysext` into `/usr` and `/opt`, `systemd-confext`
 into `/etc`. On image-based hosts they add software without a new image.
 
@@ -8,12 +8,12 @@ into `/etc`. On image-based hosts they add software without a new image.
 
 - Lists every extension with its version and state: merged, off, waiting to
   be merged, or not for this host, with the reason.
-- Turns one off and on again.
 - Merges what was added or changed by hand.
 - Checks for updates and installs them, for extensions that a
   `systemd-sysupdate` component keeps.
-- Adds one from a URL, and removes one.
 - Lists the files of each, and which of those in `/etc` this host has changed.
+- Shows the commands to add, remove, turn off and turn on an extension, and to
+  go back to a file of it. Run them in a terminal on the host.
 
 ## Turning one off
 
@@ -29,11 +29,11 @@ name, where systemd looks first, hides the image:
 a [writable layer](#changed-files-in-etc). Without one, a system extension can
 only be turned off until the next boot then.
 
-The page can be part of an extension itself. If you turn off
-`cockpit-machined`, the page goes away. To get it back:
+The page can be part of an extension itself, `cockpit-image`. If you turn that
+one off, the page goes away. To get it back:
 
 ```sh
-sudo rmdir /etc/extensions/cockpit-machined && sudo systemd-sysext refresh
+sudo rmdir /etc/extensions/cockpit-image && sudo systemd-sysext refresh
 ```
 
 ## Changed files in /etc
@@ -53,9 +53,13 @@ the list counts them:
 | Deleted | Deleted on the host, alone or with its directory |
 | Replaced | Something else is there, or its directory was made anew |
 
-"Restore" deletes the change of the host, after showing what is lost, and
-merges the extensions again. A directory that was deleted comes back as a
-whole. What was replaced has to be sorted out by hand.
+"Restore" shows how the files differ, and the command that goes back to the file
+of the extension. It moves the file of the host to `/root`, and merges the
+extensions again. A directory that was deleted comes back as a whole. If the
+systemd of the host does not know `--always-refresh`, leave that option out.
+If the directory of the file was deleted and recreated on the host, it hides the
+file of the extension also after that: put yours back from `/root`.
+What was replaced has to be sorted out by hand.
 
 systemd decides which units to start at boot before it merges `/etc`. A unit
 that is enabled only in the writable layer does not start then, such as
@@ -74,21 +78,30 @@ in `sysupdate.NAME.d`. [Install](install.md) has an example. "Check for
 updates" asks the server; nothing is downloaded until you update.
 
 An update covers the whole component, so images that are released together
-stay together. They cannot be removed here, because the next update would
-bring them back: turn them off instead.
+stay together. The page shows no command to remove them, because the next
+update would bring them back: turn them off instead.
 
 ## Adding one
 
-The image is downloaded to `/var/lib/extensions` or `/var/lib/confexts` by
-`systemd-pull`, which checks it against the `SHA256SUMS` file next to it.
+Replace `URL` and `NAME`. The name must be the one that the image itself uses:
 
-- **Signature**: `SHA256SUMS.gpg` must be signed with a key in
+```sh
+sudo mkdir -p /var/lib/extensions && sudo /usr/lib/systemd/systemd-pull raw --class=sysext --verify=signature --keep-download=no URL NAME && sudo systemd-sysext refresh
+```
+
+`systemd-pull` checks the image against the `SHA256SUMS` file next to it, and
+keeps nothing of a download that fails the check.
+
+- `--verify=signature`: `SHA256SUMS.gpg` must be signed with a key in
   `/etc/systemd/import-pubring.pgp` or systemd's own keyring.
-- **Checksum**: only shows that the download is whole, not who made it.
+- `--verify=checksum`: only shows that the download is whole, not who made it.
 
-Nothing is kept of a download that fails the check.
+For a configuration extension, use `/var/lib/confexts`, `--class=confext` and
+`systemd-confext refresh`. `/etc` is then read-only while it is merged, unless it has a writable
+layer.
 
 ## On the host
 
-Changes run one at a time, and go on if you close the page. Nothing else is
-installed on the host, and the page keeps no state of its own.
+Updates and merges that the page starts run one at a time, and go on if you
+close the page. Nothing else is installed on the host, and the page keeps no
+state of its own.

@@ -4,16 +4,16 @@
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>LGPL-2.1-or-later</project_license>
   <name>System image and extensions</name>
-  <summary>Update image-based hosts and manage their extensions</summary>
+  <summary>See the state of image-based hosts and their extensions</summary>
   <description>
     <p>
       This tool is for hosts that are made of images.  On hosts that boot a
-      container image with bootc, it updates the system image, rolls back to
-      the previous version, and lists what in /etc differs from the image.  It
-      also installs new versions of systems that systemd-sysupdate updates.
+      container image with bootc or that systemd-sysupdate updates, it shows
+      the versions of the system and the commands to change them.  It also
+      lists what in /etc differs from the image.
     </p>
     <p>
-      It also manages system and configuration extensions, the images that
+      It also shows and updates system and configuration extensions, the images that
       systemd-sysext and systemd-confext merge into the system.
     </p>
   </description>

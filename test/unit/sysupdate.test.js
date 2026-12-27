@@ -5,13 +5,9 @@
 /* The versions that systemd-sysupdate keeps of the system, as version 262 tells about them */
 
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
-import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
-import { afterEach, beforeEach, describe, test } from 'node:test';
+import { beforeEach, describe, test } from 'node:test';
 
-import { UPDATE, hasSystemDefinitions, readSystem, startSystemUpdate } from '../../src/machinedApi/sysupdate.ts';
+import { hasSystemDefinitions, readSystem, updateCommand } from '../../src/machinedApi/sysupdate.ts';
 
 const stub = globalThis.cockpitStub;
 const json = value => JSON.stringify(value);
@@ -93,57 +89,22 @@ describe("the versions", () => {
     });
 });
 
-describe("an update", () => {
-    let dir;
-    beforeEach(() => { dir = fs.mkdtempSync(path.join(os.tmpdir(), "sysupdate-")) });
-    afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
+describe("the command for an update", () => {
+    const command = async versions => { host(versions); return updateCommand(await readSystem()) };
 
-    test("does not run beside an automatic one", async () => {
-        host({ 1: {} }, { service: "active" });
-        await assert.rejects(startSystemUpdate(), /automatic update/);
-        assert.equal(stub.spawns.some(s => s.argv[0] == "systemd-run"), false);
-    });
-
-    test("does not delete the version that runs", async () => {
-        const refused = async versions => {
-            host(versions);
-            return await startSystemUpdate().then(() => false, ex => /could delete/.test(ex.message));
-        };
+    test("is not shown when it could delete the version that runs", async () => {
         const failed = { contents: [{ "tries-left": 0 }] };
         for (const newer of [{}, { incomplete: true }, failed])
-            assert.equal(await refused({ 1: {}, 2: newer }), true);
-        assert.equal(await refused({ 1: { protected: true }, 2: {} }), false);
+            assert.equal(await command({ 1: {}, 2: newer }), null);
+        assert.notEqual(await command({ 1: { protected: true }, 2: {} }), null);
         for (const newer of [{ partial: true }, { pending: true }])
-            assert.equal(await refused({ 1: {}, 2: newer }), false);
-        assert.equal(await refused({ 0: {}, 1: {} }), false);
+            assert.notEqual(await command({ 1: {}, 2: newer }), null);
+        assert.notEqual(await command({ 0: {}, 1: {} }), null);
     });
 
     test("removes what an interrupted one left, and only then", async () => {
-        const last = async () => { await startSystemUpdate(); return stub.spawns.at(-1).argv };
-        host({ 1: {} });
-        assert.equal((await last()).at(-1), "");
-        host({ 1: {}, 2: { partial: true } });
-        const argv = await last();
-        assert.equal(argv.at(-1), "partial");
-        assert.equal(argv.includes("--unit=cockpit-machined-system-update.service"), true);
-        assert.deepEqual(argv.slice(argv.indexOf("--") + 1, argv.indexOf("-c")), ["/usr/bin/env", "sh"]);
-    });
-
-    test("keeps what was printed and how it ended", () => {
-        const tool = path.join(dir, "tool");
-        fs.writeFileSync(tool, `#!/bin/sh\necho "$1"; echo "$1" >> ${dir}/calls; [ ! -e ${dir}/$1-fails ]`, { mode: 0o755 });
-        const run = partial => {
-            fs.writeFileSync(path.join(dir, "calls"), "");
-            const { status } = spawnSync("sh", ["-c", UPDATE.replaceAll("/usr/lib/systemd/systemd-sysupdate", tool), "sh", path.join(dir, "job"), partial]);
-            assert.equal(fs.readFileSync(path.join(dir, "job/status"), "utf8"), `${status}\n`);
-            assert.equal(fs.readFileSync(path.join(dir, "job/log"), "utf8"), fs.readFileSync(path.join(dir, "calls"), "utf8"));
-            return [status, fs.readFileSync(path.join(dir, "calls"), "utf8")];
-        };
-        assert.deepEqual(run(""), [0, "update\n"]);
-        assert.deepEqual(run("partial"), [0, "vacuum\nupdate\n"]);
-        fs.writeFileSync(path.join(dir, "update-fails"), "");
-        assert.deepEqual(run(""), [1, "update\n"]);
-        fs.writeFileSync(path.join(dir, "vacuum-fails"), "");
-        assert.deepEqual(run("partial"), [1, "vacuum\n"]);
+        const tool = "sudo /usr/lib/systemd/systemd-sysupdate";
+        assert.equal(await command({ 1: {} }), `${tool} update`);
+        assert.equal(await command({ 1: {}, 2: { partial: true } }), `${tool} vacuum && ${tool} update`);
     });
 });

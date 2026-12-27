@@ -62,7 +62,6 @@ await steps(t, 'limited', {
     extensions: async () => {
         const f = await open('extensions');
         await f.locator('#extensions-limited').waitFor({ timeout: 20000 });
-        await disabled(f, '#extensions-add');
         await shot('limited-extensions');
         return (await f.locator('#app').innerText()).slice(0, 400);
     },

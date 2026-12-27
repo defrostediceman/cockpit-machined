@@ -13,7 +13,7 @@
 
 import cockpit from 'cockpit';
 
-import { addressToVerify, errorMessage, logDebug } from '../shared/util';
+import { errorMessage, logDebug, quoteForShell } from '../shared/util';
 
 const _ = cockpit.gettext;
 
@@ -47,9 +47,6 @@ const LOCK = "/run/cockpit-machined-extensions.lock";
 
 /* What the scripts exit with, for the page to say why in the language of the user */
 const BUSY = 75;
-const READ_ONLY = 76;
-const TAKEN = 77;
-const CHANGED = 78;
 
 const root: cockpit.SpawnOptions & { binary?: false } = { err: "message", superuser: "require" };
 const look: cockpit.SpawnOptions & { binary?: false } = { err: "message", superuser: "try" };
@@ -361,22 +358,12 @@ const lastLines = (output: string): string =>
             .slice(-2)
             .join("\n");
 
-/* "reasons" are for what a script exits with on its own account */
-export async function change(script: string, args: string[] = [], reasons: Record<number, string> = {}): Promise<void> {
+async function change(script: string, args: string[] = []): Promise<void> {
     try {
         await cockpit.spawn(["sh", "-c", CHANGE + script, "sh", ...args], root);
     } catch (ex) {
-        const status = (ex as cockpit.ProcessError).exit_status;
-        if (status !== null && reasons[status])
-            throw new Error(reasons[status]);
-        if (status == BUSY)
+        if ((ex as cockpit.ProcessError).exit_status == BUSY)
             throw new Error(_("Another change to the extensions of this host is still running"));
-        if (status == READ_ONLY)
-            throw new Error(_("/etc is read-only while configuration extensions are merged. Turn the extension off until the next boot instead."));
-        if (status == TAKEN)
-            throw new Error(_("An extension with this name already exists"));
-        if (status == CHANGED)
-            throw new Error(_("The extension has changed in the meantime"));
         throw new Error(lastLines(errorMessage(ex)));
     }
 }
@@ -384,76 +371,23 @@ export async function change(script: string, args: string[] = [], reasons: Recor
 export const refreshExtensions = (extensionClass: ExtensionClass): Promise<void> =>
     change(refreshCommand(extensionClass));
 
-/* An extension that cannot be merged or unmerged is left as it was */
-export async function turnOff(extension: Extension, duration: Duration): Promise<void> {
-    const dir = MASK_DIR[extension.class][duration];
-    if (!dir || !maskDurations(extension).includes(duration))
-        throw new Error(_("This extension cannot be turned off"));
-    const refresh = refreshCommand(extension.class);
-    await change(`
-mkdir -p "$1" 2>/dev/null || exit ${READ_ONLY}
-[ -w "$1" ] || exit ${READ_ONLY}
-[ ! -e "$1/$2" ] || exit ${CHANGED}
-mkdir -- "$1/$2"
-${refresh} || { status=$?; rmdir -- "$1/$2"; ${refresh} >/dev/null 2>&1 || true; exit $status; }
-`, [dir, extension.name]);
-}
+/* What to run on the host for what the page does not do itself */
+const withRefresh = (extension: Extension, ...commands: string[][]) =>
+    [...commands, [`systemd-${extension.class}`, "refresh"]].map(words => ["sudo", ...words.map(quoteForShell)].join(" ")).join(" && ");
 
-export async function turnOn(extension: Extension): Promise<void> {
-    const refresh = refreshCommand(extension.class);
-    await change(`
-for mask; do
-    [ -w "\${mask%/*}" ] || exit ${READ_ONLY}
-    [ ! -d "$mask" ] || rmdir -- "$mask"
-done
-${refresh} || { status=$?; mkdir -- "$@"; ${refresh} >/dev/null 2>&1 || true; exit $status; }
-`, extension.masks);
-}
+export const maskOf = (extension: Extension, duration: Duration): string => `${MASK_DIR[extension.class][duration]}/${extension.name}`;
 
-export async function removeExtension(extension: Extension): Promise<void> {
-    const files = filesOf(extension);
-    if (files.length == 0)
-        throw new Error(_("This extension is part of the system"));
-    await change(`
-path=$1 target=$2 masks=$3
-shift 3
-[ "$(readlink -f -- "$path")" = "$target" ] || exit ${CHANGED}
-while [ "$masks" -gt 0 ]; do rmdir -- "$1"; shift; masks=$((masks - 1)); done
-rm -rf -- "$@"
-${refreshCommand(extension.class)}
-`, [extension.path!, extension.target!, String(extension.masks.length), ...extension.masks, ...files]);
-}
+export const turnOffCommand = (extension: Extension, duration: Duration): string => withRefresh(extension, ["mkdir", "-p", maskOf(extension, duration)]);
 
-export type Verification = "signature" | "checksum";
+export const turnOnCommand = (extension: Extension): string => withRefresh(extension, ["rmdir", ...extension.masks]);
 
-/* systemd takes names like those of files; the rest would only be trouble */
-export const validExtensionName = (name: string): boolean => /^[a-zA-Z0-9_][a-zA-Z0-9._-]*$/.test(name) && name.length <= 128;
-export const validExtensionUrl = (url: string): boolean => /^https?:\/\/[^\s/]+\/\S+$/.test(url);
+export const removeCommand = (extension: Extension): string =>
+    withRefresh(extension, ["rm", "-r", ...filesOf(extension)], ...extension.masks.length > 0 ? [["rmdir", ...extension.masks]] : []);
 
-/* What to call the image at an address: without its version, the Fedora
- * release that it is for and the ending
+/* Not with importctl: as a service, SELinux keeps systemd-pull from the keyring and the images.
+ * A directory that systemd-pull makes itself can only be read by root.
  */
-export const extensionNameFor = (url: string): string =>
-    url.replace(/[?#].*$/, "").replace(/^.*\//, "")
-            .replace(/\.raw(\.(xz|gz|bz2|zst))?$/, "")
-            .replace(/[-_]v?\d+(\.\d+)*([-_.].*)?$/, "");
-
-export async function downloadExtension(
-    url: string, name: string, extensionClass: ExtensionClass, verify: Verification
-): Promise<void> {
-    if (!validExtensionUrl(url) || !validExtensionName(name))
-        throw new Error(_("An extension cannot be downloaded from this address"));
-    const dir = extensionClass == "sysext" ? "/var/lib/extensions" : "/var/lib/confexts";
-    await change(`
-name=$1 class=$2 verify=$3 url=$4 dir=$5
-for f in "$dir/$name" "$dir/$name.raw" "$dir/$name.raw.v"; do
-    if [ -e "$f" ] || [ -L "$f" ]; then exit ${TAKEN}; fi
-done
-mkdir -p -- "$dir"
-${PULL} raw --class="$class" --verify="$verify" --keep-download=no "$url" "$name"
-systemd-"$class" refresh
-`, [name, extensionClass, verify, addressToVerify(url, verify), dir]);
-}
+export const ADD_COMMAND = `sudo mkdir -p /var/lib/extensions && sudo ${PULL} raw --class=sysext --verify=signature --keep-download=no URL NAME && sudo systemd-sysext refresh`;
 
 /*
  * Updates

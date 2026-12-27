@@ -11,9 +11,8 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, test } from 'node:test';
 
 import {
-    checkForUpdate, componentOf, downloadExtension, extensionNameFor, filesOf, isPending, maskDurations, mismatch, parseListing,
-    parseRelease, readComponents, readExtensions, refreshExtensions, removeExtension, turnOff, turnOn, updateComponent,
-    validExtensionName, validExtensionUrl, versionOf,
+    checkForUpdate, componentOf, filesOf, isPending, maskDurations, mismatch, parseListing, parseRelease, readComponents, readExtensions,
+    refreshExtensions, removeCommand, turnOffCommand, turnOnCommand, updateComponent, versionOf,
 } from '../../src/machinedApi/extensions.ts';
 
 const stub = globalThis.cockpitStub;
@@ -181,17 +180,6 @@ test("which files go away with one", () => {
     assert.deepEqual(files("/usr/lib/confexts/a.raw", undefined, "confext"), []);
 });
 
-test("names and addresses", () => {
-    assert.equal(extensionNameFor("https://h/x/cockpit-machined-0.15.1-fc45.raw"), "cockpit-machined");
-    assert.equal(extensionNameFor("https://h/tools_v2.raw.xz?x=1"), "tools");
-    assert.equal(extensionNameFor("https://h/tools.raw"), "tools");
-    assert.equal(extensionNameFor(""), "");
-    for (const [name, ok] of [["tools", true], ["a.b-c_1", true], ["", false], ["-x", false], [".x", false], ["a/b", false], ["a b", false]])
-        assert.equal(validExtensionName(name), ok, name);
-    for (const [url, ok] of [["https://h/a.raw", true], ["http://h/a", true], ["file:///a.raw", false], ["--force", false], ["https://h", false], ["https://h/a b", false]])
-        assert.equal(validExtensionUrl(url), ok, url);
-});
-
 describe("updates", () => {
     const json = value => JSON.stringify(value);
 
@@ -242,7 +230,7 @@ describe("changes", () => {
         program("bin/systemd-sysext");
         program("bin/systemd-confext");
         program("usr/lib/systemd/systemd-sysupdate");
-        program("usr/lib/systemd/systemd-pull", 'shift $(($# - 1)); touch "$ROOT/var/lib/extensions/$1.raw"');
+        fs.writeFileSync(at("bin/sudo"), '#!/bin/sh\nexec "$@"\n', { mode: 0o755 });
     });
     afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
 
@@ -258,82 +246,38 @@ describe("changes", () => {
         return extension({ target: at("var/lib/extensions/tools.raw"), ...changes });
     };
 
-    test("off for good, off until the next boot, and on again", async () => {
+    /* Run a command that the page shows, in the directories of the test */
+    const terminal = command => {
+        const { status, stderr } = spawnSync("sh", ["-c", command.replace(/([ '])\/(etc|run|var)\//g, `$1${dir}/$2/`)],
+                                             { encoding: "utf8", env: { PATH: `${dir}/bin:${process.env.PATH}` } });
+        assert.equal(status, 0, stderr);
+    };
+
+    test("off for good, off until the next boot, and on again", () => {
         const tools = installed();
-        await turnOff(tools, "permanent");
+        terminal(turnOffCommand(tools, "permanent"));
         assert.deepEqual(fs.readdirSync(at("etc/extensions/tools")), []);
-        await turnOff(tools, "boot");
+        terminal(turnOffCommand(tools, "boot"));
         assert.deepEqual(fs.readdirSync(at("run/extensions/tools")), []);
-        await turnOn({ ...tools, masks: ["/etc/extensions/tools", "/run/extensions/tools"] });
+        terminal(turnOnCommand({ ...tools, masks: ["/etc/extensions/tools", "/run/extensions/tools"] }));
         assert.equal(fs.existsSync(at("etc/extensions/tools")), false);
         assert.equal(fs.existsSync(at("run/extensions/tools")), false);
         assert.deepEqual(calls(), Array(3).fill("systemd-sysext refresh"));
         assert.equal(fs.existsSync(at("var/lib/extensions/tools.raw")), true);
+        assert.equal(turnOffCommand(extension({ class: "confext" }), "boot"), "sudo mkdir -p /run/confexts/tools && sudo systemd-confext refresh");
     });
 
-    test("what systemd does not take is undone", async () => {
-        program("bin/systemd-sysext", "echo too deep >&2; exit 1");
-        const tools = installed();
-        await assert.rejects(turnOff(tools, "permanent"), /too deep/);
-        assert.equal(fs.existsSync(at("etc/extensions/tools")), false);
-        fs.mkdirSync(at("etc/extensions/tools"), { recursive: true });
-        await assert.rejects(turnOn({ ...tools, masks: ["/etc/extensions/tools"] }), /too deep/);
-        assert.equal(fs.existsSync(at("etc/extensions/tools")), true);
-    });
-
-    test("something of that name in the way is left alone", async () => {
-        fs.mkdirSync(at("etc/extensions/tools/usr"), { recursive: true });
-        await assert.rejects(turnOff(installed(), "permanent"), /changed in the meantime/);
-        assert.equal(fs.existsSync(at("etc/extensions/tools/usr")), true);
-        // and so is one that is not a mask any more
-        await assert.rejects(turnOn(installed({ masks: ["/etc/extensions/tools"] })));
-        assert.equal(fs.existsSync(at("etc/extensions/tools/usr")), true);
-    });
-
-    test("a configuration extension cannot be turned off for good", async () => {
-        await assert.rejects(turnOff(extension({ class: "confext", path: "/var/lib/confexts/tools.raw" }), "permanent"), /cannot be turned off/);
-        assert.equal(stub.spawns.length, 0);
-    });
-
-    test("one that is removed takes its image and its masks along, and nothing else", async () => {
-        const image = at("var/lib/extensions.d/tools-1.raw");
-        fs.writeFileSync(image, "");
+    test("one that is removed takes its image and its masks along, and nothing else", () => {
+        const image = "my tools'1.raw";
+        fs.writeFileSync(at("var/lib/extensions.d/" + image), "");
         fs.writeFileSync(at("var/lib/extensions.d/other-1.raw"), "");
-        fs.symlinkSync("../extensions.d/tools-1.raw", at("var/lib/extensions/tools.raw"));
+        fs.symlinkSync("../extensions.d/" + image, at("var/lib/extensions/tools.raw"));
         fs.mkdirSync(at("etc/extensions/tools"), { recursive: true });
-        const tools = extension({ target: "/var/lib/extensions.d/tools-1.raw", masks: ["/etc/extensions/tools"] });
-        await removeExtension(tools);
+        terminal(removeCommand(extension({ target: "/var/lib/extensions.d/" + image, masks: ["/etc/extensions/tools"] })));
         assert.deepEqual(fs.readdirSync(at("var/lib/extensions")), []);
         assert.deepEqual(fs.readdirSync(at("var/lib/extensions.d")), ["other-1.raw"]);
         assert.equal(fs.existsSync(at("etc/extensions/tools")), false);
         assert.deepEqual(calls(), ["systemd-sysext refresh"]);
-    });
-
-    test("one that was updated since is not removed", async () => {
-        fs.writeFileSync(at("var/lib/extensions.d/tools-2.raw"), "");
-        fs.symlinkSync("../extensions.d/tools-2.raw", at("var/lib/extensions/tools.raw"));
-        await assert.rejects(removeExtension(extension({ target: "/var/lib/extensions.d/tools-1.raw" })), /changed in the meantime/);
-        assert.equal(fs.existsSync(at("var/lib/extensions/tools.raw")), true);
-    });
-
-    test("part of the system cannot be removed", async () => {
-        await assert.rejects(removeExtension(extension({ class: "confext", path: "/usr/lib/confexts/a.raw", target: "/usr/lib/confexts/a.raw" })), /part of the system/);
-        assert.equal(stub.spawns.length, 0);
-    });
-
-    test("a download is verified, and merged", async () => {
-        await downloadExtension("https://h/tools-1.raw", "tools", "sysext", "signature");
-        assert.deepEqual(calls(), [
-            "systemd-pull raw --class=sysext --verify=signature --keep-download=no https://h/tools-1.raw#signature tools", "systemd-sysext refresh"]);
-        await assert.rejects(downloadExtension("https://h/tools-1.raw", "tools", "sysext", "signature"), /with this name already exists/);
-        await assert.rejects(downloadExtension("--force", "x", "sysext", "signature"), /cannot be downloaded/);
-        assert.equal(calls().length, 2);
-    });
-
-    test("a download that fails is not merged", async () => {
-        program("usr/lib/systemd/systemd-pull", "printf 'Pulling\\nGot 3%%\\nNo signature\\nbad signature\\nExiting.\\n' >&2; exit 1");
-        await assert.rejects(downloadExtension("https://h/tools-1.raw", "tools", "sysext", "signature"), { message: "No signature\nbad signature" });
-        assert.equal(calls().length, 1);
     });
 
     test("an update is merged, and a failed one is told", async () => {

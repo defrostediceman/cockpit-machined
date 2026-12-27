@@ -15,18 +15,17 @@ import { Modal, ModalBody, ModalFooter, ModalHeader } from '@patternfly/react-co
 import { SearchInput } from "@patternfly/react-core/dist/esm/components/SearchInput";
 import { Stack } from "@patternfly/react-core/dist/esm/layouts/Stack";
 
-import { ModalError } from 'cockpit-components-inline-notification.jsx';
 import { ListingTable } from "cockpit-components-table.jsx";
 import { useDialogs } from 'dialogs.jsx';
 import { superuser } from "superuser.js";
 
+import { Command } from '../shared/command';
 import { errorMessage } from '../shared/util';
 import { type Extension } from '../machinedApi/extensions';
 import {
     type EtcLayers, type ShippedFile,
-    hiddenBy, isHidden, isRestorable, readDifference, readImageFiles, restoreShipped,
+    hiddenBy, isHidden, isRestorable, readDifference, readImageFiles, restoreCommand,
 } from '../machinedApi/extensionfiles';
-import { useAction } from '../shared/action';
 
 const _ = cockpit.gettext;
 
@@ -50,10 +49,10 @@ const FileState = ({ file }: { file: ShippedFile }) => {
     }
 };
 
-export const RestoreDialog = ({ extension, layers, file, files, onDone }: {
-    extension: Extension, layers: EtcLayers, file: ShippedFile, files: ShippedFile[], onDone: () => void
+export const RestoreDialog = ({ extension, layers, file, files }: {
+    extension: Extension, layers: EtcLayers, file: ShippedFile, files: ShippedFile[]
 }) => {
-    const action = useAction(onDone);
+    const Dialogs = useDialogs();
     const [difference, setDifference] = useState<string | null>(null);
     const wasDeleted = file.state == "deleted";
     // a directory comes back as a whole
@@ -65,15 +64,14 @@ export const RestoreDialog = ({ extension, layers, file, files, onDone }: {
     }, [extension, layers, file]);
 
     return (
-        <Modal id="extensions-restore-dialog" isOpen position="top" variant="medium" onClose={action.close}>
-            <ModalHeader title={_("Restore the file of the extension?")} />
+        <Modal id="extensions-restore-dialog" isOpen position="top" variant="medium" onClose={Dialogs.close}>
+            <ModalHeader title={_("Restore the file of the extension")} />
             <ModalBody>
                 <Stack hasGutter>
-                    {action.error && <ModalError dialogError={_("The file could not be restored")} dialogErrorDetail={action.error} />}
                     <div>
                         {wasDeleted
-                            ? cockpit.format(_("These were deleted on this host and are restored from $0. They then receive its updates."), extension.name)
-                            : cockpit.format(_("The file of this host is deleted and replaced with the one from $0. It then receives the updates of $0."), extension.name)}
+                            ? cockpit.format(_("These were deleted on this host. The command below restores them from $0. They then receive its updates."), extension.name)
+                            : cockpit.format(_("The command below moves the file of this host to /root, so that the one from $0 is used. It then receives the updates of $0."), extension.name)}
                     </div>
                     <List>
                         {back.slice(0, 10).map(f => <ListItem key={f.path} className="extensions-path">{"/" + f.path}</ListItem>)}
@@ -82,8 +80,13 @@ export const RestoreDialog = ({ extension, layers, file, files, onDone }: {
                     {file.state == "changed" && difference === null && <div className="extensions-subtle">{_("Comparing...")}</div>}
                     {difference &&
                         <div>
-                            {_("Changes on this host that will be lost:")}
+                            {_("Changes on this host that will no longer apply:")}
                             <pre id="extensions-restore-dialog-diff" className="extensions-diff">{difference}</pre>
+                        </div>}
+                    {(file.state != "changed" || difference !== null) &&
+                        <div>
+                            {_("Run this command on the host:")}
+                            <Command id="extensions-restore-dialog-command">{restoreCommand(layers, file)}</Command>
                         </div>}
                     <div className="extensions-subtle">
                         {_("All configuration extensions are merged again for this. A service that has read the file already goes on with what it read until it is reloaded.")}
@@ -91,20 +94,15 @@ export const RestoreDialog = ({ extension, layers, file, files, onDone }: {
                 </Stack>
             </ModalBody>
             <ModalFooter>
-                <Button variant={wasDeleted ? "primary" : "warning"} id="extensions-restore-dialog-apply"
-                        isDisabled={action.inProgress || (file.state == "changed" && difference === null)} isLoading={action.inProgress}
-                        onClick={() => action.run(() => restoreShipped(layers, file))}>
-                    {_("Restore")}
-                </Button>
-                <Button variant="link" isDisabled={action.inProgress} onClick={action.close}>{_("Cancel")}</Button>
+                <Button variant="secondary" onClick={Dialogs.close}>{_("Close")}</Button>
             </ModalFooter>
         </Modal>
     );
 };
 
 /* "shipped" is what is known of a configuration extension that is merged */
-export const Files = ({ extension, layers, shipped, onDone }: {
-    extension: Extension, layers: EtcLayers | null, shipped?: ShippedFile[] | null, onDone: () => void
+export const Files = ({ extension, layers, shipped }: {
+    extension: Extension, layers: EtcLayers | null, shipped?: ShippedFile[] | null
 }) => {
     const Dialogs = useDialogs();
     const [paths, setPaths] = useState<string[] | null>(null);
@@ -165,7 +163,7 @@ export const Files = ({ extension, layers, shipped, onDone }: {
                                                   title: file && layers?.kept && isRestorable(file) &&
                                                       <Button variant="secondary" size="sm" className="extensions-file-restore" isDisabled={!superuser.allowed}
                                                               onClick={() => Dialogs.show(
-                                                                  <RestoreDialog extension={extension} layers={layers} file={file} files={shipped!} onDone={onDone} />)}>
+                                                                  <RestoreDialog extension={extension} layers={layers} file={file} files={shipped!} />)}>
                                                           {_("Restore")}
                                                       </Button>,
                                                   props: { className: "pf-v6-c-table__action" },

@@ -1,7 +1,7 @@
 // The page for the image of a bootc host.  Needs a host with a newer image to update to; just vm-check puts
 // stand-ins for bootc and skopeo there, so that none has to be downloaded.
-// Steps (CMTEST_STEPS): look current error cancel update during restart rollback stay previous failed nochange auto autoskip etc etcnext etcreal etcrealnext fs fsroot fsetc fsusr fshotfix limited
-import { hostHas, start, steps } from './lib.mjs';
+// Steps (CMTEST_STEPS): look current error update restart rollback stay previous auto etc etcnext etcreal etcrealnext fs fsroot fsetc fsusr fshotfix limited
+import { hostHas, runShown, start, steps } from './lib.mjs';
 const t = await start('system-image', { superuser: process.env.CMTEST_STEPS != 'limited' });
 const { f, page } = t;
 const row = id => f.locator(`tr[data-row-id="${id}"]`);
@@ -28,39 +28,17 @@ await steps(t, 'sysimage', {
         await shot('error');
         return await f.locator('#system-image-error').innerText();
     },
-    cancel: async () => {
-        await check('An update is available');
-        await f.click('#system-image-update');
-        await f.locator('#system-image-progress').waitFor({ timeout: 20000 });
-        await f.click('#system-image-cancel');
-        await gone(f.locator('#system-image-progress'));
-        if (await row('staged').count() || await f.locator('#system-image-failed').count())
-            throw new Error('the cancelled update left something');
-    },
     update: async () => {
         await check('An update is available');
-        await f.click('#system-image-update');
-        await f.locator('#system-image-progress').waitFor({ timeout: 20000 });
-        await shot('progress');
+        await shot('update');
+        const command = await runShown(f, f.locator('#system-image-found'));
         await row('staged').waitFor({ timeout: 900000 });
         await has('staged', 'Staged');
         await has('staged', 'Next restart');
         await f.locator('#system-image-restart').waitFor({ timeout: 5000 });
         await shot('staged');
         await check('starts with the next restart');
-        return await row('staged').innerText();
-    },
-    // with OSTree, bootc says nothing about the versions until the update has ended
-    during: async () => {
-        await check('An update is available');
-        await f.click('#system-image-update');
-        await f.locator('#system-image-progress').waitFor({ timeout: 5000 });
-        await f.evaluate(() => { setTimeout(() => window.location.reload(), 100) });
-        await f.locator('#system-image-updating #system-image-progress').waitFor({ timeout: 20000 });
-        await shot('during');
-        await row('staged').waitFor({ timeout: 900000 });
-        await has('staged', 'Next restart');
-        await check('starts with the next restart');
+        return command;
     },
     restart: async () => {
         await f.click('#system-image-restart');
@@ -72,61 +50,40 @@ await steps(t, 'sysimage', {
     // for a host that may go away; the browser goes with it
     restartnow: async () => { await f.click('#system-image-restart'); await f.click('#system-image-restart-dialog-apply'); await page.waitForTimeout(5000); await t.browser.close() },
     rollback: async () => {
-        await f.click('#system-image-rollback');
-        await f.locator('#system-image-rollback-dialog', { hasText: 'Changes in /etc are not carried over' }).waitFor({ timeout: 5000 });
+        await f.locator('#system-image-rollback', { hasText: 'changes made there since that version ran are not carried over' }).waitFor({ timeout: 5000 });
         await shot('rollback');
-        await f.click('#system-image-rollback-dialog-apply');
-        await gone(f.locator('#system-image-rollback-dialog'));
-        await has('rollback', 'Next restart');
+        const command = await runShown(f, f.locator('#system-image-rollback'));
+        await row('rollback').getByText('Next restart').waitFor({ timeout: 40000 });
         await gone(row('staged'));
         await f.locator('#system-image-restart').waitFor({ timeout: 5000 });
+        return command;
     },
-    stay: async () => { await f.click('#system-image-stay'); await has('booted', 'Next restart'); await gone(f.locator('#system-image-restart')) },
+    stay: async () => {
+        await f.locator('#system-image-rollback', { hasText: 'keep the booted version' }).waitFor({ timeout: 5000 });
+        await runShown(f, f.locator('#system-image-rollback'));
+        await row('booted').getByText('Next restart').waitFor({ timeout: 40000 });
+        await gone(f.locator('#system-image-restart'));
+    },
     previous: async () => { await f.locator('#system-image-not-started').waitFor({ timeout: 20000 }); await check('already on this host'); await shot('previous') },
-    failed: async () => {
-        await check('An update is available');
-        await f.click('#system-image-update');
-        await f.locator('#system-image-failed', { hasText: 'no space left' }).waitFor({ timeout: 30000 });
-        await shot('failed');
-        await f.locator('#system-image-failed .pf-v6-c-alert__action button').click();
-        await gone(f.locator('#system-image-failed'));
-    },
-    nochange: async () => {
-        await check('An update is available');
-        await f.click('#system-image-update');
-        await f.locator('#system-image-no-update', { hasText: 'No changes in' }).waitFor({ timeout: 30000 });
-        await f.locator('#system-image-no-update .pf-v6-c-alert__action button').click();
-        await gone(f.locator('#system-image-no-update'));
-    },
     auto: async () => {
-        const knob = f.locator('#system-image-auto-switch');
-        const flip = () => f.locator('label[for="system-image-auto-switch"]').first().click();
-        const off = async () => { await flip(); await hostHas(f, ['sh', '-c', `! systemctl -q is-active ${timer} && ! systemctl -q is-enabled ${timer}`]); await f.locator('#system-image-auto-switch:not(:checked):enabled').waitFor({ timeout: 20000 }) };
-        if (await knob.isChecked())
+        const change = f.locator('#system-image-auto-change');
+        const flip = async (from, to) => {
+            await change.filter({ hasText: from }).waitFor({ timeout: 40000 });
+            const command = await runShown(f, change);
+            await change.filter({ hasText: to }).waitFor({ timeout: 40000 });
+            return command;
+        };
+        const on = () => flip('to turn them on', 'to turn them off');
+        const off = async () => { const c = await flip('to turn them off', 'to turn them on'); await hostHas(f, ['sh', '-c', `! systemctl -q is-active ${timer} && ! systemctl -q is-enabled ${timer}`]); return c };
+        await change.waitFor({ timeout: 20000 });
+        if ((await change.innerText()).includes('to turn them off'))
             await off();
-        await flip();
-        await f.locator('#system-image-auto-dialog', { hasText: 'restarts without asking' }).waitFor({ timeout: 5000 });
-        await shot('auto');
-        await f.click('#system-image-auto-dialog-apply');
+        await change.filter({ hasText: 'restart the host without asking' }).waitFor({ timeout: 5000 });
+        const commands = [await on()];
         await hostHas(f, ['systemctl', '-q', 'is-active', timer]);
         await f.locator('#system-image-auto-state', { hasText: 'Next update' }).waitFor({ timeout: 20000 });
-        await off();
-    },
-    // stock bootc on composefs: its timer has a condition that such a host does not meet
-    autoskip: async () => {
-        const knob = f.locator('#system-image-auto-switch');
-        const flip = () => f.locator('label[for="system-image-auto-switch"]').first().click();
-        if (await knob.isChecked()) {
-            await f.locator('#system-image-auto-state', { hasText: 'Turned on, but not running' }).waitFor({ timeout: 5000 });
-            await flip();
-            await f.locator('#system-image-auto-switch:not(:checked):enabled').waitFor({ timeout: 20000 });
-        }
-        await flip();
-        await f.click('#system-image-auto-dialog-apply');
-        await f.locator('#system-image-auto-dialog', { hasText: 'conditions are not met' }).waitFor({ timeout: 20000 });
-        await shot('autoskip');
-        await f.locator('#system-image-auto-dialog').getByRole('button', { name: 'Cancel' }).click();
-        await f.locator('#system-image-auto-switch:not(:checked):enabled').waitFor({ timeout: 20000 });
+        await shot('auto');
+        return [...commands, await off()].join('\n');
     },
     etc: async () => {
         await etcIs('/etc/cmtest/dogfood', 'Modified', 'Image change not applied');
