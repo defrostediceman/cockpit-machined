@@ -27,7 +27,7 @@ vm-build rpmdir outdir key variant="networkd":
     sudo=(); (( EUID == 0 )) || sudo=(sudo)
     ctx=$(mktemp -d)
     trap 'rm -rf "$ctx"' EXIT
-    cp {{ quote(root / "test/vm/Containerfile") }} "$rpm"/*.rpm "$ctx/"
+    cp {{ quote(root / "test/vm/Containerfile") }} "$rpm"/*.{noarch,"$(uname -m)"}.rpm "$ctx/"
     "${sudo[@]}" podman build --build-arg VARIANT="$variant" -t localhost/cmtest-host:"$variant" "$ctx"
     "${sudo[@]}" mkdir -p "$out"
     "${sudo[@]}" cp "$key" "$out/root.pub"

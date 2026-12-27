@@ -28,8 +28,12 @@ cockpit-lib:
     echo {{ cockpit_commit }} > "$stamp"
 
 [group('build')]
-build node_env=env("NODE_ENV", ""): deps cockpit-lib
+build node_env=env("NODE_ENV", ""): deps cockpit-lib programs
     NODE_ENV={{ quote(node_env) }} ./build.js
+
+[group('build')]
+programs:
+    CGO_ENABLED=0 go build -C programs -trimpath -buildvcs=false -ldflags "-s -w" -o ../bin/ ./...
 
 [group('build')]
 watch: deps cockpit-lib
@@ -37,7 +41,7 @@ watch: deps cockpit-lib
 
 [group('build')]
 clean:
-    rm -rf dist/ dist-nftables/ dist-image/ {{ spec }} po/*.pot po/*/LINGUAS metafile.json runtime-npm-modules.txt runtime-npm-modules-nftables.txt runtime-npm-modules-image.txt
+    rm -rf bin/ dist/ dist-nftables/ dist-image/ {{ spec }} po/*.pot po/*/LINGUAS metafile.json runtime-npm-modules.txt runtime-npm-modules-nftables.txt runtime-npm-modules-image.txt
 
 [group('build')]
 version:

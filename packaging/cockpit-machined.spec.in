@@ -13,10 +13,13 @@ URL:            https://github.com/defrostediceman/cockpit-machined
 %{!?rebuild_bundle: %define rebuild_bundle 1}
 %endif
 
+# the programs are built without debug information
+%global debug_package %{nil}
+
 Source0: https://github.com/defrostediceman/%{name}/releases/download/v%{version}/%{name}-%{version}.tar.xz
 Source1: https://github.com/defrostediceman/%{name}/releases/download/v%{version}/%{name}-node-%{version}.tar.xz
 
-BuildArch:      noarch
+BuildRequires: golang
 BuildRequires: libappstream-glib
 BuildRequires: gettext
 BuildRequires: systemd-rpm-macros
@@ -58,6 +61,7 @@ systemd-vmspawn.
 
 %package -n cockpit-image
 Summary:        Cockpit user interface for image-based hosts
+BuildArch:      noarch
 License:        LGPL-2.1-or-later AND MIT AND 0BSD
 Requires: cockpit-bridge >= 215
 Requires: systemd >= 261
@@ -77,12 +81,11 @@ into the system.
 
 %package -n cockpit-nftables
 Summary:        Cockpit user interface for a firewall on nftables
-License:        LGPL-2.1-or-later AND MIT AND 0BSD
+License:        LGPL-2.1-or-later AND MIT AND 0BSD AND BSD-3-Clause
 Requires: cockpit-bridge >= 215
 Requires: nftables
 Requires: iproute
 Requires: gawk
-Requires: python3
 %{?systemd_requires}
 
 %{NPM_PROVIDES_NFTABLES}
@@ -103,6 +106,15 @@ reader of logged packets while the page is open.
 rm -rf dist
 NODE_ENV=production NODE_PATH=/usr/lib/node_modules:$(echo /usr/lib/node_modules_*) ./build.js
 %endif
+# rpmbuild --target builds for another architecture
+%ifarch x86_64
+export GOARCH=amd64
+%endif
+%ifarch aarch64
+export GOARCH=arm64
+%endif
+CGO_ENABLED=0 go build -C programs -trimpath -buildvcs=false -ldflags "-s -w" -o ../bin/ ./...
+cp %{_datadir}/licenses/golang/LICENSE LICENSE.golang
 
 %install
 date=$(sed -n 2p .release)
@@ -129,6 +141,7 @@ install -D -m 644 packaging/cockpit-machined-notify@.service %{buildroot}%{_unit
 for unit in cockpit-machined-backup bootc-fetch-apply-updates systemd-sysupdate podman-auto-update; do
     install -D -m 644 packaging/cockpit-machined-notify.conf %{buildroot}%{_unitdir}/$unit.service.d/50-cockpit-machined-notify.conf
 done
+install -D -m 755 bin/cockpit-nftables-log %{buildroot}%{_libexecdir}/cockpit-nftables-log
 install -D -m 644 packaging/cockpit-nftables.service %{buildroot}%{_unitdir}/cockpit-nftables.service
 install -D -m 644 packaging/nftables-cockpit-nftables.conf %{buildroot}%{_unitdir}/nftables.service.d/50-cockpit-nftables.conf
 
@@ -180,8 +193,9 @@ fi
 
 %files -n cockpit-nftables
 %doc README.md
-%license LICENSE dist-nftables/*.LEGAL.txt
+%license LICENSE LICENSE.golang dist-nftables/*.LEGAL.txt
 %{_datadir}/cockpit/nftables
+%{_libexecdir}/cockpit-nftables-log
 %{_datadir}/metainfo/io.github.defrostediceman.cockpit_nftables.metainfo.xml
 %{_unitdir}/cockpit-nftables.service
 %dir %{_unitdir}/nftables.service.d

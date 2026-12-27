@@ -39,7 +39,7 @@ rpm: dist
     set -euo pipefail
     trap 'rm -rf rpmbuild output build' EXIT
     mkdir -p output rpmbuild
-    rpmbuild -bb --define "_sourcedir $PWD" --define "_specdir $PWD" --define "_builddir $PWD/rpmbuild" \
+    rpmbuild -bb --target x86_64,aarch64 --define "_sourcedir $PWD" --define "_specdir $PWD" --define "_builddir $PWD/rpmbuild" \
         --define "_srcrpmdir $PWD" --define "_rpmdir $PWD/output" --define "_buildrootdir $PWD/build" {{ spec }}
     find output -name '*.rpm' -printf '%f\n' -exec mv {} . \;
 
@@ -47,16 +47,17 @@ rpm: dist
 sysext *rpms:
     #!/usr/bin/env bash
     set -euo pipefail
-    echo "a systemd-sysext image of each RPM, with the SELinux labels Fedora gives its files"
+    echo "a systemd-sysext image of each RPM for x86_64 or any architecture, with the SELinux labels Fedora gives its files"
     shopt -s failglob
-    (( $# )) || set -- {{ name }}-{{ version }}-1.*.noarch.rpm cockpit-nftables-{{ version }}-1.*.noarch.rpm cockpit-image-{{ version }}-1.*.noarch.rpm
+    (( $# )) || set -- {{ name }}-{{ version }}-1.*.x86_64.rpm cockpit-nftables-{{ version }}-1.*.x86_64.rpm cockpit-image-{{ version }}-1.*.noarch.rpm
     shopt -u failglob
     d=$({{ just_executable() }} --justfile {{ justfile() }} _actions)
     for rpm in "$@"; do
-        [[ "${rpm##*/}" =~ ^(.+)-([^-]+)-[^-]+\.fc([0-9]+)\.noarch\.rpm$ ]] || { echo "$rpm is not a noarch RPM for Fedora" >&2; exit 1; }
-        reload=1 restart=
+        [[ "${rpm##*/}" =~ ^(.+)-([^-]+)-[^-]+\.fc([0-9]+)\.(noarch|x86_64)\.rpm$ ]] || { echo "$rpm is not a noarch or x86_64 RPM for Fedora" >&2; exit 1; }
+        reload=1 restart= arch=
+        [[ ${BASH_REMATCH[4]} == noarch ]] || arch=x86-64
         [[ ${BASH_REMATCH[1]} != cockpit-image ]] || reload=
         [[ ${BASH_REMATCH[1]} != cockpit-nftables ]] || restart=cockpit-nftables.service
-        SYSEXT_RELOAD_MANAGER=$reload SYSEXT_RESTART_UNITS=$restart SYSEXT_NAME=${BASH_REMATCH[1]} SYSEXT_VERSION=${BASH_REMATCH[2]} SYSEXT_ID=fedora SYSEXT_VERSION_ID=${BASH_REMATCH[3]} SYSEXT_RPMS=$rpm \
+        SYSEXT_RELOAD_MANAGER=$reload SYSEXT_RESTART_UNITS=$restart SYSEXT_NAME=${BASH_REMATCH[1]} SYSEXT_VERSION=${BASH_REMATCH[2]} SYSEXT_ID=fedora SYSEXT_VERSION_ID=${BASH_REMATCH[3]} SYSEXT_ARCH=$arch SYSEXT_RPMS=$rpm \
             {{ just_executable() }} --justfile "$d/just/shared.just" --working-directory . sysext .
     done

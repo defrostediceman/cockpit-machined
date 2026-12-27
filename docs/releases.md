@@ -29,9 +29,10 @@ The Release workflow runs on the new tag. It calls the shared one of
    - `cockpit-machined-node-X.Y.Z.tar.xz`: npm modules, to rebuild the
      bundles
    - `cockpit-machined`, `cockpit-image` and `cockpit-nftables` RPMs for
-     Fedora 45
+     Fedora 45. The first and the last are built for x86_64 and for aarch64, both
+     on x86_64
    - `PACKAGE-X.Y.Z-fcNN.raw`: a systemd-sysext image of each RPM for Fedora
-     NN, made by `just sysext`
+     NN on x86-64, made by `just sysext`
 3. **Sign**, when the repository is public, in a job that runs none of this
    repository's code:
    - the RPMs with the shared post-quantum RPM key, the `RPM_SIGNING_KEY`
@@ -44,8 +45,8 @@ The Release workflow runs on the new tag. It calls the shared one of
 4. **Publish** as GitHub release `vX.Y.Z`, through a draft. Only the
    highest version is marked latest.
 
-Each RPM is checked to hold only its own pages, need only what Fedora has,
-and, for `cockpit-nftables`, ship its unit disabled. Each sysext image is
+Each RPM is checked to hold only its own pages, and programs of its own
+architecture, to need only what Fedora has, and, for `cockpit-nftables`, to ship its unit disabled. Each sysext image is
 checked to hold exactly the files of its RPM and to be for the same Fedora
 release. `just sysext` runs the builder of
 [defrostediceman/actions](https://github.com/defrostediceman/actions) at its
@@ -54,7 +55,8 @@ images build the same on hosts without SELinux.
 
 Everything else builds in the Fedora image that `packaging/Containerfile` pins by
 digest. Dependabot updates the pins. The spec rebuilds the bundles with
-Fedora's esbuild and needs neither just nor make.
+Fedora's esbuild, builds the programs for the `--target` of rpmbuild, and needs
+neither just nor make.
 
 ## Signing
 

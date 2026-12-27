@@ -41,6 +41,8 @@ check:
         step() { printf "\n== %s\n" "$*"; "$@"; }
         step just cockpit-lib
         step npm ci --ignore-scripts
+        step sh -c "! gofmt -l programs | grep ."
+        step go vet -C programs ./...
         step npm run eslint
         step npm run stylelint
         step test/common/typecheck
@@ -67,28 +69,29 @@ assets tag out:
     #!/usr/bin/env bash
     set -euo pipefail
     {{ _release_lib }}
-    echo "the two tarballs of the spec's Source0 and Source1, the RPMs and a sysext image of each"
+    echo "the two tarballs of the spec's Source0 and Source1, the RPMs for x86_64 and aarch64, and a sysext image of each for x86_64"
     tag=$1 out=$2
     check_tag "$tag"
     version=${tag#v}
     if [[ -e "$out" ]] && [[ -n "$(ls -A "$out")" ]]; then echo "$out is not empty; give a new or empty directory" >&2; exit 1; fi
     mkdir -p "$out"
     out=$(realpath "$out")
-    rm -f -- {"$name",cockpit-image,cockpit-nftables}-"$version"{-1.*.noarch.rpm,*.raw}
+    rm -f -- {"$name",cockpit-image,cockpit-nftables}-"$version"{-1.*.rpm,*.raw}
     in_build just clean
     in_build just version="$version" rpm
     shopt -s failglob
-    rpms=("$name-$version"-1.*.noarch.rpm "cockpit-image-$version"-1.*.noarch.rpm "cockpit-nftables-$version"-1.*.noarch.rpm)
+    rpms=("$name-$version"-1.*.x86_64.rpm "cockpit-image-$version"-1.*.noarch.rpm "cockpit-nftables-$version"-1.*.x86_64.rpm)
+    aarch64=("$name-$version"-1.*.aarch64.rpm "cockpit-nftables-$version"-1.*.aarch64.rpm)
     shopt -u failglob
     just sysext "${rpms[@]}"
-    [[ "${rpms[0]}" =~ \.fc([0-9]+)\.noarch\.rpm$ ]] || { echo "${rpms[0]} is not an RPM for Fedora" >&2; exit 1; }
+    [[ "${rpms[0]}" =~ \.fc([0-9]+)\.x86_64\.rpm$ ]] || { echo "${rpms[0]} is not an RPM for Fedora" >&2; exit 1; }
     fedora=${BASH_REMATCH[1]}
     raws=()
     for package in "$name" cockpit-image cockpit-nftables; do
-        mv -- "$package-$version.raw" "$package-$version-fc$fedora.raw"
+        mv -- "$package-$version"*.raw "$package-$version-fc$fedora.raw"
         raws+=("$package-$version-fc$fedora.raw")
     done
-    cp -- "$name-$version.tar.xz" "$name-node-$version.tar.xz" "${rpms[@]}" "${raws[@]}" "$out/"
+    cp -- "$name-$version.tar.xz" "$name-node-$version.tar.xz" "${rpms[@]}" "${aarch64[@]}" "${raws[@]}" "$out/"
     just rpm-check "$out"
 
 [group('release')]
@@ -96,41 +99,50 @@ rpm-check dir:
     #!/usr/bin/env bash
     set -euo pipefail
     {{ _release_lib }}
-    echo "each RPM holds its own pages and nothing of the others', what it needs is all in Fedora, and cockpit-nftables"
-    echo "has the unit of packaging/, which installing it does not enable and removing it disables"
+    echo "each RPM holds its own pages and nothing of the others', programs of its architecture, what it needs is all in"
+    echo "Fedora, and cockpit-nftables has the unit of packaging/, which installing it does not enable and removing it disables"
     dir=$(realpath "$1")
     podman run --rm --security-opt label=disable -v "$dir:/rpms:ro" \
         -v "$root/packaging/cockpit-nftables.service:/cockpit-nftables.service:ro" "$(build_image)" bash -euo pipefail -c '
         shopt -s failglob
         fail() { echo "rpm-check: $1" >&2; exit 1; }
+        program=/usr/libexec/cockpit-nftables-log
         unit=/usr/lib/systemd/system/cockpit-nftables.service
         dropin=/usr/lib/systemd/system/nftables.service.d/50-cockpit-nftables.conf
         machined=$(printf "%s\n" /usr/libexec/cockpit-machined-{backup,notify,vm-stop} /usr/lib/systemd/system/cockpit-machined-notify@.service \
             /usr/lib/systemd/system/{cockpit-machined-backup,bootc-fetch-apply-updates,systemd-sysupdate,podman-auto-update}.service.d{,/50-cockpit-machined-notify.conf} \
             /usr/lib/systemd/system/systemd-vmspawn@.service.d{,/50-cockpit-machined.conf})
         wanted=/etc/systemd/system/sysinit.target.wants/cockpit-nftables.service
+        rpm_of() {
+            if [[ "$1" == cockpit-image ]]; then echo /rpms/"$1"-[0-9]*.noarch.rpm; else echo /rpms/"$1"-[0-9]*."$arch".rpm; fi
+        }
         check_files() {
             local package=$1 metainfo=${1#cockpit-} page=$2 files more f
             shift 2
-            files=$(rpm -qpl --nosignature /rpms/"$package"-[0-9]*.noarch.rpm)
+            files=$(rpm -qpl --nosignature "$(rpm_of "$package")")
             more=$(grep -Evx "/usr/share/cockpit/($page)(/.*)?|/usr/share/(doc|licenses)/$package(/.*)?|/usr/share/metainfo/io\.github\.defrostediceman\.cockpit_$metainfo\.metainfo\.xml" <<<"$files" || true)
-            [[ "$package" != cockpit-nftables ]] || more=$(grep -vxF -e "$unit" -e "$dropin" -e "${dropin%/*}" <<<"$more" || true)
+            [[ "$package" != cockpit-nftables ]] || more=$(grep -vxF -e "$program" -e "$unit" -e "$dropin" -e "${dropin%/*}" <<<"$more" || true)
             [[ "$package" != cockpit-machined ]] || more=$(grep -vxF "$machined" <<<"$more" || true)
             [[ -z "$more" ]] || fail "$package holds more than its own pages: $more"
             for f in "$@"; do
                 grep -Eqx "/usr/share/cockpit/($page)/$f" <<<"$files" || fail "$package lacks $f"
             done
         }
-        check_files cockpit-machined machined manifest.json index.html index.js.gz containers.html containers.js.gz network.html network.js.gz units.html units.js.gz backups.html backups.js.gz
-        check_files cockpit-image "extensions|system-image" manifest.json index.html extensions.js.gz system-image.js.gz
-        check_files cockpit-nftables nftables manifest.json index.html nftables.js.gz
-        files=$(rpm -qpl --nosignature /rpms/cockpit-machined-[0-9]*.noarch.rpm)
-        for f in $machined; do grep -qxF "$f" <<<"$files" || fail "cockpit-machined lacks $f"; done
-        rpm -qpl --nosignature /rpms/cockpit-nftables-[0-9]*.noarch.rpm | grep -qx "$unit" || fail "cockpit-nftables lacks its unit"
-        rpm -qpl --nosignature /rpms/cockpit-nftables-[0-9]*.noarch.rpm | grep -qx "$dropin" || fail "cockpit-nftables lacks its drop-in for nftables.service"
+        for arch in x86_64 aarch64; do
+            check_files cockpit-machined machined manifest.json index.html index.js.gz containers.html containers.js.gz network.html network.js.gz units.html units.js.gz backups.html backups.js.gz
+            check_files cockpit-image "extensions|system-image" manifest.json index.html extensions.js.gz system-image.js.gz
+            check_files cockpit-nftables nftables manifest.json index.html nftables.js.gz
+            files=$(rpm -qpl --nosignature "$(rpm_of cockpit-machined)")
+            for f in $machined; do grep -qxF "$f" <<<"$files" || fail "cockpit-machined lacks $f"; done
+            files=$(rpm -qpl --nosignature "$(rpm_of cockpit-nftables)")
+            for f in "$program" "$unit" "$dropin"; do grep -qxF "$f" <<<"$files" || fail "cockpit-nftables lacks $f"; done
+            compiled=$(rpm -qp --nosignature --qf "[%{FILENAMES} %{FILECLASS}\n]" "$(rpm_of cockpit-nftables)" | grep " ELF ")
+            ! grep -vF " ${arch/_/-}," <<<"$compiled" || fail "cockpit-nftables for $arch holds a program for something else"
+        done
 
+        arch=x86_64
         for package in cockpit-machined cockpit-image cockpit-nftables; do
-            rpm=(/rpms/"$package"-[0-9]*.noarch.rpm) raw=(/rpms/"$package"-[0-9]*.raw)
+            rpm=("$(rpm_of "$package")") raw=(/rpms/"$package"-[0-9]*.raw)
             id=/usr/lib/extension-release.d/extension-release.$package
             fedora=$(rpm -qp --nosignature --qf "%{RELEASE}" "${rpm[0]}" | sed -nE "s/.*\.fc([0-9]+)$/\1/p")
             want=$( (rpm -qp --nosignature --qf "[%{FILEMODES:perms} %{FILENAMES}\n]" "${rpm[0]}"; echo "- $id") \
@@ -138,26 +150,30 @@ rpm-check dir:
             got=$(unsquashfs -lls "${raw[0]}" | awk "\$1 !~ /^d/ {sub(/^squashfs-root/, \"\", \$NF); print \$NF}" | LC_ALL=C sort)
             [[ "$got" == "$want" ]] || fail "${raw[0]} does not hold the files of ${rpm[0]}:"$'\''\n'\''"$(diff <(echo "$want") <(echo "$got") || true)"
             release=$(unsquashfs -cat "${raw[0]}" "$id")
-            want=$'\''ID=fedora\nVERSION_ID='\''"$fedora"$'\''\nSYSEXT_SCOPE=system'\''
+            want=$'\''ID=fedora\nVERSION_ID='\''"$fedora"
+            [[ "$package" == cockpit-image ]] || want+=$'\''\nARCHITECTURE=x86-64'\''
+            want+=$'\''\nSYSEXT_SCOPE=system'\''
             [[ "$package" == cockpit-image ]] || want+=$'\''\nEXTENSION_RELOAD_MANAGER=1'\''
             [[ "$package" != cockpit-nftables ]] || want+=$'\''\nEXTENSION_RESTART_UNITS=cockpit-nftables.service'\''
             [[ "$release" == "$want" ]] || fail "${raw[0]}: $id says: $release"
         done
         echo "rpm-check: each sysext image holds the files of its rpm, for Fedora $fedora"
 
-        for try in 1 2 3; do
-            dnf -q makecache && break
-            (( try < 3 )) || fail "dnf could not fetch the metadata of Fedora"
-            sleep 10
-        done
-        for r in /rpms/cockpit-{machined,image,nftables}-[0-9]*.noarch.rpm; do
-            while IFS= read -r need; do
-                [[ -z "$need" || "$need" == rpmlib\(* || "$need" == \(* || "$need" == /* || "$need" == cockpit-image ]] && continue
-                [[ -n "$(dnf -q -C repoquery --whatprovides "$need")" ]] || fail "$r: nothing in Fedora provides $need"
-            done < <(rpm -qp --nosignature --requires --recommends "$r" | sort -u)
+        for arch in x86_64 aarch64; do
+            for try in 1 2 3; do
+                dnf -q --forcearch "$arch" makecache && break
+                (( try < 3 )) || fail "dnf could not fetch the metadata of Fedora for $arch"
+                sleep 10
+            done
+            for package in cockpit-{machined,image,nftables}; do
+                while IFS= read -r need; do
+                    [[ -z "$need" || "$need" == rpmlib\(* || "$need" == \(* || "$need" == /* || "$need" == cockpit-image ]] && continue
+                    [[ -n "$(dnf -q -C --forcearch "$arch" repoquery --whatprovides "$need")" ]] || fail "$package: nothing in Fedora for $arch provides $need"
+                done < <(rpm -qp --nosignature --requires --recommends "$(rpm_of "$package")" | sort -u)
+            done
         done
 
-        rpm -i --nodeps --nosignature /rpms/cockpit-{machined,image,nftables}-[0-9]*.noarch.rpm
+        rpm -i --nodeps --nosignature /rpms/cockpit-*.{x86_64,noarch}.rpm
         cmp -s /cockpit-nftables.service "$unit" || fail "the unit in cockpit-nftables is not packaging/cockpit-nftables.service"
         [[ "$(systemctl is-enabled cockpit-nftables.service)" == disabled ]] || fail "installing cockpit-nftables enabled its unit"
         said=$(systemd-analyze verify "$unit" /usr/lib/systemd/system/cockpit-machined-notify@.service 2>&1) && [[ -z "$said" ]] || fail "systemd-analyze verify: $said"

@@ -15,6 +15,10 @@ systemd-sysupdate show "System image".
 `cockpit-nftables` imports nothing from the other package.
 ESLint enforces that.
 
+`programs/` is one Go module, with a directory for each compiled program that a
+package installs in `/usr/libexec`. It uses only the standard library, so that
+building it needs no network.
+
 ## Layers
 
 - **`src/machinedApi`**: everything that talks to the host. The rest of the
@@ -44,8 +48,8 @@ ESLint enforces that.
 - `bootc` and `systemd-sysupdate` for the system image. Updates run in a
   transient unit, so that they outlive the page. That of systemd-sysupdate
   starts through `env`, which leaves it unconfined.
-- `nft` for the firewall. A short Python program reads logged packets from the
-  kernel (NFLOG) while the page is open.
+- `nft` for the firewall. `cockpit-nftables-log`, a program of this repository,
+  reads logged packets from the kernel (NFLOG) while the page is open.
 - `cockpit-machined-backup`, a program of this repository, for backups. It also
   runs without the page, from a systemd timer.
 - `cockpit-machined-notify`, also of this repository, sends notifications with

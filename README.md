@@ -51,7 +51,7 @@ Fedora 45 with Cockpit 215 or later and systemd 261 or later:
 
 ```sh
 curl -fsSL https://api.github.com/repos/defrostediceman/cockpit-machined/releases/latest \
-  | grep -o 'https://[^"]*\.noarch\.rpm"' | tr -d '"' \
+  | grep -oE "https://[^\"]*\.(noarch|$(uname -m))\.rpm\"" | tr -d '"' \
   | xargs sudo dnf install -y
 ```
 

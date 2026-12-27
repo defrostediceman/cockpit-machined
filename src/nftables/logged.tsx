@@ -14,9 +14,8 @@ import { Stack } from "@patternfly/react-core/dist/esm/layouts/Stack";
 import { ListingTable } from "cockpit-components-table.jsx";
 import * as timeformat from "timeformat";
 
-import { errorMessage } from '../shared/util';
 import type { FirewallTable } from './engine';
-import { type Logged, readLog } from './log';
+import { type Logged, readLog, readLogError } from './log';
 
 const _ = cockpit.gettext;
 
@@ -55,7 +54,7 @@ export const LoggedCard = ({ tables }: { tables: FirewallTable[] }) => {
             setRows(rows => [...fresh, ...rows].slice(0, KEEP));
             setBusy(busy => [...busy, ...logged.flatMap(l => "busy" in l ? [l.busy] : [])]);
         });
-        reader.catch(ex => { if (!stopped) setError(errorMessage(ex)); });
+        reader.catch(ex => { if (!stopped) setError(readLogError(ex)); });
         return () => { stopped = true; reader.close() };
     }, [groups, shown]);
 

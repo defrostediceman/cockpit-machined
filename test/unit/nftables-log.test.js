@@ -2,11 +2,12 @@
 
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import path from 'node:path';
 import { afterEach, describe, mock, test } from 'node:test';
 
 import cockpit from 'cockpit';
 
-import { readLog } from '../../src/nftables/log.ts';
+import { readLog, readLogError } from '../../src/nftables/log.ts';
 import { formatTable } from '../../src/nftables/rules.ts';
 
 const stub = globalThis.cockpitStub;
@@ -23,12 +24,31 @@ describe("what the page takes from the reader", () => {
         assert.equal(data('[{"time": 1, "missed": true}, {"time": 2, "missed": true}]\n[{"busy": 9}]\n'), 73);
         assert.deepEqual(got, [[{ busy: 7 }], [{ time: 1, missed: true }, { time: 2, missed: true }, { busy: 9 }]]);
     });
+
+    test("why it ended, also when only the page is installed", () => {
+        stub.reset();
+        readLog(["7"], () => null);
+        const [{ argv: [sh, ...args] }] = stub.spawns;
+        const missing = args.map(arg => arg === "cockpit-nftables-log" ? "cmtest-missing" : arg);
+        assert.equal(spawnSync(sh, missing).status, 127);
+        assert.match(readLogError({ exit_status: 127, message: "sh: exec: not found" }), /^The program cockpit-nftables-log, .* is not on this host\.$/);
+        assert.equal(readLogError({ exit_status: 1, message: "NFLOG group 7: invalid argument" }), "NFLOG group 7: invalid argument");
+    });
 });
 
 /* In a network namespace of a user namespace, as the rules are tried in nftables.test.js */
 describe("the reader for real", () => {
     const inNamespace = (argv, input) => spawnSync("unshare", ["-Urn", ...argv], { input, encoding: "utf8", timeout: 60000 });
-    const skip = inNamespace(["sh", "-c", "nft list tables && ip link"]).status === 0 ? false : "nft and ip cannot be run in a user namespace here";
+    const program = path.resolve("tmp/unit/cockpit-nftables-log");
+    const build = spawnSync("go", ["build", "-C", "programs", "-o", program, "./cockpit-nftables-log"],
+                            { encoding: "utf8", env: { ...process.env, CGO_ENABLED: "0", GOTOOLCHAIN: "local" } });
+    const skip = build.status !== 0
+        ? "the reader cannot be built here: " + (build.error?.message ?? build.stderr)
+        : inNamespace(["sh", "-c", "nft list tables && ip link"]).status === 0 ? false : "nft and ip cannot be run in a user namespace here";
+
+    // where the checks of a change run, skipping is no way out
+    if (skip && process.env.CMTEST_REQUIRE_NFT)
+        test("the reader can be run in a user namespace", () => assert.fail(skip + ", and CMTEST_REQUIRE_NFT asks for it"));
 
     const drop = { type: "drop" };
     const RULES = formatTable({
@@ -50,6 +70,8 @@ six.sendto(b"x", ("::1", 5002))
         readLog(["7", "9090"], () => null);
         const [{ argv, options }] = stub.spawns;
         assert.equal(options.superuser, "require");
+        const at = argv.indexOf("cockpit-nftables-log");
+        assert.notEqual(at, -1);
         const { status, stdout, stderr } = inNamespace(["sh", "-ec", `
 wait_for() { for i in $(seq 100); do if "$@"; then return; fi; sleep 0.1; done; echo "never: $*" >&2; exit 1; }
 # again until the reader is there
@@ -64,7 +86,7 @@ timeout 30 "$@" > "$tmp/second" &
 wait_for grep -q 9090 "$tmp/second"
 kill $(jobs -p)
 echo '{"first":['; paste -sd, "$tmp/first"; echo '],"second":['; paste -sd, "$tmp/second"; echo ']}'
-`, "sh", ...argv], RULES);
+`, "sh", program, ...argv.slice(at + 1)], RULES);
         assert.equal(status, 0, stderr);
         const { first, second } = JSON.parse(stdout);
         assert.deepEqual(second.flat(), [{ busy: 7 }, { busy: 9090 }]);
