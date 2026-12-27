@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { beforeEach, describe, test } from 'node:test';
 
-import { deviceKind, parseDevices, parseShares, readDevices, readShares } from '../../src/machinedApi/storage.ts';
+import { deviceKind, parseDevices, parseShares, readDevices, readHealth, readShares } from '../../src/machinedApi/storage.ts';
 
 const stub = globalThis.cockpitStub;
 beforeEach(() => stub.reset());
@@ -66,7 +66,7 @@ const only = (devices, name) => devices.find(d => d.name == name);
 describe("the tree of lsblk", () => {
     test("of an image-based host, without the loop devices that nothing here uses", () => {
         const devices = parseDevices(json(IMAGE));
-        assert.deepEqual(tree(devices), ["loop2", "  loop2p1", "  loop2p2", "sr0", "nvme0n1", "  nvme0n1p1", "  nvme0n1p2", "  nvme0n1p3"]);
+        assert.deepEqual(tree(devices), ["sr0", "nvme0n1", "  nvme0n1p1", "  nvme0n1p2", "  nvme0n1p3"]);
         const root = only(devices, "nvme0n1p3");
         assert.deepEqual(root.mountpoints, ["/etc", "/sysroot", "/var", "/var/lib/containers/storage/overlay"]);
         assert.deepEqual([root.size, root.fstype, root.label, root.fssize], [1022059610112, "ext4", "root", 1005880381440]);
@@ -87,6 +87,9 @@ describe("the tree of lsblk", () => {
         const loop = { ...IMAGE[0], mountpoints: ["/mnt"] };
         assert.deepEqual(tree(parseDevices(json([loop, { ...loop, name: "loop9", mountpoints: [null] }]))), ["loop0"]);
         assert.deepEqual(parseDevices(json([{ ...loop, mountpoints: ["/mnt", null, "/mnt"] }]))[0].mountpoints, ["/mnt"]);
+        const [first, second] = IMAGE[1].children;
+        const partitioned = { ...IMAGE[1], children: [first, { ...second, mountpoints: ["/mnt"] }] };
+        assert.deepEqual(tree(parseDevices(json([partitioned]))), ["loop2", "  loop2p1", "  loop2p2"]);
     });
 
     test("without any device", () => assert.deepEqual(parseDevices(json([])), []));
@@ -101,7 +104,7 @@ describe("the tree of lsblk", () => {
 test("what kind of disk it is", () => {
     const kinds = devices => Object.fromEntries(parseDevices(json(devices)).map(d => [d.name, deviceKind(d)]));
     assert.deepEqual(kinds(IMAGE), {
-        loop2: "loop", loop2p1: "part", loop2p2: "part", sr0: "rom", nvme0n1: "ssd", nvme0n1p1: "part", nvme0n1p2: "part", nvme0n1p3: "part",
+        sr0: "rom", nvme0n1: "ssd", nvme0n1p1: "part", nvme0n1p2: "part", nvme0n1p3: "part",
     });
     const server = kinds(SERVER);
     assert.deepEqual([server.sda, server.sdc, server.zram0, server.md0, server["luks-data"], server["vg-root"]], ["hdd", "removable", "disk", "raid1", "crypt", "lvm"]);
@@ -140,6 +143,25 @@ describe("reading them", () => {
     test("an lsblk that fails is a problem", async () => {
         stub.onSpawn(() => stub.fail({ exit_status: 1, message: "lsblk: no sysfs" }));
         await assert.rejects(readDevices(), /no sysfs/);
+    });
+
+    test("the health of the disks that say something about it", async () => {
+        // smartctl 7.5: one that passes, one that fails, one that sleeps, one that did not answer in time, a virtual one
+        stub.onSpawn(() => [
+            '{"smartctl":{"exit_status":0},"device":{"name":"/dev/nvme0n1","type":"nvme"},"smart_status":{"passed":true,"nvme":{"value":0}}}', "",
+            '{"smartctl":{"exit_status":8},"device":{"name":"/dev/sda","type":"sat"},"smart_status":{"passed":false}}', "",
+            '{"smartctl":{"exit_status":0},"device":{"name":"/dev/sdb","type":"sat"},"power_mode":{"ata_value":0}}', "",
+            "",
+            '{"smartctl":{"messages":[{"string":"/dev/vda: Unable to detect device type","severity":"error"}],"exit_status":1}}', "", "",
+        ].join("\n"));
+        assert.deepEqual([...await readHealth(["nvme0n1", "sda", "sdb", "sdc", "vda"])], [["nvme0n1", true], ["sda", false]]);
+        assert.deepEqual(stub.spawns[0].argv.slice(3), ["sh", "nvme0n1", "sda", "sdb", "sdc", "vda"]);
+        assert.match(stub.spawns[0].argv[2], /--nocheck=standby,0 /);
+    });
+
+    test("no health without smartctl", async () => {
+        stub.onSpawn(() => "\n\n");
+        assert.equal((await readHealth(["sda", "sdb"])).size, 0);
     });
 
     test("shares with their sizes", async () => {

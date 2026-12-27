@@ -302,6 +302,7 @@ vm-check *args:
         losetup -j /var/tmp/cmtest-sysupdate/disk.img | cut -d: -f1 | while read -r loop; do losetup -d "$loop"; done
     fi
     ! mountpoint -q /var/tmp/cmtest-storage/at || umount -l /var/tmp/cmtest-storage/at
+    rm -f /usr/local/bin/smartctl
     losetup -j /var/tmp/cmtest-storage/idle.raw 2>/dev/null | cut -d: -f1 | while read -r loop; do losetup -d "$loop"; done
     rm -rf /run/cockpit-machined/system-image /run/cockpit-machined/system-update /etc/cmtest /etc/ssh/ssh_host_cmtest_key
     rm -rf /etc/systemd/system/cmtest-* /etc/systemd/system/systemd-timedated.service.d/cmtest.conf
@@ -1496,7 +1497,7 @@ vm-check *args:
     EOF
         page tunits.mjs
 
-        note "the disks, with an image that is mounted and one that nothing uses"
+        note "the disks, with one that fails, an image that is mounted and one that nothing uses"
         vm bash -s <<'EOF' || die "the images could not be attached"
     set -e
     d=/var/tmp/cmtest-storage
@@ -1508,6 +1509,13 @@ vm-check *args:
     sync -f $d/at
     losetup -f $d/idle.raw
     udevadm settle
+    cat > /usr/local/bin/smartctl <<'STUB'
+    #!/bin/sh
+    [ "$4" = /dev/vda ] && passed=false || passed=true
+    echo '{"device":{"name":"'$4'"},"smart_status":{"passed":'$passed'}}'
+    exit 8
+    STUB
+    chmod 755 /usr/local/bin/smartctl
     EOF
         page tstorage.mjs
     }

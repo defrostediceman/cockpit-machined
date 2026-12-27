@@ -18,12 +18,13 @@ import { EmptyStatePanel } from "cockpit-components-empty-state.jsx";
 import { ListingTable, type ListingTableRowProps } from "cockpit-components-table.jsx";
 import { superuser } from "superuser.js";
 
-import { type Device, deviceKind, readDevices, readShares } from '../machinedApi/storage';
+import { type Device, deviceKind, readDevices, readHealth, readShares } from '../machinedApi/storage';
 import { errorMessage } from '../shared/util';
 
 const _ = cockpit.gettext;
 
 const REFRESH_INTERVAL = 10000;
+const HEALTH_INTERVAL = 30 * 60 * 1000;
 
 superuser.reload_page_on_change();
 
@@ -48,6 +49,29 @@ function useDevices(read: () => Promise<Device[]>) {
 
     return { devices, problem };
 }
+
+/* Also while the page is hidden, as Cockpit's overview shows what it finds */
+function useHealth(devices: Device[] | null): Map<string, boolean> {
+    const [health, setHealth] = useState(new Map<string, boolean>());
+    // a card reader without a card has no size
+    const disks = (devices ?? []).filter(d => d.type == "disk" && d.size).map(d => d.name)
+            .join(" ");
+
+    useEffect(() => {
+        if (!disks)
+            return;
+        // a disk that sleeps by now is as it was
+        const refresh = () => readHealth(disks.split(" ")).then(found => setHealth(known => new Map([...known, ...found])), () => null);
+        refresh();
+        const timer = window.setInterval(refresh, HEALTH_INTERVAL);
+        return () => window.clearInterval(timer);
+    }, [disks]);
+
+    return health;
+}
+
+const failingText = (count: number) =>
+    cockpit.format(cockpit.ngettext("$0 disk is failing", "$0 disks are failing", count), count);
 
 /* In the units of lsblk */
 const bytes = (size: number) => cockpit.format_bytes(size, { base2: true });
@@ -75,13 +99,21 @@ const Usage = ({ device: { fssize, fsused } }: { device: Device }) =>
                     title={cockpit.format(_("$0 of $1"), bytes(fsused), bytes(fssize))}
                     value={Math.round(fsused / fssize * 100)} />;
 
-const StoragePage = ({ devices, problem }: { devices: Device[], problem: string | null }) => {
+const Health = ({ passed }: { passed: boolean | undefined }) =>
+    passed === undefined
+        ? null
+        : <Label isCompact status={passed ? "success" : "danger"}>{passed ? _("Healthy") : _("Failing")}</Label>;
+
+const StoragePage = ({ devices, health, failing, problem }: {
+    devices: Device[], health: Map<string, boolean>, failing: string[], problem: string | null
+}) => {
     const rows: ListingTableRowProps[] = devices.map(device => ({
         columns: [
             {
                 title: (
                     <div className="storage-name" style={{ paddingInlineStart: `${device.depth * 1.5}rem` }}>
-                        {device.name} <span className="storage-subtle">{device.model}</span>
+                        {device.name} <span className="storage-subtle">{device.model}</span>{" "}
+                        <Health passed={health.get(device.name)} />
                     </div>
                 )
             },
@@ -108,6 +140,11 @@ const StoragePage = ({ devices, problem }: { devices: Device[], problem: string 
                         <Alert isInline variant="danger" id="storage-problem"
                                title={_("The disks could not be read. The information shown may be out of date.")}>
                             {problem}
+                        </Alert>}
+                    {failing.length > 0 &&
+                        <Alert isInline variant="danger" id="storage-failing" title={failingText(failing.length)}>
+                            <p>{_("Back up the data and replace the disk. For details, run:")}</p>
+                            {failing.map(name => <p key={name}><code>sudo smartctl -a /dev/{name}</code></p>)}
                         </Alert>}
                     <Card id="storage-list" className="ct-card">
                         <CardHeader>
@@ -137,6 +174,13 @@ export const StorageApp = () => {
     const { devices, problem } = useDevices(readDevices);
     // apart from the disks, which do not wait for a server that is gone
     const { devices: shares } = useDevices(readShares);
+    const health = useHealth(devices);
+    const failing = (devices ?? []).filter(d => health.get(d.name) === false).map(d => d.name);
+
+    useEffect(() => {
+        const notifications = failing.length ? [{ type: "error", title: failingText(failing.length), link: "storage" }] : [];
+        cockpit.transport.control("notify", { board: "overview:health", notifications });
+    }, [failing.length]);
 
     if (!devices) {
         return (
@@ -149,5 +193,5 @@ export const StorageApp = () => {
             </Page>
         );
     }
-    return <StoragePage devices={[...devices, ...shares ?? []]} problem={problem} />;
+    return <StoragePage devices={[...devices, ...shares ?? []]} health={health} failing={failing} problem={problem} />;
 };
