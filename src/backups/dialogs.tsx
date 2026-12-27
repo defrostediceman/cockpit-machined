@@ -50,7 +50,8 @@ const DEFAULTS: Omit<Settings, "host"> = {
     repository: "",
     exclude: [],
     containers: true,
-    schedule: { time: "04:00", days: DAYS },
+    // also exists on the night the clocks go forward, and is ahead of updates at 04:00
+    schedule: { time: "03:00", days: DAYS },
     keep: { last: 3, daily: 7, weekly: 4, monthly: 6 },
 };
 

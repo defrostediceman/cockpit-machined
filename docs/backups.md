@@ -207,7 +207,7 @@ sudo /usr/libexec/cockpit-machined-helper backup setup <<'EOT'
   "env": [],
   "exclude": [],
   "containers": true,
-  "schedule": { "time": "04:00", "days": ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"] },
+  "schedule": { "time": "03:00", "days": ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"] },
   "keep": { "last": 3, "daily": 7, "weekly": 4, "monthly": 6 }
 }
 EOT
