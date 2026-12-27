@@ -14,6 +14,7 @@ import {
 } from './engine';
 import { normalizeMac, parseCards, randomMac, validMac } from './vmcards';
 import { parseOrder, validDelay } from './vmorder';
+import { parseRestart } from './vmpower';
 
 const _ = cockpit.gettext;
 
@@ -302,7 +303,8 @@ export interface RestorePlan {
 export function restoredConfig(name: string, backup: BackupDetails, host: Host, keepMac: boolean): RestorePlan {
     const settings = parseVmConfig(backup.argv);
     const { first: firstMac, cards } = backupMacs(backup);
-    const { after, delay } = parseOrder(backup.config["50-cockpit.conf"] ?? null);
+    const dropin = backup.config["50-cockpit.conf"] ?? null;
+    const { after, delay } = parseOrder(dropin);
     const sshKeys = backup.config["cockpit-authorized-keys"]?.trim();
     const diskSize = backup.argv.map(arg => /^--grow-image=(\d+)M$/.exec(arg)?.[1]).find(Boolean);
     const missing = new Set<string>();
@@ -350,6 +352,7 @@ export function restoredConfig(name: string, backup: BackupDetails, host: Host, 
             return found ? [{ ...card, ...found, mac: address(card.mac) }] : [];
         }),
         order: { after: order, delay: validDelay(delay) ? delay : 0 },
+        restart: parseRestart(dropin),
     };
     const disks = backup.files.filter(({ file }) => file.startsWith("disks/"))
             .map(({ file }) => `${DISKS}/${name}/${file.slice("disks/".length)}`);

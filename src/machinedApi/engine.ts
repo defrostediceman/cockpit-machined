@@ -22,7 +22,7 @@ import { isFedoraImage } from './fedoraimage';
 import { forceStopUnit, guestRank, guestUnitOf, guestUsesImage, isMachineScope, listGuestUnits, restartUnit, stopUnit } from './guestunits';
 import { type VmCard, type VmVlan, cardArgs, macSetting, parseCards, randomMac, validMac, validVlan } from './vmcards';
 import { NO_ORDER, type StartOrder, afterSettings, delaySettings, parseOrder, validDelay, vmsOfUnits } from './vmorder';
-import { GONE, NO_REACTION, STILL_ACTIVE, cancelVmPower, runVmPower } from './vmpower';
+import { GONE, NO_REACTION, STILL_ACTIVE, cancelVmPower, runVmPower, RESTART, RESTART_LIMIT, parseRestart } from './vmpower';
 import { ownsImage, vmSnapshotsForget } from './vmstorage';
 
 const _ = cockpit.gettext;
@@ -367,10 +367,10 @@ async function getUnitArgv(connectionName: ConnectionName, unit: string): Promis
 }
 
 /* What a VM has configured, which a running one might not have yet */
-export async function getVmSettings(machine: Pick<Machine, "connectionName" | "name" | "guest">): Promise<ReturnType<typeof parseVmConfig> & VmCards & { order: StartOrder }> {
+export async function getVmSettings(machine: Pick<Machine, "connectionName" | "name" | "guest">): Promise<ReturnType<typeof parseVmConfig> & VmCards & { order: StartOrder, restart: boolean }> {
     const settings = parseVmConfig(machine.guest?.argv ?? await getUnitArgv(machine.connectionName, runnerUnit("vmspawn", machine.name)));
     if (machine.connectionName != "system" || machine.guest || !validMachineName(machine.name))
-        return { ...settings, bridge: null, mac: null, cards: [], order: NO_ORDER };
+        return { ...settings, bridge: null, mac: null, cards: [], order: NO_ORDER, restart: false };
 
     // with a strict umask only root can read them, and taking that for "none" would lose them at the next change
     const read = (path: string) => cockpit.file(path, { superuser: "try" }).read()
@@ -388,6 +388,7 @@ export async function getVmSettings(machine: Pick<Machine, "connectionName" | "n
         mac: tap ? mac : null,
         cards: await Promise.all(cards.map(async card => ({ ...card, ...await network(card.id) }))),
         order: parseOrder(dropin),
+        restart: parseRestart(dropin),
     };
 }
 
@@ -594,13 +595,14 @@ type ListedImage = [string, string, boolean, number, number, number, string];
 type ListedUnit = [string, string, string, string, string, string, string, number, string, string];
 
 /* The units of VMs that have failed: one that did not start, or that ended
- * badly.  Without them such a VM looks like one that was shut down.
+ * badly, also when systemd is about to start it again.  Without them such a
+ * VM looks like one that was shut down.
  */
 async function getFailedVmUnits(connectionName: ConnectionName): Promise<Set<string>> {
     try {
         const [units] = await call<[ListedUnit[]]>(systemd(connectionName), SYSTEMD_PATH, SYSTEMD_MANAGER,
                                                    "ListUnitsByPatterns", "asas",
-                                                   [["failed"], [runnerUnit("vmspawn", "*")]]);
+                                                   [["failed", "auto-restart"], [runnerUnit("vmspawn", "*")]]);
         return new Set(units.map(([name]) => name));
     } catch (ex) {
         logDebug("no failed units on", connectionName, ex);
@@ -976,8 +978,9 @@ export async function machineTerminate(machine: Machine): Promise<void> {
     }
 
     const systemctl = ["systemctl", ...(machine.connectionName == "system" ? [] : ["--user"])];
-    // wait for it to be gone
-    await cockpit.spawn([...systemctl, "stop", unit], spawnOptions(machine.connectionName));
+    // Wait for it to be gone.  Now and then systemd-vmspawn hangs after QEMU was killed, with nothing left to clean up
+    await cockpit.spawn(["sh", "-c", 'timeout 10 "$@" stop "$0" || { "$@" kill -s KILL "$0"; "$@" stop "$0"; }', unit, ...systemctl],
+                        spawnOptions(machine.connectionName));
     // vmspawn counts this as a failure, which would show up on the Services page
     try {
         await cockpit.spawn([...systemctl, "reset-failed", unit], spawnOptions(machine.connectionName));
@@ -1221,6 +1224,8 @@ export interface VmConfig {
     /* all network cards after the first */
     cards?: VmCard[];
     order?: StartOrder;
+    /* start again after a crash */
+    restart?: boolean;
 }
 
 /* Where QEMU listens; only root can get there */
@@ -1311,7 +1316,8 @@ export const holdsVmFiles = (directory: string, image?: string | null): boolean 
 export function vmDropin(
     name: string, argv: string[],
     { mac, cards }: ReturnType<typeof parseCards> = { mac: null, cards: [] },
-    order: StartOrder = NO_ORDER
+    order: StartOrder = NO_ORDER,
+    restart = false
 ): string {
     const qemu = [
         `-vnc unix:${vmSocket(name, "vnc")}`,
@@ -1342,6 +1348,7 @@ export function vmDropin(
         // systemd-vmspawn fails without a directory that it is to share
         ...absolute.map(share => `RequiresMountsFor=${quoteWord(share.source, false)}`),
         ...afterSettings(order),
+        ...(restart ? [RESTART_LIMIT] : []),
     ];
 
     return [
@@ -1359,6 +1366,7 @@ export function vmDropin(
         // what the host mounts there later would be writeable
         ...(readOnly.length > 0 ? ["MountFlags=private"] : []),
         ...delaySettings(order),
+        ...(restart ? RESTART : []),
         "ExecStart=",
         "ExecStart=" + argv.map(quoteArg).join(" "),
     ].join("\n") + "\n";
@@ -1545,7 +1553,7 @@ export async function vmConfigure(name: string, config: VmConfig, fresh: boolean
     if (config.order)
         await checkOrder(name, config.order);
     // this refuses what cannot be written, before anything is
-    const dropin = vmDropin(name, argv, after, config.order ?? parseOrder(previous));
+    const dropin = vmDropin(name, argv, after, config.order ?? parseOrder(previous), config.restart ?? parseRestart(previous));
     // a copy already has the variables that belong to its setting
     const reset = config.secureBoot !== undefined && !keepFirmware;
     if (reset)
@@ -1687,15 +1695,31 @@ async function removeVmDiskFiles(name: string, paths: string[]): Promise<string[
 /* What a file is as the disk of a VM: "raw", "qcow2" or "block".  Many qcow2
  * images are called ".img", so this looks at the first bytes and not at the
  * name: those of a qcow2 image are "QFI" and 0xfb.
+ *
+ * A VM that has it already comes on the next line, also when that has the disk
+ * and this is a partition of it: QEMU only locks one and the same device.  And
+ * mounts, LVM, RAID and swap ignore that lock.  All of them claim a device, so
+ * that it cannot be opened with O_EXCL, nor can the disk that it is on.
  */
+const HOST_USES = 93;
 const DISK_KIND = `
 if test -b "$1"; then
+    python3 -Ic 'import os, sys; os.open(sys.argv[1], os.O_EXCL)' "$1" 2>/dev/null || exit ${HOST_USES}
     echo block
+    parts=$(lsblk -nrpo KNAME -- "$1"; lsblk -nrpso KNAME -- "$1")
 elif test -f "$1"; then
+    test -z "$(losetup -nO NAME -j "$1")" || exit ${HOST_USES}
     if test "$(head -c 4 "$1" | od -An -tx1 | tr -d ' \\n')" = 514649fb; then echo qcow2; else echo raw; fi
 else
     exit 1
 fi
+grep -sHoE '/[^[:space:]":;]+|"([^"\\\\]|\\\\.)*"' "$2"/systemd-vmspawn@*.service.d/*.conf | while IFS= read line; do
+    word=\${line#*:}
+    word=\${word%\\"}
+    for part in "$1" $parts; do
+        if test "/\${word#*/}" -ef "$part"; then vm=\${line#*@}; echo "\${vm%%.service.d/*}"; exit; fi
+    done
+done
 `;
 
 /* Give a VM another disk, for the next time it starts: a new empty one of
@@ -1730,17 +1754,22 @@ export async function vmAddDisk(name: string, disk: { size: number } | { path: s
     // the option of systemd-vmspawn separates with colons
     if (!path.startsWith("/") || path.includes(":"))
         throw new Error(_("Enter the absolute path of a disk image, without colons"));
-    let kind;
+    let out;
     try {
-        kind = (await cockpit.spawn(["sh", "-c", DISK_KIND, "sh", path], options)).trim();
-    } catch {
-        throw new Error(cockpit.format(_("$0 is not a file or block device"), path));
+        out = await cockpit.spawn(["sh", "-c", DISK_KIND, "sh", path, UNIT_DIRS[0]], options);
+    } catch (ex) {
+        throw new Error(cockpit.format((ex as { exit_status?: number }).exit_status == HOST_USES
+            ? _("This host uses $0 or a part of it, such as for a mounted file system, LVM, RAID or swap, or cannot read it")
+            : _("$0 is not a file or block device"), path));
     }
+    const [kind, vm] = out.trim().split("\n");
     // the unit of the VM can only be allowed to open devices that are in /dev
     if (kind == "block" && !path.startsWith("/dev/"))
         throw new Error(cockpit.format(_("$0 is a block device outside of /dev; use its path in /dev"), path));
     if ((await getVmSettings({ connectionName: "system", name })).disks.some(d => d.path == path))
         throw new Error(cockpit.format(_("$0 is already a disk of this VM"), path));
+    if (vm)
+        throw new Error(cockpit.format(_("The virtual machine $0 already uses $1 or a part of it"), vm, path));
     await vmConfigure(name, { addDisk: { path, format: kind == "qcow2" ? "qcow2" : "raw" } });
 }
 

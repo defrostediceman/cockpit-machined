@@ -189,6 +189,13 @@ describe("a restored VM", () => {
             assert.equal("mac" in restoredConfig("web", { ...without("50-cockpit.conf"), machineId }, HOST, true).config, false);
     });
 
+    test("starts again after a crash if it did", () => {
+        const dropin = DETAILS.config["50-cockpit.conf"] + "Restart=on-failure\nRestartSec=10\n";
+        assert.equal(restoredConfig("web", { ...DETAILS, config: { ...DETAILS.config, "50-cockpit.conf": dropin } }, HOST, true).config.restart, true);
+        assert.equal(restoredConfig("web", DETAILS, HOST, true).config.restart, false);
+        assert.equal(restoredConfig("web", without("50-cockpit.conf"), HOST, true).config.restart, false);
+    });
+
     test("keeps an address that a file of the user sets", () => {
         const set = (value, file = "10-mac.conf", base = without("50-cockpit.conf")) => restoredConfig(
             "web", { ...base, config: { ...base.config, [file]: `[Service]\nEnvironment=${value}\n#Environment=SYSTEMD_VMSPAWN_NETWORK_MAC=52:54:00:aa:00:09\n` } }, HOST, true);
