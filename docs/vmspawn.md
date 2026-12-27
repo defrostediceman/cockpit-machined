@@ -100,6 +100,11 @@ systemd it cannot reach. The package does this with a drop-in for
 VM without a system that hears the button, such as one at a boot menu, holds the
 host up for these three minutes.
 
+The same drop-in keeps QEMU from using io_uring, because QEMU since 10.2 can miss
+an event with it: the guest then hangs, mostly before it boots, until something
+talks to QEMU. This holds from the next start of a VM, and not for VMs of the
+logged-in user or in other units.
+
 ## Crashes
 
 With **Start again** at "After a crash", systemd starts a VM again 10 seconds

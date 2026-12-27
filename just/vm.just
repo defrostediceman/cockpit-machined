@@ -1216,6 +1216,8 @@ vm-check *args:
             'grep -qx from-the-guest /var/tmp/cmtest-share/c && test "$(ls /var/tmp/cmtest-share-ro)" = b'
         host "cmtest-fu has mounts of its own, for its read-only directory" \
             'test "$(readlink /proc/$(systemctl show -P MainPID systemd-vmspawn@cmtest-fu)/ns/mnt)" != "$(readlink /proc/1/ns/mnt)"'
+        host "the QEMU of cmtest-fu waits without io_uring" \
+            'q=$(pgrep -P $(systemctl show -P MainPID systemd-vmspawn@cmtest-fu) qemu) && f=$(ls -l /proc/$q/fd) && grep -q eventpoll <<< "$f" && ! grep -q io_uring <<< "$f"'
         backup running cmtest-fu cloud-init-seed.img
         vm '/usr/libexec/cockpit-machined-backup off; rm -rf /var/tmp/cmtest-backup /var/lib/machines/cmtest-rst.raw* /var/lib/cockpit-machined/disks/cmtest-rst' < /dev/null
         page tshares.mjs remove
