@@ -1,5 +1,6 @@
 // The list and the details of machines.  Needs a virtual machine cmtest-vm and a container cmtest-ct, both shut off.
 import { start, steps } from './lib.mjs';
+import { flip } from './vmlib.mjs';
 const t = await start();
 const { page, f, shot } = t;
 const V = '#machine-cmtest-vm-system'; const C = '#machine-cmtest-ct-system';
@@ -17,9 +18,9 @@ await steps(t, 't4', {
     autostart: async () => {
         const sw = f.locator(V + '-autostart-switch');
         if (await sw.isChecked()) throw new Error('already on');
-        await sw.click({ force: true });
+        await flip(f, V + '-autostart-switch');
         await f.locator(V + '-autostart-switch:checked').waitFor({ state: 'attached', timeout: 15000 });
-        await sw.click({ force: true });
+        await flip(f, V + '-autostart-switch');
         await f.locator(V + '-autostart-switch:not(:checked)').waitFor({ state: 'attached', timeout: 15000 });
     },
     // a guest takes its time to go down and to come up again, and the page shows it as running all along

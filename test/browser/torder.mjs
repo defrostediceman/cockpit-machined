@@ -2,7 +2,7 @@
 // It also looks when they start.
 // Steps (CMTEST_STEPS): set circle autostart first none second
 import { start, steps } from './lib.mjs';
-import { id, remove } from './vmlib.mjs';
+import { flip, id, remove } from './vmlib.mjs';
 const t = await start();
 const { page, f, shot } = t;
 const D = '#vm-start-order-dialog'; const FIRST = 'cmtest-ord1'; const SECOND = 'cmtest-ord2';
@@ -41,7 +41,7 @@ await steps(t, 'order', {
     autostart: async () => {
         for (const n of [FIRST, SECOND]) {
             await f.click(id(n) + '-name');
-            await f.locator(id(n) + '-autostart-switch').click({ force: true });
+            await flip(f, id(n) + '-autostart-switch');
             await f.locator(id(n) + '-autostart-switch:checked').waitFor({ state: 'attached', timeout: 15000 });
             await list();
         }

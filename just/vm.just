@@ -364,6 +364,8 @@ vm-check *args:
 
     firewall() {
         set -e
+        note "the kernel soon forgets closed connections, as one that gets the port of one of them while the firewall is off is invalid to it later"
+        vm 'modprobe -a nf_conntrack nf_log_syslog && sysctl -q -w net.netfilter.nf_conntrack_tcp_timeout_time_wait=1 net.netfilter.nf_conntrack_log_invalid=255' < /dev/null
         note "namespaces a and b behind the host, and listeners"
         vm 'mkdir -p /run/cmtest && cat > /run/cmtest/fwnet2.sh' <<'FWNET2'
     #!/bin/sh
@@ -1281,7 +1283,7 @@ vm-check *args:
             't() { systemctl show -P $2TimestampMonotonic systemd-vmspawn@cmtest-$1; }; up=$(t ord1 ActiveEnter) && test $((up - $(t ord1 ExecMainStart))) -ge 20000000 && test "$(t ord2 ExecMainStart)" -ge "$up" && systemctl is-active systemd-vmspawn@cmtest-ord1 systemd-vmspawn@cmtest-ord2'
         cut
         host "the delay ends when cmtest-ord1 is off" \
-            'systemctl start --no-block machines.target && sleep 6 && test "$(systemctl show -P SubState systemd-vmspawn@cmtest-ord1)" = start-post && kill -9 $(machinectl show cmtest-ord1 -p Leader --value) && timeout 10 sh -c "while systemctl show -P Job machines.target | grep -q .; do sleep 0.5; done"'
+            'systemctl start --no-block machines.target && sleep 6 && test "$(systemctl show -P SubState systemd-vmspawn@cmtest-ord1)" = start-post && systemctl kill --kill-whom=main -s KILL systemd-vmspawn@cmtest-ord1 && timeout 10 sh -c "while systemctl show -P Job machines.target | grep -q .; do sleep 0.5; done"'
         host "by hand, cmtest-ord1 starts without the delay" \
             'u=systemd-vmspawn@cmtest-ord1; systemctl restart $u && test $(($(systemctl show -P ActiveEnterTimestampMonotonic $u) - $(systemctl show -P ExecMainStartTimestampMonotonic $u))) -lt 20000000'
         cut

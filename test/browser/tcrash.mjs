@@ -2,7 +2,7 @@
 // just vm-check makes it and cmtest-ord2, kills its QEMU, and mounts and unmounts /var/tmp/cmtest-used.img.
 // Steps (CMTEST_STEPS): on force used disk
 import { onHost, start, steps } from './lib.mjs';
-import { id, state } from './vmlib.mjs';
+import { flip, id, state } from './vmlib.mjs';
 const t = await start();
 const { f, shot } = t;
 const D = '#vm-add-disk-dialog'; const FIRST = 'cmtest-ord1'; const SECOND = 'cmtest-ord2'; const IMAGE = '/var/tmp/cmtest-used.img';
@@ -25,7 +25,7 @@ const refused = async (n, path, reason) => {
 await steps(t, 'crash', {
     on: async () => {
         await f.click(K + '-name');
-        await f.locator(K + '-restart-switch').click({ force: true });
+        await flip(f, K + '-restart-switch');
         await f.locator(K + '-restart-switch:checked').waitFor({ state: 'attached', timeout: 15000 });
         await shot('crash-on');
     },

@@ -96,8 +96,8 @@ function useHostImage() {
         return () => window.clearInterval(timer);
     }, [refresh]);
 
-    // the progress of an update, and the versions once it has ended
-    const running = job?.state == "running";
+    // the progress of an update, and the versions once it or an automatic one has ended
+    const running = job?.state == "running" || !!auto?.running;
     useEffect(() => {
         if (!running)
             return;
