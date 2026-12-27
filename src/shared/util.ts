@@ -20,3 +20,9 @@ export function errorMessage(ex: unknown): string {
  * the image becomes a part of that, which the server does not get to see.
  */
 export const addressToVerify = (url: string, verify: string): string => verify == "no" ? url : `${url}#${verify}`;
+
+/* A word for a shell, in quotes where it needs them */
+export const quoteForShell = (word: string): string => /^[\w@%+=:,./-]+$/.test(word) ? word : "'" + word.replace(/'/g, "'\\''") + "'";
+
+/* Commands that start with sudo, for a host that has only run0 */
+export const withRun0 = (command: string): string => command.replace(/(^|&& )sudo /g, "$1run0 ");

@@ -19,6 +19,7 @@ import { ListingTable, type ListingTableRowProps } from "cockpit-components-tabl
 import { superuser } from "superuser.js";
 
 import { type Device, deviceKind, readDevices, readHealth, readShares } from '../machinedApi/storage';
+import { Command } from '../shared/command';
 import { errorMessage } from '../shared/util';
 
 const _ = cockpit.gettext;
@@ -144,7 +145,7 @@ const StoragePage = ({ devices, health, failing, problem }: {
                     {failing.length > 0 &&
                         <Alert isInline variant="danger" id="storage-failing" title={failingText(failing.length)}>
                             <p>{_("Back up the data and replace the disk. For details, run:")}</p>
-                            {failing.map(name => <p key={name}><code>sudo smartctl -a /dev/{name}</code></p>)}
+                            {failing.map(name => <Command key={name}>{`sudo smartctl -a /dev/${name}`}</Command>)}
                         </Alert>}
                     <Card id="storage-list" className="ct-card">
                         <CardHeader>

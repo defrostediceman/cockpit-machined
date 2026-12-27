@@ -47,9 +47,8 @@ building it needs no network.
 - `systemd-sysext`, `systemd-confext` and `systemd-sysupdate`, as commands, for
   system extensions. They run in the user's administrative session: as a
   unit, SELinux keeps `systemd-pull` from the images.
-- `bootc` and `systemd-sysupdate` for the system image. Updates run in a
-  transient unit, so that they outlive the page. That of systemd-sysupdate
-  starts through `env`, which leaves it unconfined.
+- `bootc` and `systemd-sysupdate`, for the state of the system image. The page
+  shows the commands that change it, and runs none of them but a restart.
 - `lsblk` and `findmnt` for the storage page.
 - `nft` for the firewall. `cockpit-nftables-log`, a program of this repository,
   reads logged packets from the kernel (NFLOG) while the page is open.

@@ -204,116 +204,12 @@ export async function checkForUpdate(host: HostImage): Promise<Found> {
 }
 
 /*
- * Updating
+ * Changing the version
  */
 
-/* The update of bootc, and the one of systemd-sysupdate: a host can have both */
-export type Updater = "system-image" | "system-update";
-
-const jobDir = (updater: Updater) => `/run/cockpit-machined/${updater}`;
-const jobUnit = (updater: Updater) => `cockpit-machined-${updater}.service`;
-
-/* What bootc says about its progress is kept in a file, of which only the
- * last line matters: whoever opens the page meanwhile sees it as well.
- */
-export const UPDATE = `
-dir=$1
-mkdir -p -m 0700 "$dir" || exit
-rm -f "$dir/status" "$dir/progress"
-{
-    bootc upgrade --quiet --progress-fd 3 3>&1 >"$dir/log" 2>&1
-    echo $? > "$dir/status"
-} | while IFS= read -r line; do printf '%s\\n' "$line" > "$dir/progress"; done
-exit "$(cat "$dir/status")"
-`;
-
-/* systemd-sysupdate tells systemd about its progress instead */
-export const READ_JOB = `
-if systemctl -q is-active "$2"; then echo running; else cat "$1/status" 2>/dev/null || echo none; fi
-head -n 1 "$1/progress" 2>/dev/null || systemctl show -P StatusText "$2"
-echo
-tail -n 5 "$1/log" 2>/dev/null || :
-`;
-
-export interface Job {
-    state: "none" | "running" | "done" | "failed",
-    // what it is at, and how far in percent when that is known
-    task: string | null,
-    percent: number | null,
-    // the last lines that were printed
-    log: string,
-}
-
-export function parseJob(output: string): Job {
-    const [state, progress, ...rest] = output.split("\n");
-    let task = null;
-    let percent = null;
-    try {
-        const event = object(JSON.parse(progress));
-        task = text(event.task);
-        const [done, total] = event.type == "ProgressBytes" ? [event.bytes, event.bytesTotal] : [event.steps, event.stepsTotal];
-        if (typeof done == "number" && typeof total == "number" && total > 0)
-            percent = Math.min(100, Math.floor(done / total * 100));
-    } catch {
-        // nothing was said yet, it is being written just now, or it is from systemd-sysupdate
-        const complete = progress.match(/\((\d+)% complete\)/);
-        percent = complete && Number(complete[1]);
-    }
-    return {
-        state: state == "running" || state == "none" ? state : state == "0" ? "done" : "failed",
-        task,
-        percent,
-        log: rest.join("\n").trim(),
-    };
-}
-
-export async function readJob(updater: Updater = "system-image"): Promise<Job> {
-    return parseJob(await cockpit.spawn(["sh", "-c", READ_JOB, "sh", jobDir(updater), jobUnit(updater)], { err: "message", superuser: "require" }));
-}
-
-/* Run a script, which gets the directory for what it says as its first
- * argument.  "shell" is what systemd-run starts it with, after its options.
- * This returns once that has begun; it goes on when the page is closed.
- */
-export async function startJob(updater: Updater, shell: string[], script: string, ...args: string[]): Promise<void> {
-    try {
-        await cockpit.spawn(["systemd-run", "--system", "--quiet", "--collect", "--service-type=exec", "--expand-environment=no",
-            "--unit=" + jobUnit(updater), "--description=Update of the system image", ...shell, "-c", script, "sh", jobDir(updater), ...args],
-                            { err: "message", superuser: "require" });
-    } catch (ex) {
-        // someone else has started it, which the page shows next
-        if (!/already loaded/.test((ex as Error).message))
-            throw ex;
-    }
-}
-
-/* Download the newer image and have the next boot start it */
-export const startUpdate = (): Promise<void> => startJob("system-image", ["--", "/bin/sh"], UPDATE);
-
-/* Until the restart nothing of an update is in use, so it can stop anywhere */
-export async function cancelUpdate(updater: Updater = "system-image"): Promise<void> {
-    try {
-        await cockpit.spawn(["systemctl", "stop", jobUnit(updater)], { err: "message", superuser: "require" });
-    } catch (ex) {
-        throw /not loaded/.test((ex as Error).message) ? new Error(_("The update had already finished.")) : ex;
-    }
-    await forgetUpdate(updater);
-}
-
-export async function forgetUpdate(updater: Updater = "system-image"): Promise<void> {
-    await cockpit.spawn(["rm", "-rf", "--", jobDir(updater)], { err: "message", superuser: "require" });
-}
-
-/* Have the next boot start the previous version, or no longer when that was
- * so already: bootc has one command for both.  What the page shows can be out
- * of date, and the command would then do the opposite.
- */
-export async function setRollback(queued: boolean): Promise<void> {
-    if ((await readHostImage()).rollbackQueued != queued)
-        await cockpit.spawn(["bootc", "rollback"], { err: "message", superuser: "require" });
-    // it discards an update that waited, so what that one said no longer holds
-    await forgetUpdate();
-}
+/* The page shows these instead of running them.  The second one also takes a rollback back. */
+export const UPDATE_COMMAND = "sudo bootc upgrade";
+export const ROLLBACK_COMMAND = "sudo bootc rollback";
 
 export async function reboot(): Promise<void> {
     await cockpit.spawn(["systemctl", "reboot"], { err: "message", superuser: "require" });
@@ -343,6 +239,8 @@ export interface AutoUpdate {
     restarts: boolean | null,
     // in ms
     next: number | null,
+    // its file is part of the image
+    maskable: boolean,
 }
 
 /* The stock service runs "bootc upgrade --apply", which restarts the host.
@@ -371,12 +269,13 @@ export function parseAutoUpdate(timer: string, service: string, timers: string):
         running: s.ActiveState == "activating" || s.ActiveState == "active",
         restarts: restartsHost(s.ExecStart ?? ""),
         next: t.ActiveState == "active" && next > 0 ? next / 1000 : null,
+        maskable: (t.FragmentPath ?? "").startsWith("/usr/"),
     };
 }
 
 export async function readAutoUpdate(): Promise<AutoUpdate> {
     const [timer, service, timers] = await Promise.all([
-        ["systemctl", "show", "--property=LoadState,ActiveState,UnitFileState", TIMER],
+        ["systemctl", "show", "--property=LoadState,ActiveState,UnitFileState,FragmentPath", TIMER],
         ["systemctl", "show", "--property=ActiveState,ExecStart", SERVICE],
         ["systemctl", "list-timers", "--all", "--output=json", TIMER],
     ].map(argv => cockpit.spawn(argv, { err: "message" })));
@@ -384,34 +283,12 @@ export async function readAutoUpdate(): Promise<AutoUpdate> {
 }
 
 /* An image can turn the timer on from /usr, which "disable" does not change:
- * it would be back after the next boot.  Then it takes a mask.  The timer is
- * stopped first, as a masked one that runs ends up as failed.
+ * then it takes a mask.  That does not work for a unit that is in /etc.  The
+ * timer is stopped first, as a masked one that runs ends up as failed.
  */
-export const AUTO_OFF = `
-set -eu
-systemctl stop "$1"
-systemctl --quiet disable "$1"
-[ -z "$(systemctl show -P WantedBy "$1")" ] || systemctl --quiet mask "$1"
-`;
-
-export const NOT_WAITING = 95;
-
-export const AUTO_ON = `
-set -eu
-systemctl --quiet unmask "$1"
-systemctl --quiet enable --now "$1"
-if ! systemctl -q is-active "$1"; then
-    systemctl --quiet disable "$1"
-    exit ${NOT_WAITING}
-fi
-`;
-
-export async function setAutoUpdate(on: boolean): Promise<void> {
-    try {
-        await cockpit.spawn(["sh", "-c", on ? AUTO_ON : AUTO_OFF, "sh", TIMER], { err: "message", superuser: "require" });
-    } catch (ex) {
-        if ((ex as cockpit.ProcessError).exit_status == NOT_WAITING)
-            throw new Error(cockpit.format(_("$0 does not start on this host, as its conditions are not met"), TIMER));
-        throw ex;
-    }
-}
+export const autoUpdateCommand = (auto: AutoUpdate): string =>
+    !auto.enabled
+        ? `sudo systemctl unmask ${TIMER} && sudo systemctl enable --now ${TIMER}`
+        : auto.maskable
+            ? `sudo systemctl stop ${TIMER} && sudo systemctl mask ${TIMER}`
+            : `sudo systemctl disable --now ${TIMER}`;

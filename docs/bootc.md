@@ -3,8 +3,10 @@
 The "System image" page is for hosts that boot a container image with
 [bootc](https://bootc-dev.github.io/bootc/), and for those that
 [systemd-sysupdate updates](#systemd-sysupdate). On a bootc host it shows which version runs,
-updates to a newer one, rolls back to the previous one, and lists what in
-`/etc` differs from the image. It also shows which file systems are transient.
+checks for a newer one, and lists what in `/etc` differs from the image. It
+also shows which file systems are transient. For an update, a rollback and
+automatic updates it shows the command to run in a terminal, with `run0` where
+the host has no `sudo`.
 Other hosts do not show the page. It works with
 OSTree and with the composefs backend, and needs administrative access, as
 `bootc status` and `systemd-sysupdate` do.
@@ -16,18 +18,20 @@ restart, **Booted** is running, and **Rollback** is the one before.
 
 1. **Check for updates** compares the image in the registry with the versions
    on the host.
-2. **Download update** runs `bootc upgrade`. It goes on when the page is
-   closed, and can be cancelled. The new version is staged, and the running
-   system does not change.
+2. `sudo bootc upgrade` downloads the update. The new version is staged, and
+   the running system does not change.
 3. **Restart** starts the staged version. Any other restart does as well.
+
+With OSTree, `bootc status` waits until a running update has ended. The page
+shows the versions as they were until then.
 
 `bootc upgrade --check` is not used for the check, because on composefs it can
 carry out an update that was partly downloaded before.
 
 ## Roll back
 
-**Roll back** selects the rollback version for the next restart. **Keep booted
-version** takes that back.
+`sudo bootc rollback` selects the rollback version for the next restart. The
+same command takes that back, and the page says which of the two it does.
 
 - A staged version is discarded, as `bootc rollback` does.
 - Every version has its own `/etc`. Changes made since the rollback version ran
@@ -87,13 +91,15 @@ to them that was not applied.
 
 ## Automatic updates
 
-The switch controls `bootc-fetch-apply-updates.timer`. The stock service
-restarts the host without asking once it has installed an update. If the host
-has replaced its command, the page says what it knows about it.
+The page shows the state of `bootc-fetch-apply-updates.timer`, and the command
+that turns it on or off. The stock service restarts the host without asking
+once it has installed an update. If the host has replaced its command, the page
+says what it knows about it.
 
-- An image can turn the timer on from `/usr`. Turning it off then masks it.
+- An image can turn the timer on from `/usr`. A timer of the image is therefore
+  masked to turn it off.
 - Stock bootc skips the timer on composefs, as it waits for
-  `/run/ostree-booted`. The page reports that instead of leaving it turned on.
+  `/run/ostree-booted`. The page then says that it is turned on, but not running.
 - The setting is in `/etc`, so it belongs to one version. If a configuration
   extension sets up the timer, a change made here takes precedence over it.
 
@@ -114,16 +120,15 @@ on the page [Extensions](sysext.md).
 | Incomplete | A part is missing, as after an update that failed or was cancelled |
 | Did not start | The boot loader has used up its tries, where the definitions count them |
 
-- **Install update** downloads and installs the newest version. It goes on when
-  the page is closed, and can be cancelled. The next update removes what a
-  cancelled or failed one left.
+- When there is a newer version, the page shows the command that installs it. If
+  a cancelled or failed update left something, the command removes that first.
 - To make room, systemd-sysupdate deletes the oldest version first, and it is
   gone even when the update fails. The definitions protect the booted version
-  only with `ProtectVersion=%A`. Without it, the page refuses an update when the
+  only with `ProtectVersion=%A`. Without it, the page shows no command when the
   booted version is the oldest of several.
 - Without `IMAGE_VERSION` the page cannot tell whether a restart is needed, and
   says so.
-- While `systemd-sysupdate-update.service` runs, the page starts nothing. It
+- While `systemd-sysupdate-update.service` runs, the page shows no command. It
   does not notice an update that `updatectl` or a terminal started.
 - It uses the command and not `updatectl`: that has systemd-sysupdated download,
   and Fedora's SELinux policy keeps `systemd-pull` from the disks there.

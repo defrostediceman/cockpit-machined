@@ -1,8 +1,8 @@
 // The page for system extensions: the cmtest-* extensions that just vm-check puts on the host.
-// Steps (CMTEST_STEPS): look off on boot merge remove check update refuse add, and with a configuration extension,
+// Steps (CMTEST_STEPS): look off on boot run0 merge remove check update add, and with a configuration extension,
 // by themselves, conffiles confback confdir
 // What the host has after them is checked from the host, by just vm-check.
-import { start, steps } from './lib.mjs';
+import { onHost, runShown, start, steps } from './lib.mjs';
 const t = await start('extensions');
 const { f } = t;
 await f.locator('#extensions-list').waitFor({ timeout: 20000 });
@@ -10,13 +10,16 @@ const row = n => f.locator(`tbody:has(tr[data-row-name="${n}"])`);
 const state = async (n, text) => { await row(n).locator('.pf-v6-c-label', { hasText: text }).waitFor({ timeout: 20000 }); return n + ': ' + text };
 const gone = l => l.waitFor({ state: 'detached', timeout: 60000 });
 const shot = name => t.shot('ext-' + name);
-const off = async (n, duration) => {
-    await f.click(`#extensions-sysext-${n}-off`);
-    await f.check(`#extensions-off-dialog-${duration}`);
-    await shot('off');
-    await f.click('#extensions-off-dialog-apply');
-    await gone(f.locator('#extensions-off-dialog'));
-    return await state(n, 'Off');
+const commands = async n => {
+    if (await row(n).getByRole('tab', { name: 'Commands' }).count() == 0)
+        await row(n).locator('.pf-v6-c-table__toggle button').first().click();
+    await row(n).getByRole('tab', { name: 'Commands' }).click();
+    return label => row(n).locator('.extensions-commands .pf-v6-c-description-list__group', { has: f.getByText(label, { exact: true }) });
+};
+const run = async (n, label) => {
+    const command = (await commands(n))(label);
+    await shot(label.replaceAll(' ', '-').toLowerCase());
+    return await runShown(f, command);
 };
 const file = path => f.locator(`tr[data-file="/etc/cmtest/${path}"]`);
 const openFiles = async () => {
@@ -29,10 +32,12 @@ const openFiles = async () => {
 };
 const back = async path => {
     await file(path).locator('.extensions-file-restore').click();
-    await f.locator('#extensions-restore-dialog-apply:not([disabled])').waitFor({ timeout: 20000 });
+    const command = f.locator('#extensions-restore-dialog-command');
+    await command.waitFor({ timeout: 20000 });
     await shot('restore');
     const text = await f.locator('#extensions-restore-dialog').innerText();
-    await f.click('#extensions-restore-dialog-apply');
+    await runShown(f, f.locator('#extensions-restore-dialog'));
+    await f.locator('#extensions-restore-dialog footer').getByRole('button', { name: 'Close' }).click();
     await gone(f.locator('#extensions-restore-dialog'));
     return text;
 };
@@ -45,11 +50,25 @@ await steps(t, 'ext', {
         await shot('look');
         return (await f.locator('#extensions-list tbody tr').first().innerText());
     },
-    off: () => off('cmtest-good', 'permanent'),
-    boot: () => off('cmtest-good', 'boot'),
-    on: async () => {
-        await f.click('#extensions-sysext-cmtest-good-on');
-        return await state('cmtest-good', 'Merged');
+    off: async () => { const c = await run('cmtest-good', 'Turn off permanently'); await state('cmtest-good', 'Off'); return c },
+    boot: async () => { const c = await run('cmtest-good', 'Turn off until the next boot'); await state('cmtest-good', 'Off'); return c },
+    on: async () => { const c = await run('cmtest-good', 'Turn on'); await state('cmtest-good', 'Merged'); return c },
+    // on a host without sudo, which is how this page got to be root already
+    run0: async () => {
+        await onHost(f, ['mount', '--bind', '/dev/null', '/usr/bin/sudo']);
+        try {
+            await f.evaluate(() => { setTimeout(() => window.location.reload(), 100) });
+            await t.page.waitForTimeout(3000);
+            const commands = [await run('cmtest-good', 'Turn off permanently')];
+            await state('cmtest-good', 'Off');
+            commands.push(await run('cmtest-good', 'Turn on'));
+            await state('cmtest-good', 'Merged');
+            if (!commands.every(c => /^run0 .* && run0 /.test(c)))
+                throw new Error('not with run0: ' + commands.join(' and '));
+            return commands.join(' and ');
+        } finally {
+            await onHost(f, ['umount', '/usr/bin/sudo']);
+        }
     },
     // one that was put there behind the back of the page
     merge: async () => {
@@ -60,12 +79,12 @@ await steps(t, 'ext', {
         return await state('cmtest-late', 'Merged');
     },
     remove: async () => {
-        await f.click('#extensions-sysext-cmtest-late-actions');
-        await f.getByRole('menuitem', { name: 'Remove' }).click();
-        await shot('remove');
-        await f.click('#extensions-remove-dialog-apply');
-        await gone(f.locator('#extensions-remove-dialog'));
+        const command = await run('cmtest-late', 'Remove');
         await gone(row('cmtest-late'));
+        // an update would bring this one back
+        if (await (await commands('cmtest-up'))('Remove').count())
+            throw new Error('a command to remove what a component keeps');
+        return command;
     },
     check: async () => {
         await f.click('#extensions-check');
@@ -79,23 +98,17 @@ await steps(t, 'ext', {
         await gone(f.locator('#extensions-sysext-cmtest-up-update'));
         return await state('cmtest-up', 'Merged');
     },
-    // nothing is kept of what cannot be checked
-    refuse: async () => {
-        await f.click('#extensions-add');
-        await f.fill('#extensions-add-dialog-url', 'http://127.0.0.1:8099/cmtest-web-1.0.raw');
-        const name = await f.inputValue('#extensions-add-dialog-name');
-        await f.click('#extensions-add-dialog-apply');
-        await f.locator('#extensions-add-dialog .pf-v6-c-alert.pf-m-danger').waitFor({ timeout: 60000 });
-        await shot('refuse');
-        return name + ': ' + await f.locator('#extensions-add-dialog .pf-v6-c-alert.pf-m-danger').innerText();
-    },
+    // as the page says, with an address and a name put in; the test server has no signature
     add: async () => {
-        await f.click('#extensions-add');
-        await f.fill('#extensions-add-dialog-url', 'http://127.0.0.1:8099/cmtest-web-1.0.raw');
-        await f.selectOption('#extensions-add-dialog-verify', 'checksum');
-        await f.click('#extensions-add-dialog-apply');
-        await gone(f.locator('#extensions-add-dialog'));
-        return await state('cmtest-web', 'Merged');
+        const shown = (await f.locator('#extensions-add .pf-v6-c-clipboard-copy__text').innerText()).trim();
+        const command = shown.replace('URL NAME', 'http://127.0.0.1:8099/cmtest-web-1.0.raw cmtest-web');
+        const refused = await onHost(f, ['sh', '-c', command]);
+        if (refused.ok)
+            throw new Error('an image without a signature was taken');
+        if (!(await onHost(f, ['sh', '-c', command.replace('--verify=signature', '--verify=checksum')])).ok)
+            throw new Error('an image with a checksum was not taken');
+        await state('cmtest-web', 'Merged');
+        return refused.out;
     },
     // which files of a configuration extension are in use
     conffiles: async () => {
@@ -128,4 +141,4 @@ await steps(t, 'ext', {
         await f.locator('tr[data-file="/etc/cmtest/gone/two"][data-state="used"]').waitFor({ timeout: 30000 });
         return 'both files are back';
     },
-}, 'look off on boot on merge remove check update refuse add');
+}, 'look off on boot on merge remove check update add');

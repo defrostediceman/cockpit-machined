@@ -12,10 +12,7 @@
 
 import cockpit from 'cockpit';
 
-import { startJob } from './bootc';
 import { SYSUPDATE, checkNew, parseRelease, sysupdate } from './extensions';
-
-const _ = cockpit.gettext;
 
 export interface SystemVersion {
     version: string,
@@ -91,28 +88,14 @@ export async function readSystem(): Promise<System> {
 
 export const checkForNewSystem = (): Promise<string | null> => checkNew(null);
 
-/* It refuses to update for as long as there is a part of a version */
-export const UPDATE = `
-dir=$1
-mkdir -p -m 0700 "$dir" || exit
-rm -f "$dir/status"
-{ { [ "$2" != partial ] || ${SYSUPDATE} vacuum; } && ${SYSUPDATE} update; } >"$dir/log" 2>&1
-echo $? > "$dir/status"
-exit "$(cat "$dir/status")"
-`;
-
-/* In a shell that systemd starts directly, SELinux keeps systemd-pull from
- * the disks.  One that "env" starts is not confined.
+/* How to install the newest version; null when that could delete the version
+ * that runs: it makes room by deleting the oldest one, whichever that is.
+ * It refuses to update for as long as there is a part of a version.
  */
-export async function startSystemUpdate(): Promise<void> {
-    const { versions, automatic } = await readSystem();
-    if (automatic)
-        throw new Error(_("An automatic update is running"));
-    // it deletes the oldest version to make room, also when that is the one that runs
+export function updateCommand({ versions }: System): string | null {
     const complete = versions.filter(v => !v.partial && v.state != "downloaded");
     const oldest = complete[complete.length - 1];
     if (complete.length > 1 && oldest.state == "booted" && !oldest.kept)
-        throw new Error(_("The update could delete the version that runs, as the definitions do not protect it."));
-    await startJob("system-update", ["--property=NotifyAccess=all", "--", "/usr/bin/env", "sh"], UPDATE,
-                   versions.some(v => v.partial) ? "partial" : "");
+        return null;
+    return [...versions.some(v => v.partial) ? ["vacuum"] : [], "update"].map(verb => `sudo ${SYSUPDATE} ${verb}`).join(" && ");
 }

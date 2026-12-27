@@ -294,7 +294,6 @@ vm-check *args:
     networkctl reload
     systemctl stop 'cmtest-*' 2>/dev/null
     for p in /usr/bin/bootc /usr/bin/skopeo /sysroot/ostree/deploy /usr/lib/os-release; do ! findmnt -n $p >/dev/null || umount $p; done
-    systemctl stop cockpit-machined-system-update.service 2>/dev/null
     if [ -d /var/tmp/cmtest-sysupdate ]; then
         rm -f /etc/sysupdate.d/cmtest-*.transfer
         rmdir /etc/sysupdate.d 2>/dev/null
@@ -304,7 +303,7 @@ vm-check *args:
     ! mountpoint -q /var/tmp/cmtest-storage/at || umount -l /var/tmp/cmtest-storage/at
     rm -f /usr/local/bin/smartctl
     losetup -j /var/tmp/cmtest-storage/idle.raw 2>/dev/null | cut -d: -f1 | while read -r loop; do losetup -d "$loop"; done
-    rm -rf /run/cockpit-machined/system-image /run/cockpit-machined/system-update /etc/cmtest /etc/ssh/ssh_host_cmtest_key
+    rm -rf /etc/cmtest /etc/ssh/ssh_host_cmtest_key
     rm -rf /etc/systemd/system/cmtest-* /etc/systemd/system/systemd-timedated.service.d/cmtest.conf
     rmdir /etc/systemd/system/systemd-timedated.service.d 2>/dev/null
     if ls -d /var/lib/confexts/cmtest-* >/dev/null 2>&1 || systemd-confext status --json=short | grep -q cmtest-; then
@@ -1422,7 +1421,7 @@ vm-check *args:
         host "it is off for good, and its image is still there" 'test -d /etc/extensions/cmtest-good && test -d /var/lib/extensions/cmtest-good'
         page text.mjs "on boot"
         host "it is off until the next boot" 'test ! -e /etc/extensions/cmtest-good && test -d /run/extensions/cmtest-good && test ! -e /usr/share/cmtest/cmtest-good'
-        page text.mjs on
+        page text.mjs "on run0"
         merged "and on again" cmtest-good good
         absent "with no mask left" "/etc/extensions/cmtest-good /run/extensions/cmtest-good"
 
@@ -1436,8 +1435,6 @@ vm-check *args:
         merged "a check changes nothing" cmtest-up 1
         page text.mjs update
         merged "the update is merged" cmtest-up 2
-        page text.mjs refuse
-        absent "nothing is kept of a download without a signature" "/var/lib/extensions/cmtest-web* /usr/share/cmtest/cmtest-web"
         page text.mjs add
         merged "a download with a checksum is merged" cmtest-web web
         web
@@ -1468,7 +1465,7 @@ vm-check *args:
         soon "cmtest-cx0 uses the file of the extension" 'networkctl status cmtest-cx0 | grep -q /etc/systemd/network/30-cmtest-cx.network'
         page text.mjs "conffiles confback"
         host "the file of the extension is back, and the others are as they were" \
-            'grep -qx "shipped changed" /etc/cmtest/changed && ! ls /var/lib/extensions.mutable/etc/cmtest/changed 2>/dev/null && ! ls /etc/cmtest/deleted 2>/dev/null && ! ls /etc/cmtest/gone 2>/dev/null'
+            'grep -qx "shipped changed" /etc/cmtest/changed && ! ls /var/lib/extensions.mutable/etc/cmtest/changed 2>/dev/null && ! ls /etc/cmtest/deleted 2>/dev/null && ! ls /etc/cmtest/gone 2>/dev/null && grep -qx "local changed" /root/changed && rm /root/changed'
         page text.mjs confdir
         host "a deleted directory is back as a whole" 'grep -qx "shipped gone/one" /etc/cmtest/gone/one && grep -qx "shipped gone/two" /etc/cmtest/gone/two'
         absent "nothing is left of the work" "/var/lib/extensions.mutable/.cockpit-machined* /run/cockpit-machined-diff*"
@@ -1530,7 +1527,6 @@ vm-check *args:
     cat > $d/bootc <<'STUB'
     #!/bin/bash
     d=/var/tmp/cmtest-sysimage
-    [ ! -e $d/locks ] || { exec 9>$d/lock; flock 9; }
     entry() { echo '{"downloadOnly":false,"pinned":false,"ostree":{"stateroot":"cmtest","checksum":"v'$1'","deploySerial":0},"image":{"architecture":"amd64","version":"'$1'.0","timestamp":"2026-12-0'$1'T10:00:00Z","imageDigest":"sha256:'$(sha256sum < $d/manifest-$1 | cut -d' ' -f1)'","image":{"image":"registry.example.org/os:45","transport":"registry"}}}'; }
     case "$1" in
     status)
@@ -1541,9 +1537,6 @@ vm-check *args:
         echo '{"status":{"booted":'$(entry $(cat $d/booted))',"staged":'$staged',"rollback":'$rollback',"rollbackQueued":'$queued'}}' ;;
     rollback) rm -f $d/staged; if [ -e $d/queued ]; then rm $d/queued; else touch $d/queued; fi ;;
     upgrade)
-        [ ! -e $d/same ] || { echo "No changes in: docker://registry.example.org/os:45"; exit; }
-        [ ! -e $d/full ] || { echo "error: no space left on device" >&2; exit 1; }
-        for i in $(seq 10); do echo '{"type":"ProgressBytes","task":"pulling","bytes":'$i',"bytesTotal":10}' >&3; sleep 0.7; done
         cp $d/latest $d/staged ;;
     esac
     STUB
@@ -1576,15 +1569,8 @@ vm-check *args:
         page tsysimage.mjs "look fs etc current"
         vm 'touch /var/tmp/cmtest-sysimage/offline'
         page tsysimage.mjs error
-        vm 'rm /var/tmp/cmtest-sysimage/offline; echo 3 > /var/tmp/cmtest-sysimage/latest; touch /var/tmp/cmtest-sysimage/full'
-        page tsysimage.mjs failed
-        vm 'mv /var/tmp/cmtest-sysimage/full /var/tmp/cmtest-sysimage/same'
-        page tsysimage.mjs nochange
-        vm 'rm /var/tmp/cmtest-sysimage/same'
-        vm 'touch /var/tmp/cmtest-sysimage/locks'
-        page tsysimage.mjs "cancel during"
-        vm 'cd /var/tmp/cmtest-sysimage && rm locks staged'
-        page tsysimage.mjs "cancel update etcnext restart rollback stay"
+        vm 'rm /var/tmp/cmtest-sysimage/offline; echo 3 > /var/tmp/cmtest-sysimage/latest'
+        page tsysimage.mjs "update etcnext restart rollback stay"
         vm 'echo 3 > /var/tmp/cmtest-sysimage/rollback'
         page tsysimage.mjs previous
         page tsysimage.mjs auto
@@ -1617,29 +1603,17 @@ vm-check *args:
     { grep -v ^IMAGE_VERSION= /usr/lib/os-release; echo IMAGE_VERSION=1; } > $d/os-release
     chcon --reference=/usr/lib/os-release $d/os-release
     mount --bind $d/os-release /usr/lib/os-release
-    cat > $d/slow.py <<'PY'
-    import http.server, os, time
-    class Slow(http.server.SimpleHTTPRequestHandler):
-        def copyfile(self, source, output):
-            while data := source.read(200000):
-                output.write(data)
-                time.sleep(0.6)
-    os.chdir("/var/tmp/cmtest-sysupdate/src")
-    http.server.ThreadingHTTPServer(("127.0.0.1", 8098), Slow).serve_forever()
-    PY
-    systemd-run --quiet --collect --unit=cmtest-sysupdate-www python3 $d/slow.py
+    systemd-run --quiet --collect --unit=cmtest-sysupdate-www python3 -m http.server -b 127.0.0.1 -d $d/src 8098
     EOF
         d=/var/tmp/cmtest-sysupdate
         page tsysupdate.mjs "look current"
         vm "sh $d/publish 2; mv $d/src/SHA256SUMS $d/away" < /dev/null
         page tsysupdate.mjs error
         vm "mv $d/away $d/src/SHA256SUMS" < /dev/null
-        page tsysupdate.mjs cancel
-        host "the version that runs is as it was" "cmp -n 3145728 -i 1048576:0 $d/disk.img $d/all/os_1.raw"
         page tsysupdate.mjs "update restart"
         host "the new version is in the other partition, and has its file" "cmp -n 3145728 -i 9437184:0 $d/disk.img $d/all/os_2.raw && sfdisk --part-label $d/disk.img 2 | grep -qx os_2 && test -e $d/boot/os_2+3-0.efi"
         vm "sh $d/publish 3; echo broken >> $d/src/os_3.raw" < /dev/null
-        page tsysupdate.mjs failed
+        host "an update that fails says so" "! /usr/lib/systemd/systemd-sysupdate update"
         host "a failed update leaves the version that runs alone" "cmp -n 3145728 -i 1048576:0 $d/disk.img $d/all/os_1.raw"
         vm "sh $d/publish 3" < /dev/null
         page tsysupdate.mjs again

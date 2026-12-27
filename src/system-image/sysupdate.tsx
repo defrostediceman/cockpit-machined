@@ -17,13 +17,16 @@ import { Stack } from "@patternfly/react-core/dist/esm/layouts/Stack";
 import { ListingTable } from "cockpit-components-table.jsx";
 import { useDialogs } from 'dialogs.jsx';
 
-import { type Job, cancelUpdate, forgetUpdate, readJob, reboot } from '../machinedApi/bootc';
-import { type System, type SystemVersion, checkForNewSystem, readSystem, startSystemUpdate } from '../machinedApi/sysupdate';
+import { reboot } from '../machinedApi/bootc';
+import { type System, type SystemVersion, checkForNewSystem, readSystem, updateCommand } from '../machinedApi/sysupdate';
+import { Command } from '../shared/command';
+import { useRefresh } from '../shared/refresh';
 import { errorMessage } from '../shared/util';
 import { RestartDialog } from './dialogs';
-import { JOB_INTERVAL, REFRESH_INTERVAL, UpdateProgress } from './progress';
 
 const _ = cockpit.gettext;
+
+export const REFRESH_INTERVAL = 30000;
 
 const StateLabel = ({ state }: { state: SystemVersion["state"] }) => {
     switch (state) {
@@ -38,25 +41,19 @@ const StateLabel = ({ state }: { state: SystemVersion["state"] }) => {
 export const SysupdateCard = () => {
     const Dialogs = useDialogs();
     const [system, setSystem] = useState<System | null>(null);
-    const [job, setJob] = useState<Job | null>(null);
     const [problem, setProblem] = useState<string | null>(null);
     // null when there is none, undefined when nobody has asked
     const [available, setAvailable] = useState<string | null | undefined>(undefined);
-    const [busy, setBusy] = useState<string | null>(null);
-    const [error, setError] = useState<{ title: string, detail: string } | null>(null);
+    const [checking, setChecking] = useState(false);
+    const [error, setError] = useState<string | null>(null);
     const turn = useRef(0);
-
-    const updating = job?.state == "running";
 
     const refresh = useCallback(async () => {
         const mine = ++turn.current;
         try {
-            // in this order, so that an update that has ended is in what is read next
-            const newJob = await readJob("system-update");
             const newSystem = await readSystem();
             if (mine != turn.current)
                 return;
-            setJob(newJob);
             setSystem(newSystem);
             setProblem(null);
         } catch (ex) {
@@ -65,40 +62,25 @@ export const SysupdateCard = () => {
         }
     }, []);
 
-    useEffect(() => {
-        refresh();
-        const timer = window.setInterval(() => { if (!cockpit.hidden) refresh(); }, REFRESH_INTERVAL);
-        return () => window.clearInterval(timer);
-    }, [refresh]);
-
-    // the progress of an update, and the versions once it has ended
-    useEffect(() => {
-        if (!updating)
-            return;
-        const timer = window.setInterval(() => readJob("system-update").then(
-            now => { if (now.state == "running") setJob(now); else refresh(); },
-            ex => setProblem(errorMessage(ex))), JOB_INTERVAL);
-        return () => window.clearInterval(timer);
-    }, [updating, refresh]);
+    useRefresh(refresh, REFRESH_INTERVAL);
 
     // what the server was asked for no longer holds once the versions are others
     const versions = system?.versions.map(v => v.version + v.state).join(" ");
     useEffect(() => setAvailable(undefined), [versions]);
 
-    const run = async (name: string, title: string, action: () => Promise<void>) => {
-        setBusy(name);
+    const onCheck = async () => {
+        setChecking(true);
         setError(null);
         try {
-            await action();
+            setAvailable(await checkForNewSystem());
         } catch (ex) {
-            setError({ title, detail: errorMessage(ex) });
+            setError(errorMessage(ex));
         }
-        await refresh();
-        setBusy(null);
+        setChecking(false);
     };
 
-    const forget = () => run("forget", _("The message could not be removed"), () => forgetUpdate("system-update"));
-    const locked = !system || updating || !!busy || system.automatic;
+    const locked = !system || checking || system.automatic;
+    const update = system && updateCommand(system);
     const next = system?.next;
 
     return (
@@ -106,15 +88,9 @@ export const SysupdateCard = () => {
             <CardHeader actions={{
                 actions: (
                     <Flex>
-                        <Button variant="secondary" id="sysupdate-check" isDisabled={locked} isLoading={busy == "check"}
-                                onClick={() => run("check", _("The check for updates failed"), async () => setAvailable(await checkForNewSystem()))}>
+                        <Button variant="secondary" id="sysupdate-check" isDisabled={locked} isLoading={checking} onClick={onCheck}>
                             {_("Check for updates")}
                         </Button>
-                        {available &&
-                            <Button variant={next ? "secondary" : "primary"} id="sysupdate-update" isDisabled={locked} isLoading={busy == "update"}
-                                    onClick={() => run("update", _("The update could not be started"), startSystemUpdate)}>
-                                {_("Install update")}
-                            </Button>}
                         {next &&
                             <Button variant="primary" id="sysupdate-restart" isDisabled={locked}
                                     onClick={() => Dialogs.show(
@@ -135,36 +111,24 @@ export const SysupdateCard = () => {
                             <span className="system-image-log">{problem}</span>
                         </Alert>}
                     {error &&
-                        <Alert isInline variant="danger" id="sysupdate-error" title={error.title}
+                        <Alert isInline variant="danger" id="sysupdate-error" title={_("The check for updates failed")}
                                actionClose={<AlertActionCloseButton onClose={() => setError(null)} />}>
-                            <span className="system-image-log">{error.detail}</span>
-                        </Alert>}
-                    {job?.state == "failed" &&
-                        <Alert isInline variant="danger" id="sysupdate-failed" title={_("The last update failed")}
-                               actionClose={<AlertActionCloseButton onClose={forget} />}>
-                            <span className="system-image-log">{job.log}</span>
-                        </Alert>}
-                    {job?.state == "done" && system?.booted && !next &&
-                        <Alert isInline variant="info" id="sysupdate-no-update" title={_("No newer version was installed")}
-                               actionClose={<AlertActionCloseButton onClose={forget} />}>
-                            <span className="system-image-log">{job.log}</span>
+                            <span className="system-image-log">{error}</span>
                         </Alert>}
                     {system && !system.booted &&
                         <Alert isInline variant="warning" id="sysupdate-unknown" title={_("The version that runs is not known")}>
                             {_("IMAGE_VERSION is missing from /etc/os-release. After an update, restart the host to use the new version.")}
                         </Alert>}
                     {system?.automatic && <Alert isInline variant="info" id="sysupdate-automatic" title={_("An automatic update is running")} />}
-                    {updating
-                        ? <UpdateProgress id="sysupdate-progress" job={job}>
-                            <Button variant="secondary" id="sysupdate-cancel" isDisabled={!!busy} isLoading={busy == "cancel"}
-                                    onClick={() => run("cancel", _("The update could not be cancelled"), () => cancelUpdate("system-update"))}>
-                                {_("Cancel")}
-                            </Button>
-                        </UpdateProgress>
-                        : available !== undefined &&
-                            <Alert isInline variant={available ? "info" : "success"} id="sysupdate-found"
-                                   title={available ? cockpit.format(_("Version $0 is available"), available) : _("There is no newer version")} />}
-                    {next && !updating &&
+                    {available === null && <Alert isInline variant="success" id="sysupdate-found" title={_("There is no newer version")} />}
+                    {available && !system?.automatic &&
+                        <Alert isInline variant={update ? "info" : "warning"} id="sysupdate-found"
+                               title={cockpit.format(_("Version $0 is available"), available)}>
+                            {update
+                                ? <>{_("Run this command on the host to install it:")}<Command>{update}</Command></>
+                                : _("An update could delete the version that runs, as the definitions do not protect it. Add ProtectVersion=%A to them first.")}
+                        </Alert>}
+                    {next &&
                         <Alert isInline variant="info" id="sysupdate-next"
                                title={cockpit.format(_("Version $0 is installed and is used after a restart"), next)} />}
                     {system &&

@@ -20,9 +20,9 @@ not instead of it.
 - **Networking**: bridges, bonds, VLANs, addresses, routes and DNS, with
   systemd-networkd or NetworkManager, and an automatic undo if a change cuts
   you off.
-- **Extensions**: sysext and confext images, turned on and off, updated with
-  systemd-sysupdate, added and removed. Shows their files, and which of those
-  in `/etc` the host has changed.
+- **Extensions**: sysext and confext images, with their state and files, and
+  which of those in `/etc` the host has changed. Updates them with
+  systemd-sysupdate, and shows the commands to add, remove and turn them off.
 - **Backups**: encrypted backups of virtual machines and containers with
   restic, on a schedule, also while they run, and their restore. Sends a
   notification when a backup or a system update fails.
@@ -31,10 +31,10 @@ not instead of it.
 - **Storage**: disks, partitions, RAID, LUKS and LVM as a tree, with what is on
   them, where it is mounted and how full it is. It only reads, and leaves the
   place to cockpit-storaged where that is installed.
-- **System image**: on bootc hosts, check for a newer image, download it,
-  restart into it and roll back, with OSTree or composefs. Lists what in `/etc`
-  differs from the image, and which changes of the image were not applied. Also
-  updates A/B images with systemd-sysupdate.
+- **System image**: on bootc hosts, the versions and whether there is a newer
+  one, with OSTree or composefs. Lists what in `/etc` differs from the image, and
+  which changes of the image were not applied. Shows the commands to update and
+  roll back, also for A/B images with systemd-sysupdate.
 - **Firewall**: chains, rules and sets, with a wizard that
   turns "let A reach B" into rules. Counts packets, and lists those that a rule
   logs. One plain nftables file, loaded at boot. Nothing else runs on the host,

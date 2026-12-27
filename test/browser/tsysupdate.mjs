@@ -1,14 +1,14 @@
-// The system of a host that systemd-sysupdate updates.  just vm-check makes one: version 1 runs, and a slow server
-// has the newer ones.
-// Steps (CMTEST_STEPS): look current error cancel update restart failed again notstarted only limited none
-import { start, steps } from './lib.mjs';
+// The system of a host that systemd-sysupdate updates.  just vm-check makes one: version 1 runs, and a server has
+// the newer ones.
+// Steps (CMTEST_STEPS): look current error update restart again notstarted only limited none
+import { runShown, start, steps } from './lib.mjs';
 const t = await start('system-image', { superuser: process.env.CMTEST_STEPS != 'limited' });
 const { f } = t;
 const is = (version, state) => f.locator(`#sysupdate tr[data-version="${version}"][data-state="${state}"]`).waitFor({ timeout: 40000 });
 const gone = l => l.waitFor({ state: 'detached', timeout: 20000 });
 const shot = name => t.shot('sysupdate-' + name);
 const check = async text => { await f.click('#sysupdate-check'); await f.locator('#sysupdate-found', { hasText: text }).waitFor({ timeout: 60000 }) };
-const update = async version => { await check(`Version ${version} is available`); await f.click('#sysupdate-update'); await f.locator('#sysupdate-progress').waitFor({ timeout: 20000 }) };
+const update = async version => { await check(`Version ${version} is available`); await shot('found'); return await runShown(f, f.locator('#sysupdate-found')) };
 const installed = async version => {
     await is(version, 'installed');
     await f.locator('#sysupdate-next', { hasText: `Version ${version} is installed` }).waitFor({ timeout: 5000 });
@@ -30,25 +30,12 @@ await steps(t, 'sysupdate', {
         await shot('error');
         return await f.locator('#sysupdate-error').innerText();
     },
-    cancel: async () => {
-        await update(2);
-        await f.locator('#sysupdate-progress', { hasText: /[1-9]\d?%/ }).waitFor({ timeout: 20000 });
-        await f.click('#sysupdate-cancel');
-        await gone(f.locator('#sysupdate-progress'));
-        await is(2, 'incomplete');
-        if (await f.locator('#sysupdate-restart').count())
-            throw new Error('a part of a version waits for a restart');
-        await shot('cancel');
-    },
-    // over what the cancelled one left, and while the page is loaded again
     update: async () => {
-        await update(2);
-        await f.evaluate(() => { setTimeout(() => window.location.reload(), 100) });
-        await f.locator('#sysupdate-progress').waitFor({ timeout: 20000 });
-        await shot('progress');
+        const command = await update(2);
         await installed(2);
         await check('There is no newer version');
         await shot('installed');
+        return command;
     },
     restart: async () => {
         await f.click('#sysupdate-restart');
@@ -57,16 +44,8 @@ await steps(t, 'sysupdate', {
         await dialog.getByRole('button', { name: 'Cancel' }).click();
         await gone(dialog);
     },
-    failed: async () => {
-        await update(3);
-        await f.locator('#sysupdate-failed', { hasText: 'does not match expected checksum' }).waitFor({ timeout: 60000 });
-        await is(3, 'incomplete');
-        await is(1, 'booted');
-        await shot('failed');
-        await f.locator('#sysupdate-failed .pf-v6-c-alert__action button').click();
-        await gone(f.locator('#sysupdate-failed'));
-    },
-    again: async () => { await update(3); await installed(3) },
+    // over what a failed one left
+    again: async () => { await is(3, 'incomplete'); const command = await update(3); await installed(3); return command },
     // the boot loader has used up the tries of version 3
     notstarted: async () => {
         await is(3, 'failed');

@@ -119,3 +119,12 @@ export async function hostHas(f, argv, timeout = 20000) {
         await new Promise(resolve => setTimeout(resolve, 100));
     }
 }
+
+/* Run the command that the page shows in "where", as somebody would in a terminal */
+export const runShown = async (f, where) => {
+    const command = (await where.locator('.pf-v6-c-clipboard-copy__text').innerText()).trim();
+    const { ok, out } = await onHost(f, ['sh', '-c', command]);
+    if (!ok)
+        throw new Error(`${command}: ${out}`);
+    return command;
+};

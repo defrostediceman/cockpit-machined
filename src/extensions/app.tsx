@@ -4,7 +4,7 @@
 
 /* The system and configuration extensions of the host */
 
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useRef, useState } from 'react';
 import cockpit from 'cockpit';
 
 import { Alert, AlertActionCloseButton, AlertActionLink } from "@patternfly/react-core/dist/esm/components/Alert";
@@ -13,29 +13,28 @@ import { Card, CardBody, CardHeader, CardTitle } from "@patternfly/react-core/di
 import {
     DescriptionList, DescriptionListDescription, DescriptionListGroup, DescriptionListTerm
 } from "@patternfly/react-core/dist/esm/components/DescriptionList";
-import { DropdownItem } from "@patternfly/react-core/dist/esm/components/Dropdown";
 import { Label } from "@patternfly/react-core/dist/esm/components/Label";
 import { Page, PageSection } from "@patternfly/react-core/dist/esm/components/Page";
 import { Flex } from "@patternfly/react-core/dist/esm/layouts/Flex";
 import { Stack } from "@patternfly/react-core/dist/esm/layouts/Stack";
 
-import { KebabDropdown } from "cockpit-components-dropdown.jsx";
 import { EmptyStatePanel } from "cockpit-components-empty-state.jsx";
 import { ListingPanel } from 'cockpit-components-listing-panel.jsx';
 import { ListingTable, type ListingTableRowProps } from "cockpit-components-table.jsx";
-import { WithDialogs, useDialogs } from 'dialogs.jsx';
+import { WithDialogs } from 'dialogs.jsx';
 import { useEvent } from "hooks";
 import { superuser } from "superuser.js";
 import { distanceToNow } from 'timeformat';
 
+import { Command } from '../shared/command';
+import { useRefresh } from '../shared/refresh';
 import { errorMessage, logDebug } from '../shared/util';
 import {
     type Component, type Extension, type ExtensionStore,
-    OWN_NAME, checkForUpdate, componentOf, filesOf, isPending, maskDurations, mismatch, readComponents, readExtensions,
-    refreshExtensions, turnOn, updateComponent, versionOf,
+    ADD_COMMAND, OWN_NAME, checkForUpdate, componentOf, filesOf, isPending, maskDurations, maskOf, mismatch, readComponents, readExtensions,
+    refreshExtensions, removeCommand, turnOffCommand, turnOnCommand, updateComponent, versionOf,
 } from '../machinedApi/extensions';
 import { type EtcLayers, type Shipped, type ShippedFile, hiddenCount, readLayers, readShipped } from '../machinedApi/extensionfiles';
-import { AddDialog, RemoveDialog, TurnOffDialog } from './dialogs';
 import { Files } from './files';
 
 const _ = cockpit.gettext;
@@ -84,11 +83,7 @@ function useExtensions() {
         }
     }, []);
 
-    useEffect(() => {
-        refresh();
-        const timer = window.setInterval(() => { if (!cockpit.hidden) refresh(); }, REFRESH_INTERVAL);
-        return () => window.clearInterval(timer);
-    }, [refresh]);
+    useRefresh(refresh, REFRESH_INTERVAL);
 
     return { known, problem, refresh };
 }
@@ -149,11 +144,40 @@ const Details = ({ extension, store, component }: { extension: Extension, store:
     );
 };
 
+/* How to turn an extension on or off and to remove it, which the page leaves to the terminal */
+const Commands = ({ extension, component }: { extension: Extension, component?: Component }) => {
+    const own = extension.class == "sysext" && extension.name == OWN_NAME;
+    const off = extension.masks.length > 0;
+    const durations = off ? [] : maskDurations(extension);
+    const removable = !component && filesOf(extension).length > 0;
+    return (
+        <Stack hasGutter className="extensions-commands">
+            {off || durations.length > 0 || removable
+                ? _("Run these commands on the host. Services that run from the extension may stop working without it.")
+                : _("This extension can be neither turned off nor removed.")}
+            {own && !off &&
+                <Alert isInline variant="warning" id="extensions-own-warning" title={_("This page is part of this extension and is removed with it")} />}
+            <DescriptionList>
+                {off && <Detail label={_("Turn on")}><Command>{turnOnCommand(extension)}</Command></Detail>}
+                {durations.map(duration => (
+                    <Detail key={duration} label={duration == "permanent" ? _("Turn off permanently") : _("Turn off until the next boot")}>
+                        <Command>{turnOffCommand(extension, duration)}</Command>
+                        {own && <>{_("To get this page back:")}<Command>{turnOnCommand({ ...extension, masks: [maskOf(extension, duration)] })}</Command></>}
+                    </Detail>
+                ))}
+                {removable && <Detail label={_("Remove")}><Command>{removeCommand(extension)}</Command></Detail>}
+            </DescriptionList>
+            {removable && extension.target != extension.path && !filesOf(extension).includes(extension.target!) &&
+                cockpit.format(_("Its image is kept elsewhere, in $0. What put it there may add this extension again if it was removed. Turn it off or change that configuration instead."), extension.target!)}
+            {component && durations.length > 0 && _("An update would install this extension again if it was removed. Turn it off instead.")}
+        </Stack>
+    );
+};
+
 /* What the last check for updates of a component said: a version, null for none, or why it failed */
 type Updates = Record<string, { version: string | null } | { error: string }>;
 
 const ExtensionsPage = ({ known, problem, refresh }: { known: Known, problem: string | null, refresh: () => Promise<void> }) => {
-    const Dialogs = useDialogs();
     const { store, components, layers, shipped } = known;
     const [busy, setBusy] = useState<string | null>(null);
     const [failure, setFailure] = useState<{ title: string, detail: string } | null>(null);
@@ -205,8 +229,6 @@ const ExtensionsPage = ({ known, problem, refresh }: { known: Known, problem: st
         const key = `${extension.class}-${extension.name}`;
         const component = componentOf(extension, components);
         const update = component && updates[component.name];
-        const off = extension.masks.length > 0;
-        const removable = filesOf(extension).length > 0;
         const files = extension.class == "confext" && extension.merged ? shipped.get(extension.name) : undefined;
 
         let updateText: React.ReactNode = null;
@@ -232,56 +254,20 @@ const ExtensionsPage = ({ known, problem, refresh }: { known: Known, problem: st
                 { title: versionOf(extension) ?? component?.version ?? "" },
                 { title: <State extension={extension} store={store} files={files} /> },
                 { title: updateText },
-                {
-                    title: (
-                        <Flex flexWrap={{ default: 'nowrap' }} justifyContent={{ default: 'justifyContentFlexEnd' }}
-                              columnGap={{ default: 'columnGapXs' }}>
-                            {off
-                                ? <Button variant="secondary" size="sm" id={`extensions-${key}-on`} isDisabled={!changeable}
-                                          isLoading={busy == "on-" + key}
-                                          onClick={() => run("on-" + key, cockpit.format(_("$0 could not be turned on"), extension.name), () => turnOn(extension))}>
-                                    {_("Turn on")}
-                                </Button>
-                                : (extension.merged || !mismatch(extension, store.host)) && maskDurations(extension).length > 0 &&
-                                <Button variant="secondary" size="sm" id={`extensions-${key}-off`} isDisabled={!changeable}
-                                        onClick={() => Dialogs.show(<TurnOffDialog extension={extension} onDone={refresh} />)}>
-                                    {_("Turn off")}
-                                </Button>}
-                            {removable &&
-                                <KebabDropdown position="right" toggleButtonId={`extensions-${key}-actions`} isDisabled={!changeable}
-                                               dropdownItems={[
-                                                   <DropdownItem key="remove" component="button" className="pf-m-danger"
-                                                                 isDisabled={!!component}
-                                                                 description={component && _("An update would install it again. Turn it off instead.")}
-                                                                 onClick={() => Dialogs.show(<RemoveDialog extension={extension} onDone={refresh} />)}>
-                                                       {_("Remove")}
-                                                   </DropdownItem>
-                                               ]} />}
-                        </Flex>
-                    ),
-                    props: { className: "pf-v6-c-table__action" },
-                },
             ],
             expandedContent: <ListingPanel tabRenderers={[
                 { name: _("Details"), renderer: Details, data: { extension, store, component } },
-                ...extension.path ? [{ name: _("Files"), renderer: Files, data: { extension, layers, shipped: files, onDone: refresh } }] : [],
+                ...extension.path ? [{ name: _("Commands"), renderer: Commands, data: { extension, component } }] : [],
+                ...extension.path ? [{ name: _("Files"), renderer: Files, data: { extension, layers, shipped: files } }] : [],
             ]} />,
             props: { key, ...({ "data-row-id": key, "data-row-name": extension.name } as object) },
         };
     });
 
-    const actions = (
-        <Flex>
-            {components.length > 0 &&
-                <Button variant="secondary" id="extensions-check" isDisabled={!changeable} isLoading={busy == "check"} onClick={onCheck}>
-                    {_("Check for updates")}
-                </Button>}
-            <Button variant="primary" id="extensions-add" isDisabled={!changeable}
-                    onClick={() => Dialogs.show(<AddDialog onDone={refresh} />)}>
-                {_("Add extension")}
-            </Button>
-        </Flex>
-    );
+    const actions = components.length > 0 &&
+        <Button variant="secondary" id="extensions-check" isDisabled={!changeable} isLoading={busy == "check"} onClick={onCheck}>
+            {_("Check for updates")}
+        </Button>;
 
     return (
         <Page id="extensions" className="pf-m-no-sidebar">
@@ -321,11 +307,12 @@ const ExtensionsPage = ({ known, problem, refresh }: { known: Known, problem: st
                             <ListingTable variant="compact"
                                           aria-label={_("Extensions")}
                                           emptyCaption={_("No extensions are installed")}
-                                          columns={[
-                                              _("Name"), _("Type"), _("Version"), _("State"), _("Updates"),
-                                              { title: "", props: { screenReaderText: _("Actions") } },
-                                          ]}
+                                          columns={[_("Name"), _("Type"), _("Version"), _("State"), _("Updates")]}
                                           rows={rows} />
+                            <div id="extensions-add">
+                                {_("To add a system extension, run this command on the host with the address of its image and its name. A signed SHA256SUMS file has to be next to the image.")}
+                                <Command>{ADD_COMMAND}</Command>
+                            </div>
                         </CardBody>
                     </Card>
                 </Stack>

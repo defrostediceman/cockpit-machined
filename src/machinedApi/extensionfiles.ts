@@ -16,8 +16,8 @@
 
 import cockpit from 'cockpit';
 
-import { logDebug } from '../helpers';
-import { type Extension, change, listExtensions } from './extensions';
+import { logDebug, quoteForShell } from '../shared/util';
+import { type Extension, listExtensions } from './extensions';
 
 const _ = cockpit.gettext;
 
@@ -26,10 +26,6 @@ const look: cockpit.SpawnOptions & { binary?: false } = { err: "message", superu
 
 /* Between fields.  Cockpit does not carry a NUL byte in text. */
 const SEPARATOR = "\x1e";
-
-/* What the script below exits with */
-const CHANGED = 78;
-const STILL_HIDDEN = 79;
 
 /* How /etc is put together while configuration extensions are merged */
 export interface EtcLayers {
@@ -275,30 +271,14 @@ head -c 20000 "$dir/diff"
  */
 export const hiddenBy = (file: ShippedFile) => file.by ?? file.path;
 
-/* Go back to the file of the extension.  An overlay does not notice what is
- * done to its directories, so everything is merged again, which systemd
- * leaves out by itself when the extensions are the same as before.
+/* Go back to the file of the extension.  The file of this host is kept: when
+ * its directory was made anew here, that one still hides the extension's.  An
+ * overlay does not notice what is done to its directories, so everything is
+ * merged again, which systemd leaves out when the extensions are the same.
  */
-export async function restoreShipped(layers: EtcLayers, file: ShippedFile): Promise<void> {
-    if (!layers.local || !layers.kept || !isRestorable(file))
-        throw new Error(_("The file of the extension cannot be restored here"));
-    await change(`
-local=$1 name=$2 shipped=$3 type=$4
-there() { [ -e "$1" ] || [ -L "$1" ]; }
-there "$local/$name" || exit ${CHANGED}
-if [ -L "$local/$name" ]; then now=f; elif [ -c "$local/$name" ]; then now=c; elif [ -d "$local/$name" ]; then now=d; else now=f; fi
-[ "$now" = "$type" ] || exit ${CHANGED}
-always=
-! systemd-confext --help | grep -q -e --always-refresh || always=--always-refresh=yes
-kept=$(mktemp -d "\${local%/*}/.cockpit-machined.XXXXXX")
-back() { mv -T -- "$kept/old" "$local/$name"; rmdir -- "$kept"; systemd-confext refresh $always >/dev/null 2>&1 || true; }
-mv -T -- "$local/$name" "$kept/old"
-systemd-confext refresh $always || { status=$?; back; exit $status; }
-there "/etc/$shipped" || { back; exit ${STILL_HIDDEN}; }
-rm -rf -- "$kept"
-`, [layers.local, hiddenBy(file).replace(/^etc\//, ""), file.path.replace(/^etc\//, ""), file.state == "deleted" ? "c" : "f"], {
-        [STILL_HIDDEN]: _("The directory of this file was deleted and recreated on this host, and hides the files of the extension. Nothing was changed."),
-    });
+export function restoreCommand(layers: EtcLayers, file: ShippedFile): string {
+    const local = quoteForShell(`${layers.local}/${hiddenBy(file).replace(/^etc\//, "")}`);
+    return `sudo ${file.state == "deleted" ? `rm ${local}` : `mv ${local} /root/`} && sudo systemd-confext refresh --always-refresh=yes`;
 }
 
 /* The number of files that this host has in place of those of an extension */

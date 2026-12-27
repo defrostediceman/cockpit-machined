@@ -73,10 +73,10 @@ Conflicts: cockpit-machined < %{version}
 %{NPM_PROVIDES_IMAGE}
 
 %description -n cockpit-image
-Cockpit component for hosts that are made of images.  It updates the system
-image of bootc hosts, rolls it back, and lists what in /etc differs from it.
-It installs new versions of systems that systemd-sysupdate updates.
-It also manages the extensions that systemd-sysext and systemd-confext merge
+Cockpit component for hosts that are made of images.  It shows the versions of
+the system image on bootc hosts and those that systemd-sysupdate updates, with
+the commands to change them, and lists what in /etc differs from the image.
+It also shows and updates the extensions that systemd-sysext and systemd-confext merge
 into the system.
 
 %package -n cockpit-nftables

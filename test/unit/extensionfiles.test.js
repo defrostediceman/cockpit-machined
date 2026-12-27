@@ -4,14 +4,10 @@
  */
 
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
-import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
-import { afterEach, beforeEach, describe, test } from 'node:test';
+import { beforeEach, describe, test } from 'node:test';
 
 import {
-    hiddenBy, hiddenCount, isRestorable, parseLayers, parseMtree, readImageFiles, readOrigins, readShipped, restoreShipped, shippedState,
+    hiddenBy, hiddenCount, isRestorable, parseLayers, parseMtree, readImageFiles, readOrigins, readShipped, restoreCommand, shippedState,
 } from '../../src/machinedApi/extensionfiles.ts';
 import { applyChanges } from '../../src/machinedApi/network.ts';
 
@@ -187,66 +183,10 @@ describe("where files are from", () => {
     });
 });
 
-describe("going back to the file of the extension", () => {
-    let dir;
-    beforeEach(() => {
-        dir = fs.mkdtempSync(path.join(os.tmpdir(), "cmtest-files-"));
-        for (const d of ["bin", "run", "var/lib/extensions.mutable/etc/app", "etc/app"])
-            fs.mkdirSync(path.join(dir, d), { recursive: true });
-        fs.writeFileSync(at("var/lib/extensions.mutable/etc/app/a"), "local");
-        systemd('[ -e "$ROOT/var/lib/extensions.mutable/etc/app/a" ] || echo shipped > "$ROOT/etc/app/a"');
-        stub.onSpawn((argv, options) => {
-            assert.equal(options.superuser, "require");
-            const local = argv.map(arg => arg.replace(/(^|[\s"'>=])\/(etc|run|var)\//g, (_m, before, top) => `${before}${dir}/${top}/`));
-            const { status, stderr, stdout } = spawnSync(local[0], local.slice(1), { encoding: "utf8", env: { PATH: `${dir}/bin:${process.env.PATH}` } });
-            return status == 0 ? stdout : stub.fail({ exit_status: status, message: stderr.trim() });
-        });
-    });
-    afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
-
-    const at = file => path.join(dir, file);
-    const log = () => fs.readFileSync(at("log"), "utf8").trim()
-            .split("\n");
-    const systemd = (body, help = "--always-refresh=BOOL") => {
-        fs.writeFileSync(at("log"), "");
-        fs.writeFileSync(at("bin/systemd-confext"),
-                         `#!/bin/sh\nROOT=${dir}\n[ "$1" != --help ] || { echo "  ${help}"; exit; }\necho "$*" >> $ROOT/log\n${body}\n`, { mode: 0o755 });
-    };
+test("the command that brings a file of the extension back", () => {
     const layers = { order: ["site"], local: LOCAL, writable: true, kept: true };
-    const file = (changes = {}) => ({ path: "etc/app/a", state: "changed", by: null, ...changes });
-    const left = () => fs.readdirSync(at("var/lib/extensions.mutable"));
-    const local = () => fs.readFileSync(at("var/lib/extensions.mutable/etc/app/a"), "utf8");
-
-    test("the file of this host goes, and all is merged again", async () => {
-        await restoreShipped(layers, file());
-        assert.equal(fs.existsSync(at("var/lib/extensions.mutable/etc/app/a")), false);
-        assert.deepEqual(log(), ["refresh --always-refresh=yes"]);
-        assert.deepEqual(left(), ["etc"]);
-    });
-
-    test("an older systemd always merges again, and does not know the option", async () => {
-        systemd('echo shipped > "$ROOT/etc/app/a"', "--no-reload");
-        await restoreShipped(layers, file());
-        assert.deepEqual(log(), ["refresh"]);
-    });
-
-    test("it is put back when systemd fails, or when the file does not appear", async () => {
-        systemd("echo no good >&2; exit 1");
-        await assert.rejects(restoreShipped(layers, file()), /no good/);
-        assert.equal(local(), "local");
-        systemd("true");
-        await assert.rejects(restoreShipped(layers, file()), /deleted and recreated.*Nothing was changed/);
-        assert.equal(local(), "local");
-        assert.equal(log().length, 2);
-        assert.deepEqual(left(), ["etc"]);
-    });
-
-    test("what is not what it was is left alone", async () => {
-        await assert.rejects(restoreShipped(layers, file({ path: "etc/app/gone" })), /changed in the meantime/);
-        await assert.rejects(restoreShipped(layers, file({ state: "deleted" })), /changed in the meantime/);
-        await assert.rejects(restoreShipped(layers, file({ state: "deleted", by: "etc/app" })), /changed in the meantime/);
-        assert.equal(local(), "local");
-        for (const [l, f] of [[{ ...layers, kept: false }, file()], [{ ...layers, local: null }, file()], [layers, file({ state: "replaced" })], [layers, file({ state: "used" })]])
-            await assert.rejects(restoreShipped(l, f), /cannot be restored/);
-    });
+    const refresh = "sudo systemd-confext refresh --always-refresh=yes";
+    assert.equal(restoreCommand(layers, { path: "etc/app/a", state: "changed", by: null }), `sudo mv ${LOCAL}/app/a /root/ && ${refresh}`);
+    // it was deleted with its directory
+    assert.equal(restoreCommand(layers, { path: "etc/app/my file", state: "deleted", by: "etc/my app" }), `sudo rm '${LOCAL}/my app' && ${refresh}`);
 });
