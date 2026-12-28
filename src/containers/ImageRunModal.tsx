@@ -415,7 +415,7 @@ export const ImageRunModal = ({ image }: { image?: Machine }) => {
                         <FormGroup fieldId='run-image-dialog-network' label={_("Network")}
                                labelHelp={
                                    <HelpButton label={_("Network help")}>
-                                       {_("A private network is a virtual Ethernet link to the host, or to a bridge of the host, that the operating system in the container has to set up, as systemd does. A container that only runs a program does not, and can share the network of the host instead.")}
+                                       {_("A private network is a virtual Ethernet link to the host, or to a bridge of the host. The container asks for an address there by DHCP: its operating system does, as systemd does by itself, and the host does it for a container that only runs a program.")}
                                    </HelpButton>
                                }>
                             <FormSelect id="run-image-dialog-network"

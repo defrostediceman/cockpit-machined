@@ -112,9 +112,9 @@ rpm-check dir:
         unit=/usr/lib/systemd/system/cockpit-nftables.service
         dropin=/usr/lib/systemd/system/nftables.service.d/50-cockpit-nftables.conf
         machined=$(printf "%s\n" /usr/libexec/cockpit-machined-{helper,vm-stop} \
-            /usr/lib/systemd/system/{cockpit-machined-notify@.service,cockpit-machined-backup.service.d/50-cockpit-machined.conf} \
+            /usr/lib/systemd/system/{cockpit-machined-{notify,container-network}@.service,cockpit-machined-backup.service.d/50-cockpit-machined.conf} \
             /usr/lib/systemd/system/{cockpit-machined-backup,bootc-fetch-apply-updates,systemd-sysupdate,podman-auto-update}.service.d{,/50-cockpit-machined-notify.conf} \
-            /usr/lib/systemd/system/systemd-vmspawn@.service.d{,/50-cockpit-machined.conf})
+            /usr/lib/systemd/system/systemd-{vmspawn,nspawn}@.service.d{,/50-cockpit-machined.conf})
         wanted=/etc/systemd/system/sysinit.target.wants/cockpit-nftables.service
         rpm_of() {
             if [[ "$1" == cockpit-image ]]; then echo /rpms/"$1"-[0-9]*.noarch.rpm; else echo /rpms/"$1"-[0-9]*."$arch".rpm; fi
@@ -183,7 +183,8 @@ rpm-check dir:
         [[ "$(systemctl is-enabled cockpit-nftables.service)" == disabled ]] || fail "installing cockpit-nftables enabled its unit"
         backup=/etc/systemd/system/cockpit-machined-backup.service
         printf "[Service]\nType=oneshot\nExecStart=/old run\nExecStopPost=/old cleanup\n" > "$backup"
-        said=$(systemd-analyze verify "$unit" "$backup" /usr/lib/systemd/system/cockpit-machined-notify@.service 2>&1) && [[ -z "$said" ]] || fail "systemd-analyze verify: $said"
+        printf "[Service]\nExecStart=/bin/true\n" > /etc/systemd/system/systemd-nspawn@.service
+        said=$(systemd-analyze verify "$unit" "$backup" /usr/lib/systemd/system/cockpit-machined-{notify,container-network}@.service 2>&1) && [[ -z "$said" ]] || fail "systemd-analyze verify: $said"
         systemctl -q enable cockpit-nftables.service
         [[ -L "$wanted" ]] || fail "the unit cannot be enabled"
         rpm -e cockpit-nftables

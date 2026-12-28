@@ -24,6 +24,14 @@ writable layer. Containers from other images get a full copy.
 - Without a command, the container boots the image's OS, on a private
   network that gets an address from the host when systemd-networkd runs on
   both sides.
+- Sets up a private network for a container that runs a command, which has
+  nothing in it that would. A `systemd-networkd` for this container alone,
+  `cockpit-machined-container-network@NAME.service`, asks for an address by
+  DHCP and puts the DNS servers into the container's `/etc/resolv.conf`,
+  unless a volume is mounted there. The command starts without waiting for the
+  address. The host needs `systemd-networkd` installed, though it need not run,
+  and something has to hand out addresses: the DHCP server of the bridge's
+  network, or the host's own `systemd-networkd` for a private link to the host.
 - Starts, stops, restarts, renames and deletes containers. A program gets the
   stop signal of its image, or `SIGTERM`, and ten seconds to end. Containers
   that an earlier version made from an image without a stop signal are ended at
@@ -88,8 +96,6 @@ policy keeps it out of `/var/lib/machines`.
   looking for newer images or updating by itself.
 - Containers for the logged-in user. Only system containers can be created.
 - Editing a container's settings after creating it.
-- A private network for a container that runs a command instead of an OS. It
-  has to share the host's network.
 - Downloads and deletes run systemd's helpers as root directly, because
   Fedora's SELinux policy stops systemd-importd and systemd-machined from
   doing all of it.

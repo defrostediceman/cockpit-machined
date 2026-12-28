@@ -931,7 +931,7 @@ vm-check *args:
     set -e
     mkdir -p /run/systemd/network
     printf '[NetDev]\nName=cmtest-ctbr\nKind=bridge\n' > /run/systemd/network/10-cmtest-ctbr.netdev
-    printf '[Match]\nName=cmtest-ctbr\n\n[Link]\nRequiredForOnline=no\n\n[Network]\nAddress=10.67.0.1/24\nConfigureWithoutCarrier=yes\n' > /run/systemd/network/10-cmtest-ctbr.network
+    printf '[Match]\nName=cmtest-ctbr\n\n[Link]\nRequiredForOnline=no\n\n[Network]\nAddress=10.67.0.1/24\nConfigureWithoutCarrier=yes\nDHCPServer=yes\n\n[DHCPServer]\nDNS=10.67.0.53\n' > /run/systemd/network/10-cmtest-ctbr.network
     networkctl reload
     for i in $(seq 40); do ip link show cmtest-ctbr >/dev/null 2>&1 && exit 0; sleep 0.25; done
     exit 1
@@ -940,6 +940,13 @@ vm-check *args:
         soon "cmtest-c1 is on cmtest-ctbr after the restart" 'ip -j link show master cmtest-ctbr | grep -q "\"vb-cmtest-c1\""'
         host "its settings are still only for root, with the bridge in them" \
             '[ "$(stat -c %a /etc/systemd/nspawn/cmtest-c1.nspawn)" = 600 ] && grep -qx Bridge=cmtest-ctbr /etc/systemd/nspawn/cmtest-c1.nspawn'
+        net='l=$(machinectl show cmtest-c1 -p Leader --value); nsenter -t $l -n ip -4 -o addr show dev host0'
+        soon "cmtest-c1 has an address of that network, though it only runs a program" "$net | grep -q 'inet 10\\.67\\.0\\.'"
+        soon "and its DNS server" 'l=$(machinectl show cmtest-c1 -p Leader --value); [ "$(cat /proc/$l/root/etc/resolv.conf)" = "nameserver 10.67.0.53" ]'
+        page tcont.mjs address
+        vm 'kill -9 $(systemctl show -P MainPID cockpit-machined-container-network@cmtest-c1)' < /dev/null
+        soon "its network service comes back" "systemctl -q is-active cockpit-machined-container-network@cmtest-c1 && $net | grep -q 'inet 10\\.67\\.0\\.'"
+        host "the networkd of the host is not disturbed" '[ "$(busctl status org.freedesktop.network1 | sed -n s/^Unit=//p)" = systemd-networkd.service ] && networkctl --no-pager status cmtest-ctbr | grep -q configured'
         page tcont.mjs netveth
         host "and back to a link of its own" '! grep -q ^Bridge= /etc/systemd/nspawn/cmtest-c1.nspawn && grep -qx VirtualEthernet=yes /etc/systemd/nspawn/cmtest-c1.nspawn'
         vm sh -s <<'EOF' || die "cmtest-alpine could not get another layer"
