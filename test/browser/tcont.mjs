@@ -1,5 +1,5 @@
 // The containers page, with an image from docker.io that the test host has to be able to download.
-// Steps (CMTEST_STEPS): pull create details netbridge netveth stop start restart forcestop delete imgdelete,
+// Steps (CMTEST_STEPS): fetch pull create details netbridge netveth stop start restart forcestop delete imgdelete,
 // and shot rename quote repull env fail delbad prune update back updatebad forget (for an image that
 // has other layers than the container).  tcontclean.mjs deletes what is left of them.
 // The waits of fixed length give a console or a log the time to fill: the page does not tell when they have.
@@ -19,6 +19,45 @@ const showImages = async () => { const toggle = f.getByRole('button', { name: /(
 const shot = name => t.shot('cont-' + name);
 await steps(t, 'cont', {
     shot: async () => { await page.waitForTimeout(1500); await shot('overview'); return (await f.locator('#app').innerText()).slice(0, 400) },
+    // a container without an image at hand: the dialog downloads it, and has the command from it
+    fetch: async () => {
+        const N = 'cmtest-f1';
+        await f.click('#containers-containers-create-container-btn');
+        await f.fill('#run-image-dialog-name', N);
+        await f.fill('#run-image-dialog-source', 'docker.io/library/cmtest-no-such-image');
+        await f.click('#create-image-create-run-btn');
+        await f.locator('#run-image-dialog').getByText('Container failed to be created').waitFor({ timeout: 60000 });
+        await shot('fetch-failed');
+        await f.fill('#run-image-dialog-source', 'docker.io/library/alpine:latest');
+        await f.click('#create-image-create-run-btn');
+        await f.locator('#run-image-dialog-progress').waitFor({ timeout: 10000 });
+        await shot('fetch');
+        await gone(f.locator('#run-image-dialog'));
+        await state(N, 'running');
+        await expand(N);
+        await crow(N).locator('.container-details-basic', { hasText: '/bin/sh' }).waitFor({ timeout: 10000 });
+
+        await menu(N, 'Open console');
+        const terminal = f.locator('#container-console-dialog .container-console');
+        await terminal.click();
+        const out = `/var/lib/machines/${N}.mstack/rw/data/cmtest-console`;
+        for (let i = 0; i < 20 && !(await onHost(f, ['test', '-s', out])).ok; i++) {
+            await page.keyboard.type('id > /cmtest-console\n');
+            await page.waitForTimeout(1000);
+        }
+        await hostHas(f, ['grep', '-q', 'uid=0', out]);
+        await page.keyboard.press('Escape');
+        await page.waitForTimeout(500);
+        await shot('console-dialog');
+        await f.locator('#container-console-dialog').getByRole('button', { name: 'Close' }).click();
+        await gone(f.locator('#container-console-dialog'));
+
+        await menu(N, 'Delete'); await f.click('#btn-ctr-delete'); await gone(crow(N));
+        await showImages();
+        await irow('alpine').locator('.pf-v6-c-table__action button.pf-v6-c-menu-toggle').click();
+        await f.getByRole('menuitem', { name: 'Delete', exact: true }).click(); await f.click('#btn-img-delete');
+        await gone(irow('alpine'));
+    },
     pull: async () => {
         await f.click('#image-actions-dropdown'); await f.click('#image-actions-download');
         await f.fill('#pull-image-dialog-source', 'docker.io/library/alpine:latest');

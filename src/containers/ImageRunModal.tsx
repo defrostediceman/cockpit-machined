@@ -24,15 +24,17 @@ import { DynamicListForm } from 'cockpit-components-dynamic-list.jsx';
 import { FormHelper } from 'cockpit-components-form-helper.jsx';
 import { ModalError } from 'cockpit-components-inline-notification.jsx';
 import { useDialogs } from 'dialogs.jsx';
+import { useOn } from 'hooks';
 
 import type { Machine } from '../types';
 import { appState } from '../state';
 import { errorMessage } from '../helpers';
 import {
     type ContainerNetwork, type ContainerSettings, type RestartPolicy,
-    checkPorts, containerCreate, containerStart, defaultSettings, listBridges, networkdActive, quoteWords, splitWords,
+    checkPorts, containerCreate, containerStart, defaultSettings, isUrl, listBridges, networkdActive, quoteWords, splitWords,
     validEnvName, validPath, validPort, validateContainerName,
 } from '../machinedApi/containers';
+import { sourceProblem, verificationHint } from './dialogs';
 import { containerState } from './state';
 
 const _ = cockpit.gettext;
@@ -166,16 +168,27 @@ const HelpButton = ({ label, children }: { label: string, children: React.ReactN
     </Popover>
 );
 
+/* What an image runs is only known once it is here: an archive holds an
+ * operating system to boot, and an image of a registry runs a program.
+ */
+const networkOf = (source: string): ContainerNetwork => isUrl(source.trim()) ? "veth" : "host";
+
 export const ImageRunModal = ({ image }: { image?: Machine }) => {
     const Dialogs = useDialogs();
+    useOn(containerState, "changed");
     const images = containerState.images().filter(i => i.connectionName == "system");
     const defaultsOf = (name: string): ContainerSettings => containerState.store.imageDefaults[name] ?? defaultSettings();
 
+    // empty for one that is downloaded first
     const [imageName, setImageName] = useState(image?.name ?? images[0]?.name ?? "");
+    const [source, setSource] = useState("");
+    const [sourceError, setSourceError] = useState<string | null>(null);
+    // the name of the image that is being downloaded
+    const [fetching, setFetching] = useState<string | null>(null);
     const first = defaultsOf(imageName);
     const [containerName, setContainerName] = useState("");
     const [command, setCommand] = useState(quoteWords(first.command));
-    const [network, setNetwork] = useState<ContainerNetwork>(first.command.length > 0 ? "host" : "veth");
+    const [network, setNetwork] = useState<ContainerNetwork>(first.command.length > 0 || !imageName ? "host" : "veth");
     const [bridge, setBridge] = useState<string | null>(null);
     const [bridges, setBridges] = useState<string[]>([]);
     // null until it is known
@@ -201,14 +214,28 @@ export const ImageRunModal = ({ image }: { image?: Machine }) => {
     const [dialogError, setDialogError] = useState<{ text: string, detail: string } | null>(null);
 
     const selected = images.find(i => i.name == imageName);
+    const ready = imageName ? !!selected : !!source.trim();
+    const download = containerState.downloads.find(d => d.name == fetching);
+    const hint = isUrl(source.trim()) ? verificationHint(source.trim(), "checksum") : null;
 
     function onImageChange(name: string) {
         const defaults = defaultsOf(name);
         setImageName(name);
         // what the image runs by itself, as with Podman
         setCommand(quoteWords(defaults.command));
-        setNetwork(defaults.command.length > 0 ? "host" : "veth");
-        if (defaults.command.length > 0)
+        chooseNetwork(!name ? networkOf(source) : defaults.command.length > 0 ? "host" : "veth");
+    }
+
+    function onSourceChange(value: string) {
+        setSource(value);
+        setSourceError(null);
+        if (networkOf(value) != networkOf(source))
+            chooseNetwork(networkOf(value));
+    }
+
+    function chooseNetwork(value: ContainerNetwork) {
+        setNetwork(value);
+        if (value == "host")
             setBridge(null);
     }
 
@@ -244,27 +271,25 @@ export const ImageRunModal = ({ image }: { image?: Machine }) => {
             }),
         };
         const name = validateContainerName(containerName, appState.machines);
+        const from = imageName ? null : sourceProblem(source.trim());
 
+        setSourceError(from);
         setRowErrors(errors);
         setNameError(name);
-        if (name || errors.publish || errors.volumes || errors.env)
-            setActiveTab(name ? 0 : 1);
-        return !name && !errors.publish && !errors.volumes && !errors.env;
+        if (name || from || errors.publish || errors.volumes || errors.env)
+            setActiveTab(name || from ? 0 : 1);
+        return !name && !from && !errors.publish && !errors.volumes && !errors.env;
     }
 
     async function onCreate(run: boolean) {
-        if (!selected || inProgress || !validate())
+        if (!ready || inProgress || !validate())
             return;
 
-        const defaults = defaultsOf(selected.name);
         const typed = env.filter(e => !!e).map(e => `${e.envKey}=${e.envValue ?? ""}`);
         const typedKeys = new Set(typed.map(e => e.split("=")[0]));
         const settings: ContainerSettings = {
             ...defaultSettings(),
             command: splitWords(command),
-            // the environment of the image, unless a variable is set here
-            env: [...defaults.env.filter(e => !typedKeys.has(e.split("=")[0])), ...typed],
-            extra: defaults.extra,
             network,
             bridge: network == "veth" ? bridge : null,
             volumes: volumes.filter(v => !!v).map(v => ({
@@ -284,6 +309,7 @@ export const ImageRunModal = ({ image }: { image?: Machine }) => {
             restart: restartPolicy,
         };
 
+        let origin: Machine;
         setInProgress(true);
         setDialogError(null);
         try {
@@ -298,9 +324,19 @@ export const ImageRunModal = ({ image }: { image?: Machine }) => {
                 setInProgress(false);
                 return;
             }
-            await containerCreate(selected, containerName, settings);
+            const from = selected ?? await containerState.fetch(source.trim(), containerName, setFetching);
+            setFetching(null);
+            const defaults = defaultsOf(from.name);
+            // the environment of the image, unless a variable is set here
+            settings.env = [...defaults.env.filter(e => !typedKeys.has(e.split("=")[0])), ...typed];
+            settings.extra = defaults.extra;
+            if (!selected && settings.command.length == 0)
+                settings.command = defaults.command;
+            await containerCreate(from, containerName, settings);
+            origin = from;
         } catch (ex) {
             setDialogError({ text: _("Container failed to be created"), detail: errorMessage(ex) });
+            setFetching(null);
             setInProgress(false);
             return;
         }
@@ -310,7 +346,7 @@ export const ImageRunModal = ({ image }: { image?: Machine }) => {
         Dialogs.close();
         if (run) {
             try {
-                await containerStart({ ...selected, name: containerName, id: containerName });
+                await containerStart({ ...origin, name: containerName, id: containerName });
             } catch (ex) {
                 appState.addNotification({
                     text: cockpit.format(_("Failed to run container $0"), containerName),
@@ -342,21 +378,37 @@ export const ImageRunModal = ({ image }: { image?: Machine }) => {
                                     isDisabled={!!image}
                                     onChange={(_event, value) => onImageChange(value)}>
                                 {images.map(i => <FormSelectOption key={i.name} value={i.name} label={i.name} />)}
+                                {!image && <FormSelectOption value="" label={_("Download an image")} />}
                             </FormSelect>
                             {selected?.image?.type == "mstack" &&
                                 <FormHelper fieldId="create-image-image-select" variant="warning"
                                             helperText={_("Containers of this image are not isolated from the host by a user namespace.")} />}
                         </FormGroup>
 
+                        {!imageName &&
+                            <FormGroup fieldId="run-image-dialog-source" label={_("Address")}>
+                                <TextInput id="run-image-dialog-source"
+                                           value={source}
+                                           placeholder="docker.io/library/alpine:latest"
+                                           validated={sourceError ? "error" : "default"}
+                                           onChange={(_event, value) => onSourceChange(value)} />
+                                <FormHelper fieldId="run-image-dialog-source"
+                                            helperText={hint?.text ?? _("An image in a container registry, as host/name:tag, or the URL of a tar archive of an operating system tree.")}
+                                            helperTextInvalid={sourceError}
+                                            variant={hint?.warning ? "warning" : "default"} />
+                            </FormGroup>}
+
                         <FormGroup fieldId='run-image-dialog-command' label={_("Command")}
                                labelHelp={
                                    <HelpButton label={_("Command help")}>
-                                       {_("The program to run in the container. Leave this empty to boot the operating system of the image.")}
+                                       {imageName || hint
+                                           ? _("The program to run in the container. Leave this empty to boot the operating system of the image.")
+                                           : _("The program to run in the container. Leave this empty for the one that the image names, or to boot its operating system if it names none.")}
                                    </HelpButton>
                                }>
                             <TextInput id='run-image-dialog-command'
                                    value={command}
-                                   placeholder={_("Boot the operating system")}
+                                   placeholder={imageName || hint ? _("Boot the operating system") : _("The command of the image")}
                                    onChange={(_event, value) => setCommand(value)} />
                         </FormGroup>
 
@@ -507,15 +559,23 @@ export const ImageRunModal = ({ image }: { image?: Machine }) => {
             <ModalHeader title={_("Create container")} />
             <ModalBody id="run-image-dialog">{body}</ModalBody>
             <ModalFooter>
+                {fetching &&
+                    <div id="run-image-dialog-progress" className="download-progress ct-grey-text">
+                        {cockpit.format(_("Downloading $0. The container is created afterwards, if this page stays open."), fetching)}
+                        <br />
+                        {download?.progress}
+                    </div>}
                 <Button variant='primary' id="create-image-create-run-btn" onClick={() => onCreate(true)}
-                        isDisabled={!selected || inProgress} isLoading={inProgress}>
+                        isDisabled={!ready || inProgress} isLoading={inProgress}>
                     {_("Create and run")}
                 </Button>
                 <Button variant='secondary' id="create-image-create-btn" onClick={() => onCreate(false)}
-                        isDisabled={!selected || inProgress}>
+                        isDisabled={!ready || inProgress}>
                     {_("Create")}
                 </Button>
-                <Button variant='link' className='btn-cancel' isDisabled={inProgress} onClick={Dialogs.close}>
+                <Button variant='link' className='btn-cancel'
+                        isDisabled={inProgress && (!download || download.cancelled)}
+                        onClick={() => download ? containerState.cancel(download) : Dialogs.close()}>
                     {_("Cancel")}
                 </Button>
             </ModalFooter>

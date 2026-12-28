@@ -1752,6 +1752,44 @@ describe("revalidating a destructive image operation", () => {
         assert.equal(containerState.prunable(image), true);
     });
 
+    test("an image that is needed is only downloaded when it is not here", async t => {
+        let machines = [image];
+        let files = source;
+        let listing = "";
+        const started = [];
+        t.mock.method(appState, "refresh", async () => { appState.machines = machines });
+        stub.onSpawn(argv => {
+            if (argv[0] != "sh")
+                return undefined;
+            if (argv[2].includes("emit()"))
+                return files;
+            if (argv[2].includes("cd /run/cockpit-machined/downloads"))
+                return listing;
+            if (argv[2].includes("setsid -f systemd-run")) {
+                started.push(argv[4]);
+                const from = b64(argv[5] + "\n");
+                if (argv[5].includes("missing")) {
+                    listing = `${argv[4]} 1 ${from} ${b64("no such image\n")}\n`;
+                } else {
+                    machines = [image, tree(argv[4], "mstack")];
+                    files = `source/${argv[4]} ${b64(argv[5] + "\nchecksum\n")}\n` + source;
+                }
+            }
+            return undefined;
+        });
+        const names = [];
+        const fetch = from => containerState.fetch(from, "web", name => names.push(name));
+
+        assert.equal((await fetch("https://example.org/base.tar")).name, "base");
+        assert.deepEqual(started, []);
+        // neither the name of another image nor that of the container
+        assert.equal((await fetch("example.org/other/base:2")).name, "base-2");
+        assert.equal((await fetch("example.org/web")).name, "web-2");
+        await assert.rejects(fetch("example.org/missing"), /no such image/);
+        assert.deepEqual(names, ["base-2", "web-2", "missing"]);
+        assert.deepEqual(started, names);
+    });
+
     test("deleting an unused image asks the host first whether anything uses it", async () => {
         stub.onSpawn(argv => argv[0] == "sh" && /cockpit-machined-image=/.test(argv[2]) ? stub.fail({ exit_status: 75 }) : undefined);
         await assert.rejects(imageDelete(image, true), /base is in use, or was not downloaded here/);

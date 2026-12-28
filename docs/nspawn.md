@@ -19,7 +19,8 @@ writable layer. Containers from other images get a full copy.
 - Pulls OCI images from a registry, and OS tarballs from a URL. Pulls keep
   running if the page is closed.
 - Creates containers with the cockpit-podman dialog: command, memory limit,
-  CPU weight, restart policy, port mapping, volumes and environment.
+  CPU weight, restart policy, port mapping, volumes and environment. The image
+  can be one that is here already, or an address to download it from first.
 - Without a command, the container boots the image's OS, on a private
   network that gets an address from the host when systemd-networkd runs on
   both sides.
@@ -36,7 +37,8 @@ writable layer. Containers from other images get a full copy.
   network.
 - Updates a container after its image was pulled again, and goes back to the
   version from before. See [Updates](#updates).
-- Shows CPU and memory, settings, the journal and a shell.
+- Shows CPU and memory, settings, the journal and a shell. The shell is on the
+  Console tab of a container and in its menu, as **Open console**.
 - Pulls an image again from its source, and prunes images with no
   containers.
 
