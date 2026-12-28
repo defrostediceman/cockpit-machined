@@ -922,6 +922,7 @@ vm-check *args:
     containers() {
         set -e
         page tcont.mjs "fetch pull create details"
+        page tkeys.mjs container
         host "cmtest-c1 runs" 'machinectl show cmtest-c1 -p State --value | grep -qx running'
         host "its settings are only for root" '[ "$(stat -c %a /etc/systemd/nspawn/cmtest-c1.nspawn)" = 600 ]'
         host "the shell of the console has the system call filters of the container" \
@@ -1230,6 +1231,9 @@ vm-check *args:
         echo "ok        the page shows the address of cmtest-fu"
         host "anna has the password that was given" \
             "(sleep 2; echo cmtest-pw; sleep 3) | timeout 20 $ssh -tt anna@$address \"su anna -c 'echo the-password-is-right'\" | grep -q the-password-is-right"
+        page tkeys.mjs vm
+        [ "$(vm "$ssh anna@$address cat Keys" < /dev/null)" = Key_c ] || die "the keys for touch screens do not reach cmtest-fu"
+        echo "ok        the keys for touch screens reach cmtest-fu"
         page tcards.mjs "bad first add restart look"
         soon "the interfaces of the added cards are on the host" 'ip link show vt-cmtest-fu+2 >/dev/null && ip link show vt-cmtest-fu+3 >/dev/null'
         guest() {

@@ -1,0 +1,58 @@
+// SPDX-License-Identifier: LGPL-2.1-or-later
+// What the pages share for the screen of a phone
+
+// There, a row of a table becomes a list with the name of its column before each value.
+// The condition is that of PatternFly.
+@container pf-v6-contain-table (max-width: calc(48rem - 1px)) {
+    .pf-m-grid-md.pf-v6-c-table {
+        // a long name takes more lines, not a wider table
+        grid-template-columns: minmax(0, 1fr);
+        overflow-wrap: anywhere;
+
+        tbody > tr:not(.pf-v6-c-table__expandable-row) {
+            grid-template-columns: minmax(0, 1fr);
+
+            > [data-label]:empty {
+                display: none;
+            }
+
+            // Buttons get a line of their own; a menu stays in the corner
+            > [data-label=""]:not(:empty, :has(.pf-v6-c-menu-toggle)) {
+                display: flex;
+                flex-wrap: wrap;
+                gap: var(--pf-t--global--spacer--sm);
+                grid-area: auto / 1 / auto / -1;
+                margin: 0;
+
+                &::before {
+                    display: none;
+                }
+            }
+
+            > [data-label] > :is(.pf-v6-c-label, .pf-v6-c-button) {
+                justify-self: start;
+            }
+        }
+
+        .pf-v6-c-label__text {
+            white-space: normal;
+        }
+
+        .ct-numeric-column,
+        .network-number {
+            text-align: start;
+        }
+    }
+}
+
+@media (max-width: 767px) {
+    // the lines of a file do not make its table wider
+    .pf-v6-c-code-block__pre {
+        overflow-wrap: anywhere;
+    }
+
+    // the line between two groups of a toolbar, which are below each other here
+    .pf-v6-c-toolbar .pf-v6-c-divider.pf-m-vertical {
+        display: none;
+    }
+}

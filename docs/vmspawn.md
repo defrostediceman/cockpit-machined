@@ -31,7 +31,8 @@ The "Virtual machines" page runs disk images with
 - Shares [directories of the host](#shared-directories) with VMs.
 - Passes [USB devices of the host](#usb-devices) to VMs.
 - Inserts, changes and ejects a CD image, from the next start on.
-- Opens VNC and serial consoles.
+- Opens VNC and serial consoles. On a touch screen they have a row of keys that
+  a phone's keyboard lacks: Esc, Tab, Ctrl, Ctrl+C, Ctrl+D and the arrows.
 - Opens the consoles of VMs that
   [spawnah](https://github.com/defrostediceman/spawnah) runs, from
   `/run/spawnah/NAME/console` and `/run/spawnah/NAME/vnc`, and the display of

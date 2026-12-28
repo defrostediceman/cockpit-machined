@@ -81,6 +81,6 @@ await steps(t, 'storage', {
                 .click({ timeout: 30000 });
         await t.page.frameLocator('iframe[name="cockpit1:localhost/storage"]').locator('#storage-failing')
                 .waitFor({ timeout: 10000 });
-        await shot('overview');
+        await t.page.screenshot({ path: '/w/storage-overview.png', fullPage: true });
     },
 }, 'look health follow overview');

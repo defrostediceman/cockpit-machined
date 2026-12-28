@@ -11,6 +11,7 @@ import { createRoot } from 'react-dom/client';
 import { BackupsApp } from './backups/app.jsx';
 
 import "./backups/backups.scss";
+import "./shared/narrow.scss";
 
 document.addEventListener("DOMContentLoaded", () => {
     createRoot(document.getElementById('app')!).render(<BackupsApp />);

@@ -36,6 +36,8 @@ import React from 'react';
 
 import RFB from '@novnc/novnc/lib/rfb';
 
+import { VncKeys } from '../common/ConsoleKeys';
+
 /* HACK - there is something weird going on with NoVNC modules and the
  * way we bundle things. The default export should be the RFB
  * class/constructor, but we get a wrapper that has the constructor in
@@ -191,8 +193,11 @@ export const VncConsole = ({
     };
 
     return (
-        <div className="vm-console-vnc">
-            <div id={consoleContainerId} ref={novncElem} />
-        </div>
+        <>
+            <VncKeys rfb={rfb} />
+            <div className="vm-console-vnc">
+                <div id={consoleContainerId} ref={novncElem} />
+            </div>
+        </>
     );
 };
