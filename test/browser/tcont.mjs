@@ -109,6 +109,20 @@ await steps(t, 'cont', {
     },
     // it asks for the address after it was started
     address: async () => { await expand(C); await tab(C, 'Details'); await crow(C).getByText(/^10\.67\.0\.\d+$/).waitFor({ timeout: 30000 }); await shot('address') },
+    fixed: async () => {
+        await expand(C); await tab(C, 'Details');
+        await f.click('#container-network-edit-' + C);
+        await f.fill('#container-network-dialog-address', '10.67.0.7');
+        await f.fill('#container-network-dialog-gateway', '10.67.0.1');
+        await f.fill('#container-network-dialog-dns', '10.67.0.54');
+        await f.click('#container-network-dialog-save');
+        await f.getByText('The IP address needs a prefix length').waitFor({ timeout: 10000 });
+        await f.fill('#container-network-dialog-address', '10.67.0.7/24');
+        await shot('fixed');
+        await f.click('#container-network-dialog-save'); await gone(f.locator('#container-network-dialog-network'));
+        await menu(C, 'Force restart');
+        await crow(C).getByText('10.67.0.7', { exact: true }).waitFor({ timeout: 60000 });
+    },
     netveth: async () => {
         await expand(C); await tab(C, 'Details');
         await f.click('#container-network-edit-' + C); await f.selectOption('#container-network-dialog-network', 'veth');

@@ -35,6 +35,7 @@ import {
     validEnvName, validPath, validPort, validateContainerName,
 } from '../machinedApi/containers';
 import { sourceProblem, verificationHint } from './dialogs';
+import { FixedAddressFields, NO_ADDRESS } from './FixedAddress';
 import { containerState } from './state';
 
 const _ = cockpit.gettext;
@@ -190,6 +191,7 @@ export const ImageRunModal = ({ image }: { image?: Machine }) => {
     const [command, setCommand] = useState(quoteWords(first.command));
     const [network, setNetwork] = useState<ContainerNetwork>(first.command.length > 0 || !imageName ? "host" : "veth");
     const [bridge, setBridge] = useState<string | null>(null);
+    const [fixed, setFixed] = useState(NO_ADDRESS);
     const [bridges, setBridges] = useState<string[]>([]);
     // null until it is known
     const [networkd, setNetworkd] = useState<boolean | null>(null);
@@ -217,6 +219,8 @@ export const ImageRunModal = ({ image }: { image?: Machine }) => {
     const ready = imageName ? !!selected : !!source.trim();
     const download = containerState.downloads.find(d => d.name == fetching);
     const hint = isUrl(source.trim()) ? verificationHint(source.trim(), "checksum") : null;
+    // one that is still to be downloaded may name a program
+    const runsProgram = !!command.trim() || !(imageName || hint);
 
     function onImageChange(name: string) {
         const defaults = defaultsOf(name);
@@ -292,6 +296,7 @@ export const ImageRunModal = ({ image }: { image?: Machine }) => {
             command: splitWords(command),
             network,
             bridge: network == "veth" ? bridge : null,
+            fixed: bridge && runsProgram && fixed.address.trim() ? fixed : null,
             volumes: volumes.filter(v => !!v).map(v => ({
                 hostPath: String(v.hostPath),
                 containerPath: String(v.containerPath),
@@ -436,6 +441,8 @@ export const ImageRunModal = ({ image }: { image?: Machine }) => {
                                                 ? _("systemd-networkd does not run on this host: the container gets no address automatically, only from another DHCP server on the bridge.")
                                                 : _("systemd-networkd does not run on this host: the container gets no address automatically.")} />}
                         </FormGroup>
+
+                        {bridge && runsProgram && <FixedAddressFields id="run-image-dialog" value={fixed} onChange={setFixed} />}
 
                         <FormGroup fieldId='run-image-dialog-memory' label={_("Memory limit")}>
                             <Flex alignItems={{ default: 'alignItemsCenter' }} className="ct-input-group-spacer-sm modal-run-limiter" id="run-image-dialog-memory-limit">

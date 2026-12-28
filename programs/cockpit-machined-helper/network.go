@@ -18,8 +18,8 @@ import (
 
 // The network of a container that runs a program and no operating system: "network NAME", for its unit.  Nothing in such
 // a container sets up the link that systemd-nspawn gives it, and its programs may not.  A systemd-networkd of its own
-// does, in the network namespace of the container and with an address from DHCP or IPv6 router advertisements.  The unit
-// has empty directories for its files, and hides the system bus, where that of the host has the name.
+// does, in the network namespace of the container, with a fixed address or one from DHCP or IPv6 router advertisements.
+// The unit has empty directories for its files, and hides the system bus, where that of the host has the name.
 
 const (
 	networkd      = "/usr/lib/systemd/systemd-networkd"
@@ -27,13 +27,14 @@ const (
 	networkConfig = `[Match]
 Name=host0
 
-[Network]
-DHCP=yes
-
 [DHCPv4]
 ClientIdentifier=mac
 SendHostname=no
+
+[Network]
 `
+	// before each line of a fixed address, in the settings of the container
+	networkMark = "# cockpit-machined-network="
 )
 
 // The package syscall does not have these
@@ -57,7 +58,11 @@ func network(ctx context.Context, args []string) (any, error) {
 	if !private {
 		return nil, errors.New("the container shares the network of the host")
 	}
-	if err := os.WriteFile("/etc/systemd/network/00-container.network", []byte(networkConfig), 0o644); err != nil {
+	settings, err := os.ReadFile(nspawn + "/" + args[0] + ".nspawn")
+	if err != nil {
+		return nil, err
+	}
+	if err := os.WriteFile("/etc/systemd/network/00-container.network", []byte(networkConfig+chosenAddress(string(settings))), 0o644); err != nil {
 		return nil, err
 	}
 	// install knows the users of the system that only systemd knows
@@ -93,6 +98,20 @@ func network(ctx context.Context, args []string) (any, error) {
 			}
 		}
 	}
+}
+
+// What [Network] says about the address: the fixed one of the settings, or DHCP
+func chosenAddress(settings string) string {
+	fixed := ""
+	for line := range strings.Lines(settings) {
+		if setting, ok := strings.CutPrefix(line, networkMark); ok {
+			fixed += setting
+		}
+	}
+	if fixed == "" {
+		return "DHCP=yes\n"
+	}
+	return fixed
 }
 
 func leaderOf(name string) (leader, error) {

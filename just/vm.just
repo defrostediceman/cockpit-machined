@@ -947,6 +947,9 @@ vm-check *args:
         vm 'kill -9 $(systemctl show -P MainPID cockpit-machined-container-network@cmtest-c1)' < /dev/null
         soon "its network service comes back" "systemctl -q is-active cockpit-machined-container-network@cmtest-c1 && $net | grep -q 'inet 10\\.67\\.0\\.'"
         host "the networkd of the host is not disturbed" '[ "$(busctl status org.freedesktop.network1 | sed -n s/^Unit=//p)" = systemd-networkd.service ] && networkctl --no-pager status cmtest-ctbr | grep -q configured'
+        page tcont.mjs fixed
+        soon "cmtest-c1 has its fixed address, gateway and DNS server, and no other" \
+            'l=$(machinectl show cmtest-c1 -p Leader --value); [ "$(nsenter -t $l -n ip -4 -o addr show dev host0 | grep -c inet)" = 1 ] && nsenter -t $l -n ip -4 -o addr show dev host0 | grep -q "inet 10\.67\.0\.7/24" && nsenter -t $l -n ip route show default | grep -q "via 10\.67\.0\.1 " && [ "$(cat /proc/$l/root/etc/resolv.conf)" = "nameserver 10.67.0.54" ]'
         page tcont.mjs netveth
         host "and back to a link of its own" '! grep -q ^Bridge= /etc/systemd/nspawn/cmtest-c1.nspawn && grep -qx VirtualEthernet=yes /etc/systemd/nspawn/cmtest-c1.nspawn'
         vm sh -s <<'EOF' || die "cmtest-alpine could not get another layer"
