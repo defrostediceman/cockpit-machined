@@ -57,8 +57,17 @@ function downloadProblem(support: DownloadSupport): string | null {
     return null;
 }
 
+/* Why an image cannot be downloaded from an address; null when it can */
+export function sourceProblem(source: string): string | null {
+    if (/\s/.test(source) || source.startsWith("-"))
+        return _("An image cannot be downloaded from this address");
+    // say now what the download would fail with later
+    const { support } = containerState;
+    return support && !(isUrl(source) ? support.tar : support.oci) ? downloadProblem(support) : null;
+}
+
 /* What the verification of an archive is worth; only a signature says who made it */
-function verificationHint(source: string, verify: ImageVerification): { text: string, warning: boolean } {
+export function verificationHint(source: string, verify: ImageVerification): { text: string, warning: boolean } {
     if (verify == "signature")
         return { text: _("Checked against the SHA256SUMS file next to the archive, and that file against its signature in SHA256SUMS.gpg."), warning: false };
     if (source.startsWith("http://")) {
@@ -152,13 +161,9 @@ export const ImagePullModal = () => {
 
     function onDownload() {
         const from = source.trim();
-        if (/\s/.test(from) || from.startsWith("-")) {
-            setSourceError(_("An image cannot be downloaded from this address"));
-            return;
-        }
-        // say now what the download would fail with later
-        if (unsupported && !isUrl(from)) {
-            setSourceError(unsupported);
+        const problem = sourceProblem(from);
+        if (problem) {
+            setSourceError(problem);
             return;
         }
         const error = validateContainerName(imageName, appState.machines) ||

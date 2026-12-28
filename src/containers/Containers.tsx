@@ -19,6 +19,7 @@ import { DropdownItem } from "@patternfly/react-core/dist/esm/components/Dropdow
 import { FormSelect, FormSelectOption } from "@patternfly/react-core/dist/esm/components/FormSelect";
 import { LabelGroup } from "@patternfly/react-core/dist/esm/components/Label";
 import { List, ListItem } from "@patternfly/react-core/dist/esm/components/List";
+import { Modal, ModalBody, ModalHeader } from '@patternfly/react-core/dist/esm/components/Modal';
 import { Spinner } from "@patternfly/react-core/dist/esm/components/Spinner";
 import { Toolbar, ToolbarContent, ToolbarItem } from "@patternfly/react-core/dist/esm/components/Toolbar";
 import { Tooltip } from "@patternfly/react-core/dist/esm/components/Tooltip";
@@ -31,6 +32,7 @@ import { ListingPanel } from 'cockpit-components-listing-panel.jsx';
 import { ListingTable, type ListingTableRowProps } from "cockpit-components-table.jsx";
 import { Terminal, TerminalState } from "cockpit-components-terminal.jsx";
 import { useDialogs } from 'dialogs.jsx';
+import { useOn } from 'hooks';
 import { distanceToNow } from 'timeformat';
 import { superuser } from "superuser.js";
 
@@ -68,6 +70,26 @@ const failedRun = (container: Machine) =>
     container.connectionName == "system" && !container.running &&
         (container.guest ? !!container.failed : containerState.store.failed.includes(container.name));
 
+/* The shell of the "Console" tab, for the menu */
+const ContainerConsoleModal = ({ connection, name }: { connection: Machine["connectionName"], name: string }) => {
+    const Dialogs = useDialogs();
+    useOn(appState, "changed");
+    const container = containerState.containers().find(c => c.connectionName == connection && c.name == name);
+
+    return (
+        <Modal isOpen id="container-console-dialog" position="top" variant="large" onClose={Dialogs.close}
+               // that key belongs to the programs in the terminal
+               onEscapePress={() => null}>
+            <ModalHeader title={cockpit.format(_("Console of $0"), name)} />
+            <ModalBody>
+                {container?.running
+                    ? <ContainerTerminal container={container} shell inDialog />
+                    : <EmptyStatePanel title={_("Container is not running")} />}
+            </ModalBody>
+        </Modal>
+    );
+};
+
 const ContainerActions = ({ container }: { container: Machine }) => {
     const Dialogs = useDialogs();
     const isRunning = isActive(container);
@@ -80,6 +102,15 @@ const ContainerActions = ({ container }: { container: Machine }) => {
 
     const actions = [];
 
+    if (hasShell(container)) {
+        actions.push(
+            <DropdownItem key="console"
+                          onClick={() => Dialogs.show(<ContainerConsoleModal connection={container.connectionName} name={container.name} />)}>
+                {_("Open console")}
+            </DropdownItem>,
+            <Divider key="separator-console" />,
+        );
+    }
     if (isRunning) {
         actions.push(
             <DropdownItem key="stop"
@@ -317,11 +348,11 @@ const ContainerIntegration = ({ container }: { container: Machine }) => {
 };
 
 /* A terminal in an expanded row: the journal of the container, or a shell in it */
-const ContainerTerminal = ({ container, shell }: { container: Machine, shell: boolean }) => {
+const ContainerTerminal = ({ container, shell, inDialog = false }: { container: Machine, shell: boolean, inDialog?: boolean }) => {
     const [terminal, setTerminal] = useState<TerminalState | null>(null);
     const up = container.state == "running";
     const leader = container.running?.leader;
-    const id = `container-${container.connectionName}-${container.name}-${shell ? "console" : "logs"}`;
+    const id = `container-${container.connectionName}-${container.name}-${shell ? "console" : "logs"}${inDialog ? "-dialog" : ""}`;
 
     useEffect(() => {
         if (shell && (!up || (container.connectionName == "system" && !superuser.allowed))) {
@@ -445,7 +476,6 @@ export const Containers = ({
     textFilter: string,
 }) => {
     const Dialogs = useDialogs();
-    const haveImages = containerState.images().some(i => i.connectionName == "system");
 
     const columnTitles = [
         { title: _("Container"), transforms: [cellWidth(20)], sortable: true },
@@ -488,7 +518,7 @@ export const Containers = ({
                 <ToolbarItem>
                     <Button variant="primary"
                             id="containers-containers-create-container-btn"
-                            isDisabled={!haveImages || !superuser.allowed}
+                            isDisabled={!superuser.allowed}
                             onClick={() => Dialogs.show(<ImageRunModal />)}>
                         {_("Create container")}
                     </Button>

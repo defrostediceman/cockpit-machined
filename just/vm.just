@@ -921,7 +921,7 @@ vm-check *args:
 
     containers() {
         set -e
-        page tcont.mjs "pull create details"
+        page tcont.mjs "fetch pull create details"
         host "cmtest-c1 runs" 'machinectl show cmtest-c1 -p State --value | grep -qx running'
         host "its settings are only for root" '[ "$(stat -c %a /etc/systemd/nspawn/cmtest-c1.nspawn)" = 600 ]'
         host "the shell of the console has the system call filters of the container" \

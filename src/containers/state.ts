@@ -10,8 +10,8 @@ import { appState } from '../state';
 import { errorMessage } from '../helpers';
 import {
     type ContainerStore, type DownloadSupport, type HostDownload, type ImageVerification,
-    cancelDownload, downloadFailure, emptyStore, forgetDownload, isContainer, isImage, readContainerStore, readDownloads,
-    readDownloadSupport, readLayeredSizes, startDownload,
+    cancelDownload, downloadFailure, emptyStore, forgetDownload, imageNameFor, isContainer, isImage, readContainerStore, readDownloads,
+    readDownloadSupport, readLayeredSizes, startDownload, validateContainerName,
 } from '../machinedApi/containers';
 
 const _ = cockpit.gettext;
@@ -52,6 +52,8 @@ class ContainerState extends EventEmitter<ContainerStateEvents> {
     downloads: PendingDownload[] = [];
     /* Started here and not on the host's list yet */
     #starting = new Set<string>();
+    /* Who wants to know why a download failed, in place of a notification */
+    #failures = new Map<string, (detail: string) => void>();
     /* What the systemd of the host can download; null until it has been asked */
     support: DownloadSupport | null = null;
 
@@ -210,7 +212,7 @@ class ContainerState extends EventEmitter<ContainerStateEvents> {
             ended = true;
             const failure = downloadFailure(download);
             if (failure)
-                appState.addNotification({ text: cockpit.format(_("Failed to download image $0"), download.source), detail: failure });
+                this.#failed(download.name, download.source, failure);
         }
         // the host lists them by name: the ones known here keep their place
         const known = this.downloads.map(d => d.name);
@@ -258,12 +260,57 @@ class ContainerState extends EventEmitter<ContainerStateEvents> {
                 throw new Error(cockpit.format(_("$0 is no longer the image that was downloaded from $1"), name, source));
             await startDownload(source, name, verify, again);
         } catch (ex) {
-            appState.addNotification({
-                text: cockpit.format(_("Failed to download image $0"), source),
-                detail: errorMessage(ex),
-            });
+            this.#failed(name, source, errorMessage(ex));
         }
         await this.readDownloads();
+    }
+
+    #failed(name: string, source: string, detail: string) {
+        const tell = this.#failures.get(name);
+        if (tell)
+            tell(detail);
+        else
+            appState.addNotification({ text: cockpit.format(_("Failed to download image $0"), source), detail });
+    }
+
+    /* The image of a source: the one that was downloaded from there already,
+     * or a new one, once it is here.  Its name is free, and not "reserved".
+     */
+    async fetch(source: string, reserved: string, onName: (name: string) => void): Promise<Machine> {
+        const find = () => this.images().find(i => i.connectionName == "system" && this.store.sources[i.name]?.source == source);
+        await this.refreshAll();
+        const present = find();
+        if (present)
+            return present;
+
+        const base = imageNameFor(source) || "image";
+        let name = base;
+        for (let i = 2; name == reserved || validateContainerName(name, appState.machines) || this.isDownloading(name); i++)
+            name = `${base}-${i}`;
+
+        let failure: string | null = null;
+        this.#failures.set(name, detail => { failure = detail });
+        onName(name);
+        try {
+            await new Promise<void>(resolve => {
+                const off = this.on("changed", () => {
+                    if (!this.isDownloading(name)) {
+                        off();
+                        resolve();
+                    }
+                });
+                this.pull(source, name, "checksum");
+            });
+        } finally {
+            this.#failures.delete(name);
+        }
+        if (failure !== null)
+            throw new Error(failure);
+        await this.refreshAll();
+        const image = find();
+        if (!image)
+            throw new Error(_("The image was not downloaded"));
+        return image;
     }
 
     /* Stop a download, which may wait for its turn */
