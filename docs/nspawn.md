@@ -32,6 +32,9 @@ writable layer. Containers from other images get a full copy.
   address. The host needs `systemd-networkd` installed, though it need not run,
   and something has to hand out addresses: the DHCP server of the bridge's
   network, or the host's own `systemd-networkd` for a private link to the host.
+- Gives such a container a fixed address on a bridge instead, with a gateway and
+  DNS servers, when it is created or with **edit** next to its network. Nothing
+  checks that the address is free: choose one that DHCP does not hand out.
 - Starts, stops, restarts, renames and deletes containers. A program gets the
   stop signal of its image, or `SIGTERM`, and ten seconds to end. Containers
   that an earlier version made from an image without a stop signal are ended at

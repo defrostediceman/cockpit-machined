@@ -21,6 +21,7 @@ import { call, machined } from './client';
 import { PREVIOUS, runContainerUpdate } from './containerupdates';
 import { helper, listBridges, machineStart, machineTerminate, setAutostart, validBridgeName as validBridge } from './engine';
 import { forceStopUnit, stopUnit } from './guestunits';
+import { validAddress, validPrefixedAddress } from './network';
 
 const _ = cockpit.gettext;
 
@@ -30,6 +31,10 @@ const MANAGER = "org.freedesktop.machine1.Manager";
 const IMAGES = "/var/lib/machines";
 const SETTINGS = "/etc/systemd/nspawn";
 const IMAGE_MARK = "# cockpit-machined-image=";
+/* Lines of [Network] for the systemd-networkd of a container that has a
+ * fixed address, see programs/cockpit-machined-helper/network.go
+ */
+const NETWORK_MARK = "# cockpit-machined-network=";
 /* Where an image came from, one file for each, so that it can be pulled again */
 const SOURCES = "/var/lib/cockpit-machined/images";
 /* Held by a download from its start to its end, and by whoever removes layers */
@@ -63,6 +68,9 @@ export type ContainerNetwork = "host" | "veth";
 export interface Volume { hostPath: string, containerPath: string, readOnly: boolean }
 export interface PublishedPort { protocol: "tcp" | "udp", hostPort: string, containerPort: string }
 
+/* As it is typed: DNS servers have spaces between them */
+export interface FixedAddress { address: string, gateway: string, dns: string }
+
 export interface ContainerSettings {
     /* The image it was made from; null when we do not know */
     image: string | null;
@@ -74,6 +82,8 @@ export interface ContainerSettings {
     network: ContainerNetwork;
     /* The bridge of the host that the link is a port of; null for a link to the host alone */
     bridge: string | null;
+    /* On a bridge, for a container that runs a program; null for one from DHCP */
+    fixed: FixedAddress | null;
     /* Bytes */
     memoryMax: number | null;
     cpuWeight: number | null;
@@ -99,6 +109,7 @@ export const defaultSettings = (): ContainerSettings => ({
     ports: [],
     network: "veth",
     bridge: null,
+    fixed: null,
     memoryMax: null,
     cpuWeight: null,
     restart: "no",
@@ -158,6 +169,34 @@ function carried(line: string): boolean {
 /* Why these settings cannot be written, or null when they can.  All of it
  * ends up in files that systemd trusts.
  */
+const wordsOf = (text: string) => text.trim().split(/\s+/)
+        .filter(Boolean);
+
+/* What is wrong with a fixed address */
+export function fixedProblem({ address, gateway, dns }: FixedAddress): string | null {
+    if (!validPrefixedAddress(address.trim()))
+        return _("The IP address needs a prefix length, such as 192.0.2.10/24");
+    if (gateway.trim() && !(validAddress(gateway.trim()) && gateway.includes(":") == address.includes(":")))
+        return _("The gateway has to be an address of the same kind as the IP address");
+    if (!wordsOf(dns).every(validAddress))
+        return _("The DNS servers have to be IP addresses");
+    return null;
+}
+
+const formatFixed = ({ address, gateway, dns }: FixedAddress): string[] => [
+    "Address=" + address.trim(),
+    ...gateway.trim() ? ["Gateway=" + gateway.trim()] : [],
+    ...wordsOf(dns).map(server => "DNS=" + server),
+].map(line => NETWORK_MARK + line);
+
+function parseFixed(lines: string[]): FixedAddress | null {
+    const values = (key: string) => lines.filter(l => l.startsWith(NETWORK_MARK + key + "="))
+            .map(l => l.slice(NETWORK_MARK.length + key.length + 1).trim())
+            .join(" ");
+    const fixed = { address: values("Address"), gateway: values("Gateway"), dns: values("DNS") };
+    return fixed.address ? fixed : null;
+}
+
 export function settingsProblem(settings: ContainerSettings): string | null {
     if (settings.image !== null && !/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$/.test(settings.image))
         return _("This is not a valid image name");
@@ -177,6 +216,10 @@ export function settingsProblem(settings: ContainerSettings): string | null {
         return _("This is not a valid network type");
     if (settings.bridge !== null && !validBridge(settings.bridge))
         return _("This is not a valid bridge name");
+    if (settings.fixed && settings.command.length == 0)
+        return _("A container that boots an operating system gets its address from there");
+    if (settings.fixed && fixedProblem(settings.fixed))
+        return fixedProblem(settings.fixed);
     if (settings.memoryMax !== null && !(Number.isSafeInteger(settings.memoryMax) && settings.memoryMax >= 0))
         return _("The memory limit has to be a whole number of bytes");
     if (settings.cpuWeight !== null && !(Number.isSafeInteger(settings.cpuWeight) && settings.cpuWeight >= 1 && settings.cpuWeight <= 10000))
@@ -299,9 +342,12 @@ export function parseSettings(text: string): ContainerSettings {
     let boot = true;
 
     // eslint-disable-next-line no-control-regex
-    const mark = text.split(/[\n\r\x00]/).find(l => l.startsWith(IMAGE_MARK));
+    const lines = text.split(/[\n\r\x00]/);
+    const mark = lines.find(l => l.startsWith(IMAGE_MARK));
     if (mark)
         settings.image = mark.slice(IMAGE_MARK.length).trim() || null;
+
+    settings.fixed = parseFixed(lines);
 
     for (const [key, value] of ini.Exec ?? []) {
         if (key == "Boot")
@@ -379,6 +425,7 @@ export function formatSettings(settings: ContainerSettings, layered: boolean): s
     const lines = [
         "# Written by cockpit-machined",
         IMAGE_MARK + (settings.image ?? ""),
+        ...settings.fixed && settings.bridge ? formatFixed(settings.fixed) : [],
         "",
         "[Exec]",
         "Boot=" + (boot ? "yes" : "no"),
@@ -1461,10 +1508,16 @@ export async function containerRename(machine: Machine, newName: string): Promis
  */
 const NETWORK_KEYS = ["Private", "VirtualEthernet", "Bridge", "Port"];
 
-export function withNetwork(text: string, network: ContainerNetwork, bridge: string | null): string {
+export function withNetwork(text: string, network: ContainerNetwork, bridge: string | null, fixed: FixedAddress | null = null): string {
     if (bridge !== null && (network != "veth" || !validBridge(bridge)))
         throw new Error(_("This is not a valid bridge name"));
-    const lines = text.replace(/\n+$/, "").split("\n");
+    const problem = fixed && fixedProblem(fixed);
+    if (problem)
+        throw new Error(problem);
+    const lines = text.replace(/\n+$/, "").split("\n")
+            .filter(l => !l.startsWith(NETWORK_MARK));
+    if (fixed && bridge)
+        lines.splice(lines.findIndex(l => l.startsWith(IMAGE_MARK)) + 1, 0, ...formatFixed(fixed));
     const start = lines.findIndex(l => l.trim() == "[Network]");
     let end = start < 0 ? lines.length : lines.findIndex((l, i) => i > start && /^\s*\[/.test(l));
     if (end < 0)
@@ -1495,7 +1548,9 @@ mv -f -- "$f.new" "$f"
 `;
 
 /* The network of a container, from the next time it starts */
-export async function containerSetNetwork(machine: Machine, network: ContainerNetwork, bridge: string | null): Promise<void> {
+export async function containerSetNetwork(
+    machine: Machine, network: ContainerNetwork, bridge: string | null, fixed: FixedAddress | null = null
+): Promise<void> {
     if (machine.connectionName != "system" || !validName(machine.name))
         throw new Error(_("Only containers of the system have settings here"));
     const file = `${SETTINGS}/${machine.name}.nspawn`;
@@ -1504,7 +1559,7 @@ export async function containerSetNetwork(machine: Machine, network: ContainerNe
         throw new Error(cockpit.format(_("$0 has no settings from this page"), machine.name));
     await runScript(SET_SETTINGS, [machine.name], {
         [NOT_OURS]: cockpit.format(_("The settings of $0 were not written by this page"), machine.name),
-    }, withNetwork(text, network, bridge));
+    }, withNetwork(text, network, bridge, fixed));
 }
 
 /* What the container wrote to the journal of the host */

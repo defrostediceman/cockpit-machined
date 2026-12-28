@@ -26,6 +26,7 @@ import {
     type ContainerNetwork, type ContainerSettings, type DownloadSupport, type ImageVerification,
     containerDelete, containerForgetPrevious, containerGoBack, containerRename, containerSetNetwork, containerUpdate, imageDelete, imageNameFor, isUrl, listBridges, validateContainerName,
 } from '../machinedApi/containers';
+import { FixedAddressFields, NO_ADDRESS } from './FixedAddress';
 import { containerState } from './state';
 
 const _ = cockpit.gettext;
@@ -377,6 +378,7 @@ export const ContainerNetworkModal = ({ container, settings }: { container: Mach
     const Dialogs = useDialogs();
     const [network, setNetwork] = useState<ContainerNetwork>(settings.network);
     const [bridge, setBridge] = useState<string | null>(settings.network == "veth" ? settings.bridge : null);
+    const [fixed, setFixed] = useState(settings.fixed ?? NO_ADDRESS);
     const [bridges, setBridges] = useState<string[]>(settings.bridge ? [settings.bridge] : []);
     const [dialogError, setDialogError] = useState<string | null>(null);
     const [inProgress, setInProgress] = useState(false);
@@ -391,7 +393,8 @@ export const ContainerNetworkModal = ({ container, settings }: { container: Mach
             return;
         setInProgress(true);
         try {
-            await containerSetNetwork(container, network, network == "veth" ? bridge : null);
+            await containerSetNetwork(container, network, network == "veth" ? bridge : null,
+                                      bridge && fixed.address.trim() ? fixed : null);
             await containerState.refreshAll();
             Dialogs.close();
         } catch (ex) {
@@ -427,6 +430,8 @@ export const ContainerNetworkModal = ({ container, settings }: { container: Mach
                             <FormHelper fieldId="container-network-dialog-network" variant="warning"
                                         helperText={_("The network of the host has no published ports: those of this container are removed.")} />}
                     </FormGroup>
+                    {bridge && settings.command.length > 0 &&
+                        <FixedAddressFields id="container-network-dialog" value={fixed} onChange={setFixed} />}
                 </Form>
             </ModalBody>
             <ModalFooter>

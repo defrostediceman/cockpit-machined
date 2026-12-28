@@ -923,6 +923,22 @@ describe("another network for a container", () => {
         assert.equal(withNetwork("[Exec]\nBoot=yes\n", "veth", "br0"), "[Exec]\nBoot=yes\n\n[Network]\nBridge=br0\n");
     });
 
+    test("a fixed address is for a program on a bridge", () => {
+        const fixed = { address: "192.0.2.10/24", gateway: "192.0.2.1", dns: "192.0.2.53 2001:db8::53" };
+        const program = { ...defaultSettings(), image: "alpine", command: ["/bin/sh"] };
+        const text = formatSettings({ ...program, bridge: "br0", fixed }, false);
+        assert.match(text, /^# Written by cockpit-machined\n# cockpit-machined-image=alpine\n# cockpit-machined-network=Address=192\.0\.2\.10\/24\n# cockpit-machined-network=Gateway=192\.0\.2\.1\n# cockpit-machined-network=DNS=192\.0\.2\.53\n# cockpit-machined-network=DNS=2001:db8::53\n\n/);
+        assert.deepEqual(parseSettings(text).fixed, fixed);
+        // the dialog for the network writes the same, and takes it away again
+        assert.equal(withNetwork(formatSettings(program, false), "veth", "br0", fixed), text);
+        assert.equal(withNetwork(text, "veth", "br0"), formatSettings({ ...program, bridge: "br0" }, false));
+        assert.equal(parseSettings(withNetwork(text, "host", null, fixed)).fixed, null);
+
+        for (const wrong of [{ address: "192.0.2.10" }, { address: "192.0.2.10/24\nDHCP=yes" }, { gateway: "2001:db8::1" }, { gateway: "x" }, { dns: "one.example" }])
+            assert.throws(() => withNetwork(text, "veth", "br0", { ...fixed, ...wrong }), /address/i);
+        assert.throws(() => formatSettings({ ...program, command: [], bridge: "br0", fixed }, false), /boots an operating system/);
+    });
+
     test("only the name of a bridge, and only for a private network", () => {
         for (const bad of ["", "br0\nPrivate=no", "a/b", "-x"])
             assert.throws(() => withNetwork(made, "veth", bad), /not a valid bridge name/);
