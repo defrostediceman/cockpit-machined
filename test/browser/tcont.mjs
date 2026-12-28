@@ -107,6 +107,8 @@ await steps(t, 'cont', {
         await shot('network'); await f.click('#container-network-dialog-save'); await gone(f.locator('#container-network-dialog-network'));
         await crow(C).locator('.container-network', { hasText: 'bridge cmtest-ctbr' }).waitFor({ timeout: 10000 });
     },
+    // it asks for the address after it was started
+    address: async () => { await expand(C); await tab(C, 'Details'); await crow(C).getByText(/^10\.67\.0\.\d+$/).waitFor({ timeout: 30000 }); await shot('address') },
     netveth: async () => {
         await expand(C); await tab(C, 'Details');
         await f.click('#container-network-edit-' + C); await f.selectOption('#container-network-dialog-network', 'veth');

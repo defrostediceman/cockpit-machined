@@ -25,8 +25,10 @@ install-machined: (_install "machined" "dist" metainfo_machined) (_install "stor
     install -d {{ quote(destdir + unitdir) }}/systemd-vmspawn@.service.d
     sed 's|/usr/libexec|{{ prefix }}/libexec|' packaging/systemd-vmspawn@-cockpit-machined.conf > {{ quote(destdir + unitdir) }}/systemd-vmspawn@.service.d/50-cockpit-machined.conf
     install -D -m 644 packaging/cockpit-machined-backup.conf {{ quote(destdir + unitdir) }}/cockpit-machined-backup.service.d/50-cockpit-machined.conf
+    install -D -m 644 packaging/systemd-nspawn@-cockpit-machined.conf {{ quote(destdir + unitdir) }}/systemd-nspawn@.service.d/50-cockpit-machined.conf
+    install -D -m 644 packaging/cockpit-machined-container-network@.service {{ quote(destdir + unitdir) }}/cockpit-machined-container-network@.service
     install -D -m 644 packaging/cockpit-machined-notify@.service {{ quote(destdir + unitdir) }}/cockpit-machined-notify@.service
-    sed -i {{ quote("s|/usr/libexec|" + prefix + "/libexec|") }} {{ quote(destdir + unitdir) }}/{cockpit-machined-backup.service.d/50-cockpit-machined.conf,cockpit-machined-notify@.service}
+    sed -i {{ quote("s|/usr/libexec|" + prefix + "/libexec|") }} {{ quote(destdir + unitdir) }}/{cockpit-machined-backup.service.d/50-cockpit-machined.conf,cockpit-machined-{notify,container-network}@.service}
     for unit in cockpit-machined-backup bootc-fetch-apply-updates systemd-sysupdate podman-auto-update; do \
         install -D -m 644 packaging/cockpit-machined-notify.conf {{ quote(destdir + unitdir) }}/$unit.service.d/50-cockpit-machined-notify.conf; \
     done

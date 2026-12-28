@@ -5,7 +5,7 @@
 // What the pages of cockpit-machined and its units run on the host, as root.  The first argument says what to do:
 // "backup" makes and restores backups with restic, grows disks and takes snapshots of a VM that runs, and "notify" tells
 // the administrator when a backup or a system update has failed.  See docs/backups.md.  What these print is JSON, and a
-// problem is a code that the page has a sentence for.  "shell" is a shell in a container.
+// problem is a code that the page has a sentence for.  "shell" is a shell in a container, and "network" gets one an address.
 package main
 
 import (
@@ -120,8 +120,10 @@ func main() {
 		os.Exit(execute(ctx, program, backupCommands, args, os.Stderr))
 	case "notify":
 		os.Exit(execute(ctx, program, notifyCommands, args, io.Discard))
+	case "network":
+		os.Exit(execute(ctx, program, map[string]command{"run": {1, 1, network}}, args, os.Stderr))
 	default:
-		fmt.Fprintln(os.Stderr, "usage: cockpit-machined-helper backup|notify COMMAND, or shell PID UNIT WORDS")
+		fmt.Fprintln(os.Stderr, "usage: cockpit-machined-helper backup|notify|network COMMAND, or shell PID UNIT WORDS")
 		os.Exit(1)
 	}
 }

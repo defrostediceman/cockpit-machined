@@ -1,0 +1,24 @@
+# Shipped by cockpit-machined
+[Unit]
+Description=Network of container %i
+Documentation=https://github.com/defrostediceman/cockpit-machined
+BindsTo=systemd-nspawn@%i.service
+After=systemd-nspawn@%i.service
+ConditionPathExists=/etc/systemd/nspawn/%i.nspawn
+ConditionFileIsExecutable=/usr/lib/systemd/systemd-networkd
+
+[Service]
+Type=notify
+NotifyAccess=all
+# only for a container of the page that runs a program and has a network of its own
+ExecCondition=/usr/bin/grep -qx "# Written by cockpit-machined" /etc/systemd/nspawn/%i.nspawn
+ExecCondition=/usr/bin/grep -qx "Boot=no" /etc/systemd/nspawn/%i.nspawn
+ExecCondition=/usr/bin/grep -qxE "VirtualEthernet=yes|Bridge=.+" /etc/systemd/nspawn/%i.nspawn
+ExecStart=/usr/libexec/cockpit-machined-helper network run %i
+Restart=on-failure
+RestartSec=2s
+# apart from the networkd of the host, which has sockets and files of the same names
+TemporaryFileSystem=/run/systemd /run/dbus /etc/systemd/network /usr/lib/systemd/network /var/lib/systemd/network
+BindReadOnlyPaths=/run/systemd/machines /run/systemd/notify /run/systemd/journal
+# networkd waits for udev otherwise, which does not know the links of a container
+ReadOnlyPaths=/sys
