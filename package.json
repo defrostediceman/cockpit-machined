@@ -26,7 +26,7 @@
     "eslint-plugin-jsx-a11y": "6.10.2",
     "eslint-plugin-react": "7.37.5",
     "eslint-plugin-react-hooks": "5.2.0",
-    "globals": "17.15.0",
+    "globals": "17.15.1",
     "neostandard": "0.14.2",
     "stylelint": "18.2.0",
     "stylelint-config-recommended-scss": "18.0.0",
