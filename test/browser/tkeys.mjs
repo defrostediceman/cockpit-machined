@@ -4,6 +4,11 @@ import { hostHas, start, steps } from './lib.mjs';
 const vm = process.env.CMTEST_STEPS == 'vm';
 const t = await start(vm ? 'machined' : 'machined/containers', { phone: true });
 const { page, f, shot } = t;
+const oneRow = async () => {
+    const rows = await f.locator('.console-keys button').evaluateAll(keys => new Set(keys.map(key => key.offsetTop)).size);
+    if (rows != 1)
+        throw new Error(`the keys take ${rows} rows`);
+};
 const tap = key => f.locator(`.console-keys [data-key="${key}"]`).tap();
 // how the keyboard of many a phone types: the page has no word before it is finished
 const compose = async text => {
@@ -22,20 +27,18 @@ await steps(t, 'keys', {
         await page.waitForTimeout(3000);
         const out = '/var/lib/machines/cmtest-c1.mstack/rw/data/cmtest-keys';
         await type('cat > /cmtest-keys\n');
-        await tap('Ctrl+D');
-        await type('sleep 1000\n');
-        await tap('Ctrl+C');
+        await tap('Control');
+        await type('d');
         // Ctrl for one character: the second "c" is only that
         await type('sleep 1000\n');
         await tap('Control');
         await compose('c');
-        await type('echo ac');
-        await tap('ArrowLeft');
-        await type('b');
-        await tap('ArrowRight');
-        await type(' > /');
+        await type('echo ab\n');
+        await tap('ArrowUp');
+        await type('c > /');
         await compose('cmtest-key');
         await tap('Tab');
+        await oneRow();
         await shot('keys-container');
         await type('\n');
         await hostHas(f, ['grep', '-qx', 'abc', out]);
@@ -52,16 +55,12 @@ await steps(t, 'keys', {
         await type('cmtest-pw\n');
         await page.waitForTimeout(5000);
         await type('sleep 1000\n');
-        await tap('Ctrl+C');
-        await type('sleep 1000\n');
         await tap('Control');
         await type('c');
         await type('echo Kez');
         await page.keyboard.press('Backspace');
-        await type('y_c > ~/Kegs');
-        await tap('ArrowLeft');
-        await page.keyboard.press('Backspace');
-        await type('y\n');
+        await type('y_c > ~/Keys\n');
+        await oneRow();
         await shot('keys-vm');
     },
 }, 'container');
