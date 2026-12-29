@@ -46,6 +46,7 @@ import {
 } from './vmDeviceDialogs.jsx';
 import { VmResourceDialog } from './vmResourceDialog.jsx';
 import { VncConsole } from './VncConsole.jsx';
+import { TerminalKeys } from '../common/ConsoleKeys';
 import { SharesCard } from './vmShares.jsx';
 import { UsbCard } from './vmUsb.jsx';
 import { SnapshotsCard } from './vmSnapshots.jsx';
@@ -503,6 +504,7 @@ const ConsoleCard = ({ machine } : { machine: Machine }) => {
                 <CardTitle component="h2">{vm && isUp && !serial && !graphical ? _("Console (view only)") : _("Console")}</CardTitle>
             </CardHeader>
             <CardBody>
+                {isUp && terminal && (serial || !vm) && hasWebgl2() && <TerminalKeys state={terminal} />}
                 <div id={id + "-terminal"} className="machine-terminal">
                     {body}
                 </div>

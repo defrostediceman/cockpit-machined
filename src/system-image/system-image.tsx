@@ -11,6 +11,7 @@ import { createRoot } from 'react-dom/client';
 import { SystemImageApp } from './app.jsx';
 
 import "./system-image.scss";
+import "../shared/narrow.scss";
 
 document.addEventListener("DOMContentLoaded", () => {
     createRoot(document.getElementById('app')!).render(<SystemImageApp />);

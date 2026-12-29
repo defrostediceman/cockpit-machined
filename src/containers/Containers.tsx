@@ -45,6 +45,7 @@ import {
     canUpdate, containerForceStop, containerLogsChannel, containerRestart, containerShellChannel, containerStart, containerStop,
     hasShell, hasUnit, quoteWords, unitOf,
 } from '../machinedApi/containers';
+import { TerminalKeys } from '../components/common/ConsoleKeys';
 import { containerState } from './state';
 import { ContainerDeleteModal, ContainerNetworkModal, ContainerRenameModal, ContainerVersionModal, runAction } from './dialogs';
 import { ImageRunModal } from './ImageRunModal';
@@ -78,8 +79,8 @@ const ContainerConsoleModal = ({ connection, name }: { connection: Machine["conn
 
     return (
         <Modal isOpen id="container-console-dialog" position="top" variant="large" onClose={Dialogs.close}
-               // that key belongs to the programs in the terminal
-               onEscapePress={() => null}>
+               // Escape and Tab belong to the programs in the terminal
+               onEscapePress={() => null} disableFocusTrap>
             <ModalHeader title={cockpit.format(_("Console of $0"), name)} />
             <ModalBody>
                 {container?.running
@@ -374,9 +375,12 @@ const ContainerTerminal = ({ container, shell, inDialog = false }: { container: 
         return <EmptyStatePanel title={_("Terminal not available")} paragraph={_("This browser does not support WebGL2.")} />;
 
     return (
-        <div id={id} className={"container-terminal " + (shell ? "container-console" : "container-logs")}>
-            {terminal && <Terminal state={terminal} parentId={id} />}
-        </div>
+        <>
+            {shell && terminal && <TerminalKeys state={terminal} />}
+            <div id={id} className={"container-terminal " + (shell ? "container-console" : "container-logs")}>
+                {terminal && <Terminal state={terminal} parentId={id} />}
+            </div>
+        </>
     );
 };
 

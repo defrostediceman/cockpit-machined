@@ -11,6 +11,7 @@ import { createRoot } from 'react-dom/client';
 import { UnitsApp } from './units/app.jsx';
 
 import "./units/units.scss";
+import "./shared/narrow.scss";
 
 document.addEventListener("DOMContentLoaded", () => {
     createRoot(document.getElementById('app')!).render(<UnitsApp />);

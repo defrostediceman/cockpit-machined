@@ -11,6 +11,7 @@ import { createRoot } from 'react-dom/client';
 import { StorageApp } from './app.jsx';
 
 import "./storage.scss";
+import "../shared/narrow.scss";
 
 document.addEventListener("DOMContentLoaded", () => {
     createRoot(document.getElementById('app')!).render(<StorageApp />);

@@ -49,7 +49,8 @@ writable layer. Containers from other images get a full copy.
 - Updates a container after its image was pulled again, and goes back to the
   version from before. See [Updates](#updates).
 - Shows CPU and memory, settings, the journal and a shell. The shell is on the
-  Console tab of a container and in its menu, as **Open console**.
+  Console tab of a container and in its menu, as **Open console**. On a touch
+  screen it has the same row of keys as the consoles of VMs.
 - Pulls an image again from its source, and prunes images with no
   containers.
 

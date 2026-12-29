@@ -567,10 +567,9 @@ export const ImageRunModal = ({ image }: { image?: Machine }) => {
             <ModalBody id="run-image-dialog">{body}</ModalBody>
             <ModalFooter>
                 {fetching &&
-                    <div id="run-image-dialog-progress" className="download-progress ct-grey-text">
+                    <div id="run-image-dialog-progress" className="ct-grey-text">
                         {cockpit.format(_("Downloading $0. The container is created afterwards, if this page stays open."), fetching)}
-                        <br />
-                        {download?.progress}
+                        <div className="download-progress">{download?.progress}</div>
                     </div>}
                 <Button variant='primary' id="create-image-create-run-btn" onClick={() => onCreate(true)}
                         isDisabled={!ready || inProgress} isLoading={inProgress}>

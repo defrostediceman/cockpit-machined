@@ -150,7 +150,7 @@ const ChainCard = ({ chain, counters, state, links, editable, refresh }: Editing
                               }), ...formatPolicy({ ...chain, log: undefined }).map(line => ({
                                   columns: [
                                       { title: "" },
-                                      { title: <><strong>{policy == "drop" ? _("Drop") : _("Accept")}</strong> {_("everything else")} {chain.log && logged}</> },
+                                      { title: <div><strong>{policy == "drop" ? _("Drop") : _("Accept")}</strong> {_("everything else")} {chain.log && logged}</div> },
                                       { title: <code className="firewall-line">{line}</code> },
                                       ...countColumns(counts[rules.length]),
                                       { title: "" },

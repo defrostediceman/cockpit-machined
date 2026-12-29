@@ -110,6 +110,12 @@
     min-inline-size: 0;
 }
 
+// ... and does not make the dialog wider
+#run-image-dialog-progress > .download-progress {
+    inline-size: 0;
+    min-inline-size: 100%;
+}
+
 .container-terminal {
     block-size: 24rem;
     display: flex;

@@ -11,16 +11,17 @@ import { chromium } from 'playwright-core';
 const remote = process.env.CMTEST_URL;
 const user = process.env.CMTEST_USER || 'root';
 const password = process.env.CMTEST_PASSWORD || 'cmtest';
+const PHONE = { width: 390, height: 844 };
 
 // Open a page of Cockpit.  Only a script that says that it is readOnly runs against anything but the
 // test host: all others change firewall, network, containers or virtual machines.
-export async function start(path = 'machined', { readOnly = false, superuser = true } = {}) {
+export async function start(path = 'machined', { readOnly = false, superuser = true, phone = false } = {}) {
     if (!readOnly && !remote && process.env.CMTEST_LIVE_HOST != 'change-this-host') {
         console.log('refusing to run: this script changes the host, and only the test host of test/vm is there for that (just pw-vm)');
         process.exit(2);
     }
     const browser = await chromium.launch({ args: ['--use-gl=swiftshader', '--enable-webgl', '--ignore-gpu-blocklist'] });
-    const page = await browser.newPage({ viewport: { width: 1300, height: 900 }, ignoreHTTPSErrors: true });
+    const page = await browser.newPage({ viewport: { width: 1300, height: 900 }, hasTouch: phone, ignoreHTTPSErrors: true });
     // errors of the page fail the step that they happen in
     const errors = [];
     page.on('console', m => { if (['error', 'warning'].includes(m.type())) console.log('CONSOLE', m.type(), m.text().slice(0, 300)); });
@@ -58,10 +59,32 @@ export async function start(path = 'machined', { readOnly = false, superuser = t
             console.log('superuser now:', (await ind.innerText()).trim());
         }
     }
+    // only now: on a small screen the button for the access is in a menu
+    if (phone)
+        await page.setViewportSize(PHONE);
     const el = await page.waitForSelector(`iframe[name="cockpit1:localhost/${path}"]`, { timeout: 20000 });
     const f = await el.contentFrame();
     await f.locator('#app > *').first().waitFor({ timeout: 20000 });
-    const shot = name => page.screenshot({ path: `/w/${name}.png`, fullPage: true });
+    // Pictures also show the page on a phone, where nothing may be wider than the screen; a terminal,
+    // a display and what scrolls by itself take a moment to follow
+    const shot = async name => {
+        await page.screenshot({ path: `/w/${name}.png`, fullPage: true });
+        if (phone)
+            return;
+        const size = page.viewportSize();
+        await page.setViewportSize(PHONE);
+        await page.waitForTimeout(500);
+        // the script may have gone to another page since the start
+        const shown = page.locator('iframe[name^="cockpit1:"]:visible').contentFrame().locator('body');
+        const wide = await shown.evaluate(() => [...document.querySelectorAll('body *')]
+                .filter(e => e.getBoundingClientRect().right > document.documentElement.clientWidth + 1 &&
+                    !e.closest('.console-ct, .vm-console-vnc, .pf-v6-c-tabs__list') && getComputedStyle(e).visibility != 'hidden')
+                .map(e => `${e.tagName} ${e.id} ${e.className}`)[0]);
+        await page.screenshot({ path: `/w/${name}-phone.png` });
+        await page.setViewportSize(size);
+        if (wide)
+            throw new Error(`${name}: wider than the screen of a phone: ${wide}`);
+    };
     return { browser, page, f, errors, shot };
 }
 

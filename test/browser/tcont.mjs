@@ -48,6 +48,11 @@ await steps(t, 'cont', {
         await hostHas(f, ['grep', '-q', 'uid=0', out]);
         await page.keyboard.press('Escape');
         await page.waitForTimeout(500);
+        // Tab completes the name and does not leave the terminal
+        await page.keyboard.type('cp /cmtest-cons');
+        await page.keyboard.press('Tab');
+        await page.keyboard.type('/cmtest-copy\n', { delay: 80 });
+        await hostHas(f, ['grep', '-q', 'uid=0', out.replace('console', 'copy')]);
         await shot('console-dialog');
         await f.locator('#container-console-dialog').getByRole('button', { name: 'Close' }).click();
         await gone(f.locator('#container-console-dialog'));

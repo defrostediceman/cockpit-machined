@@ -120,7 +120,7 @@ const StoragePage = ({ devices, health, failing, problem }: {
             },
             { title: kindText(deviceKind(device)) },
             { title: device.size ? bytes(device.size) : "", props: { modifier: "nowrap" } },
-            { title: <>{device.fstype} <span className="storage-subtle">{device.label}</span></> },
+            { title: device.fstype && <>{device.fstype} <span className="storage-subtle">{device.label}</span></> },
             {
                 title: (
                     <LabelGroup numLabels={4} aria-label={_("Mounted at")}>

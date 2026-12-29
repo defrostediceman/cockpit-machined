@@ -34,7 +34,7 @@
   @media screen and (max-width: $ctVmBreakpoint) {
     --pf-v6-l-gallery--GridTemplateColumns: 1fr;
 
-    .consoles-card {
+    .consoles-card:not(:has(.vm-console-vnc)) {
         min-block-size: calc($ctVmBreakpoint / 2);
     }
   }
@@ -79,4 +79,22 @@
     // the canvas must not stretch the card that it is scaled to
     block-size: 24rem;
     overflow: hidden;
+
+    > .vm-console-vnc {
+        flex: auto;
+        min-block-size: 0;
+    }
+
+    // no more than the picture needs, or it ends up behind the keyboard of a phone
+    @media (max-width: 767px) {
+        .consoles-card & {
+            block-size: auto;
+            min-block-size: 0;
+        }
+
+        > .vm-console-vnc {
+            flex: none;
+            block-size: 62vw;
+        }
+    }
 }
