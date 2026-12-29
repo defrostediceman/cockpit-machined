@@ -9,7 +9,7 @@ import cockpit from 'cockpit';
 import type RFB from '@novnc/novnc/lib/rfb';
 
 import { Button } from "@patternfly/react-core/dist/esm/components/Button";
-import { ArrowDownIcon, ArrowLeftIcon, ArrowRightIcon, ArrowUpIcon, KeyboardIcon } from '@patternfly/react-icons';
+import { ArrowDownIcon, ArrowUpIcon, KeyboardIcon } from '@patternfly/react-icons';
 
 import type { TerminalState } from "cockpit-components-terminal.jsx";
 
@@ -23,11 +23,11 @@ const ConsoleKeys = ({ ctrl, onCtrl, onKey, children }: {
     ctrl: boolean,
     onCtrl: (on: boolean) => void,
     /* With the name that KeyboardEvent.key has for it */
-    onKey: (key: string, ctrl: boolean) => void,
+    onKey: (key: string) => void,
     children?: React.ReactNode,
 }) => {
     const key = (name: string, label: React.ReactNode, title = name) =>
-        <Button variant="secondary" size="sm" aria-label={title} data-key={name} onClick={() => onKey(name, ctrl)}>{label}</Button>;
+        <Button variant="secondary" size="sm" aria-label={title} data-key={name} onClick={() => onKey(name)}>{label}</Button>;
 
     return (
         // the console keeps the focus, or the keyboard of the phone would go away
@@ -37,18 +37,13 @@ const ConsoleKeys = ({ ctrl, onCtrl, onKey, children }: {
             {key("Tab", "Tab")}
             <Button variant={ctrl ? "primary" : "secondary"} size="sm" data-key="Control" aria-pressed={ctrl}
                     onClick={() => onCtrl(!ctrl)}>Ctrl</Button>
-            {["C", "D"].map(letter =>
-                <Button key={letter} variant="secondary" size="sm" data-key={"Ctrl+" + letter}
-                        onClick={() => onKey(letter.toLowerCase(), true)}>{"Ctrl+" + letter}</Button>)}
-            {key("ArrowLeft", <ArrowLeftIcon />, _("Left"))}
             {key("ArrowDown", <ArrowDownIcon />, _("Down"))}
             {key("ArrowUp", <ArrowUpIcon />, _("Up"))}
-            {key("ArrowRight", <ArrowRightIcon />, _("Right"))}
         </div>
     );
 };
 
-const KEYCODES: Record<string, number> = { Tab: 9, Escape: 27, ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40, c: 67, d: 68 };
+const KEYCODES: Record<string, number> = { Tab: 9, Escape: 27, ArrowUp: 38, ArrowDown: 40 };
 
 /* A key that the terminal takes for one of a keyboard.  Many a phone keeps a word to itself while it is
  * typed.  Any key, also one without a name, makes the terminal send what there is of it before the key;
@@ -91,7 +86,7 @@ export const TerminalKeys = ({ state }: { state: TerminalState }) => {
 
     return (
         <ConsoleKeys ctrl={ctrl} onCtrl={on => { pressKey(state); setCtrl(on) }}
-                     onKey={(key, withCtrl) => { setCtrl(false); pressKey(state, key, withCtrl) }} />
+                     onKey={key => { setCtrl(false); pressKey(state, key, ctrl) }} />
     );
 };
 
@@ -101,9 +96,7 @@ const KEYSYMS: Record<string, number> = {
     Tab: 0xff09,
     Enter: 0xff0d,
     Escape: 0xff1b,
-    ArrowLeft: 0xff51,
     ArrowUp: 0xff52,
-    ArrowRight: 0xff53,
     ArrowDown: 0xff54,
 };
 const SHIFT = 0xffe1;
@@ -139,7 +132,7 @@ export const VncKeys = ({ rfb }: { rfb: React.RefObject<RFB | undefined> }) => {
     }
 
     return (
-        <ConsoleKeys ctrl={ctrl} onCtrl={setCtrl} onKey={press}>
+        <ConsoleKeys ctrl={ctrl} onCtrl={setCtrl} onKey={key => press(key, ctrl)}>
             <Button variant="secondary" size="sm" icon={<KeyboardIcon />} aria-label={_("Keyboard")} data-key="keyboard"
                     onClick={() => { input.current?.focus(); reset() }} />
             {/* a phone only has its keyboard open for a text field */}
