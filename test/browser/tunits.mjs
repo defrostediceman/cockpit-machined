@@ -10,8 +10,8 @@ const gone = n => row(n).waitFor({ state: 'detached', timeout: 20000 });
 const shot = name => t.shot('units-' + name);
 await steps(t, 'units', {
     look: async () => {
-        await has('cmtest-added.service', 'Added', 'active (exited)');
-        await has('cmtest-failed.service', 'Added', 'failed');
+        await has('cmtest-added.service', 'Added', 'Active (exited)');
+        await has('cmtest-failed.service', 'Added', 'Failed');
         await has('cmtest-masked.service', 'Masked');
         await has('systemd-timedated.service', 'Extended');
         await has('cmtest-t@.service', 'Added', '1 instance, 1 active');
@@ -33,7 +33,7 @@ await steps(t, 'units', {
     filter: async () => {
         await f.selectOption('#units-state', 'failed');
         await gone('cmtest-added.service');
-        await has('cmtest-failed.service', 'failed');
+        await has('cmtest-failed.service', 'Failed');
         await f.selectOption('#units-state', 'masked');
         await gone('cmtest-failed.service');
         await has('cmtest-masked.service', 'Masked');

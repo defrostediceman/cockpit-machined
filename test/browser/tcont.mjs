@@ -26,7 +26,7 @@ await steps(t, 'cont', {
         await f.fill('#run-image-dialog-name', N);
         await f.fill('#run-image-dialog-source', 'docker.io/library/cmtest-no-such-image');
         await f.click('#create-image-create-run-btn');
-        await f.locator('#run-image-dialog').getByText('Container failed to be created').waitFor({ timeout: 60000 });
+        await f.locator('#run-image-dialog').getByText('The container could not be created').waitFor({ timeout: 60000 });
         await shot('fetch-failed');
         await f.fill('#run-image-dialog-source', 'docker.io/library/alpine:latest');
         await f.click('#create-image-create-run-btn');
@@ -110,7 +110,12 @@ await steps(t, 'cont', {
         await expand(C); await tab(C, 'Details');
         await f.click('#container-network-edit-' + C); await f.selectOption('#container-network-dialog-network', 'bridge:cmtest-ctbr');
         await shot('network'); await f.click('#container-network-dialog-save'); await gone(f.locator('#container-network-dialog-network'));
+        await f.click('#restart-dialog-later'); await gone(f.locator('#restart-dialog'));
         await crow(C).locator('.container-network', { hasText: 'bridge cmtest-ctbr' }).waitFor({ timeout: 10000 });
+        await state(C, 'restart', 10000); await shot('restart-required');
+        // nothing is written, and nothing asked, without a change
+        await f.click('#container-network-edit-' + C); await f.click('#container-network-dialog-save'); await gone(f.locator('#container-network-dialog-network'));
+        if (await f.locator('#restart-dialog').count()) throw new Error('it asks for a restart without a change');
     },
     // it asks for the address after it was started
     address: async () => { await expand(C); await tab(C, 'Details'); await crow(C).getByText(/^10\.67\.0\.\d+$/).waitFor({ timeout: 30000 }); await shot('address') },
@@ -125,13 +130,15 @@ await steps(t, 'cont', {
         await f.fill('#container-network-dialog-address', '10.67.0.7/24');
         await shot('fixed');
         await f.click('#container-network-dialog-save'); await gone(f.locator('#container-network-dialog-network'));
-        await menu(C, 'Force restart');
+        await shot('restart'); await f.click('#restart-dialog-now');
         await crow(C).getByText('10.67.0.7', { exact: true }).waitFor({ timeout: 60000 });
+        await gone(crow(C).locator('.ct-badge-container-restart'));
     },
     netveth: async () => {
         await expand(C); await tab(C, 'Details');
         await f.click('#container-network-edit-' + C); await f.selectOption('#container-network-dialog-network', 'veth');
         await f.click('#container-network-dialog-save'); await gone(f.locator('#container-network-dialog-network'));
+        await f.click('#restart-dialog-later'); await gone(f.locator('#restart-dialog'));
         await crow(C).locator('.container-network', { hasText: 'link to the host' }).waitFor({ timeout: 10000 });
     },
     stop: async () => { await menu(C, 'Stop'); await state(C, 'exited', 40000) },
@@ -143,7 +150,7 @@ await steps(t, 'cont', {
         await f.click('#btn-ctr-version'); await gone(crow(C).locator('.ct-badge-container-outdated')); await state(C, 'running');
     },
     back: async () => { await menu(C, 'Go back to previous version'); await shot('back'); await f.click('#btn-ctr-version'); await crow(C).locator('.ct-badge-container-outdated').waitFor({ timeout: 60000 }); await state(C, 'running') },
-    updatebad: async () => { await menu(C, 'Update'); await f.click('#btn-ctr-version'); await f.getByText('Failed to update container').waitFor({ timeout: 90000 }); await f.getByText('show more').click(); await f.getByText('did not keep running').waitFor({ timeout: 5000 }); await shot('update-undone'); await state(C, 'running') },
+    updatebad: async () => { await menu(C, 'Update'); await f.click('#btn-ctr-version'); await f.getByText('could not be updated').waitFor({ timeout: 90000 }); await f.getByText('show more').click(); await f.getByText('did not keep running').waitFor({ timeout: 5000 }); await shot('update-undone'); await state(C, 'running') },
     forget: async () => { await menu(C, 'Delete previous version'); await f.click('#btn-ctr-version'); await gone(f.locator('#container-version-dialog')); await gone(crow(C).locator('.container-busy')); await crow(C).locator('.pf-v6-c-table__action button').click(); await f.getByRole('menuitem', { name: 'Delete', exact: true }).waitFor({ timeout: 5000 }); if (await f.getByRole('menuitem', { name: 'Delete previous version' }).count()) throw new Error('the previous version is still offered'); await page.keyboard.press('Escape') },
     forcestop: async () => { await menu(C, 'Force stop'); await state(C, 'exited', 20000) },
     rename: async () => { await menu(C, 'Rename'); await f.fill('#rename-dialog-container-name', C + 'b'); await f.click('#btn-rename-dialog-container'); await crow(C + 'b').waitFor({ timeout: 20000 }); await menu(C + 'b', 'Rename'); await f.fill('#rename-dialog-container-name', C); await f.click('#btn-rename-dialog-container'); await crow(C).waitFor({ timeout: 20000 }) },
@@ -165,7 +172,7 @@ await steps(t, 'cont', {
         await state('cmtest-q2', 'running');
         return await crow('cmtest-q2').locator('tr').first().innerText();
     },
-    repull: async () => { await showImages(); await irow(IMG).locator('.pf-v6-c-table__action button.pf-v6-c-menu-toggle').click(); await f.getByRole('menuitem', { name: 'Pull', exact: true }).click(); await f.locator('.download-in-progress').waitFor({ timeout: 5000 }); await f.locator('.download-in-progress').waitFor({ state: 'detached', timeout: 60000 }); await irow(IMG).locator('.pf-v6-c-table__toggle button').click(); return await irow(IMG).innerText() },
+    repull: async () => { await showImages(); await irow(IMG).locator('.pf-v6-c-table__action button.pf-v6-c-menu-toggle').click(); await f.getByRole('menuitem', { name: 'Download again', exact: true }).click(); await f.locator('.download-in-progress').waitFor({ timeout: 5000 }); await f.locator('.download-in-progress').waitFor({ state: 'detached', timeout: 60000 }); await irow(IMG).locator('.pf-v6-c-table__toggle button').click(); return await irow(IMG).innerText() },
     // The shell of the Console tab: it has the environment of the container, and no more
     // capabilities than the container has (those that Docker keeps, for a program of an OCI image).
     // and the cgroup of the container. What it writes is looked at from the host, in the upper layer.

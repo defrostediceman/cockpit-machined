@@ -2,7 +2,7 @@
 // just vm-check makes them, and looks into the guest.
 // Steps (CMTEST_STEPS): bad add twice restart look remove
 import { start, steps } from './lib.mjs';
-import { id, restart } from './vmlib.mjs';
+import { id, later, restart } from './vmlib.mjs';
 const t = await start();
 const { page, f, shot } = t;
 const n = 'cmtest-fu'; const K = id(n); const D = '#vm-add-share-dialog';
@@ -20,6 +20,7 @@ const add = async (index, ...share) => {
     await shot('shares-add');
     await f.click(D + '-apply');
     await gone(D);
+    await later(f);
     await f.locator(`${K}-share-${index}-source`, { hasText: new RegExp(`^${share[0]}$`) }).waitFor({ timeout: 15000 });
 };
 await f.click(K + '-name');
@@ -51,6 +52,7 @@ await steps(t, 'shares', {
         await f.click(K + '-share-0-remove');
         await f.click('#vm-remove-share-dialog-apply');
         await gone('#vm-remove-share-dialog');
+        await later(f);
         await f.locator(K + '-share-1-source').waitFor({ state: 'detached', timeout: 15000 });
         await f.locator(K + '-share-0-source', { hasText: '/var/tmp/cmtest-share-ro' }).waitFor({ timeout: 15000 });
     },

@@ -7,7 +7,7 @@ const t = await start();
 const { f, shot } = t;
 const cancel = () => f.locator(D).getByRole('button', { name: 'Cancel' }).click();
 await steps(t, 't5', {
-    validation: async () => { await f.click('#create-new-vm'); await f.click('#create-vm-run'); await f.getByText('Name must not be empty').waitFor({ timeout: 5000 }); await f.getByText('Enter the http or https').waitFor({ timeout: 5000 }); await shot('create') },
+    validation: async () => { await f.click('#create-new-vm'); await f.click('#create-vm-run'); await f.getByText('Enter a name.').waitFor({ timeout: 5000 }); await f.getByText('Enter the http or https').waitFor({ timeout: 5000 }); await shot('create') },
     'bad-url': async () => { await f.fill('#vm-name', 'cmtest-bad'); await f.fill('#vm-source', URL.replace(/[^/]*$/, 'cmtest-nope.qcow2')); await f.click('#create-vm-run'); await f.locator(D + ' .pf-m-danger.pf-v6-c-alert').waitFor({ timeout: 60000 }); return await f.locator(D + ' .pf-v6-c-alert').innerText() },
     // cancelled once the download is under way
     'cancel-download': async () => { await f.fill('#vm-name', 'cmtest-can'); await f.fill('#vm-source', URL); await f.click('#create-vm-run'); await f.locator('#create-vm-run[disabled]').waitFor({ timeout: 10000 }); await cancel(); await dialogGone(f, 30000) },

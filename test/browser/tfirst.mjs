@@ -25,7 +25,7 @@ await steps(t, 'first', {
         await f.click('#create-vm-edit');
         await problem('Use lowercase letters');
         await f.fill('#vm-user', 'anna');
-        await problem('Enter a password');
+        await problem('Enter a password.');
         await shot('first-refused');
         await f.locator(D).getByRole('button', { name: 'Cancel' }).click();
         await dialogGone(f, 10000);

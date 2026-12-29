@@ -12,16 +12,16 @@ const check = async text => { await f.click('#system-image-check'); await f.loca
 const etcFile = path => f.locator('#system-image-etc tbody').filter({ has: f.locator(`tr[data-file="${path}"]`) });
 const etcIs = async (path, ...labels) => { for (const l of labels) await etcFile(path).getByText(l, { exact: true }).waitFor({ timeout: 30000 }); };
 const etcOpen = async path => { await etcFile(path).locator('button').first().click(); return etcFile(path).locator('.system-image-etc-details') };
-const fsIs = (path, text) => f.locator(`#system-image-filesystems tr[data-directory="${path}"]`).getByText(text).first().waitFor({ timeout: 40000 });
+const fsIs = (path, text, exact = true) => f.locator(`#system-image-filesystems tr[data-directory="${path}"]`).getByText(text, { exact }).first().waitFor({ timeout: 40000 });
 const timer = 'bootc-fetch-apply-updates.timer';
 await steps(t, 'sysimage', {
     look: async () => {
         await has('booted', 'Booted');
-        await has('booted', 'Next restart');
+        await has('booted', 'Next reboot');
         await shot('look');
         return await row('booted').innerText();
     },
-    current: async () => { await check('This host is up to date'); await shot('current') },
+    current: async () => { await check('The host is up to date'); await shot('current') },
     error: async () => {
         await f.click('#system-image-check');
         await f.locator('#system-image-error', { hasText: 'The check for updates failed' }).waitFor({ timeout: 60000 });
@@ -34,15 +34,16 @@ await steps(t, 'sysimage', {
         const command = await runShown(f, f.locator('#system-image-found'));
         await row('staged').waitFor({ timeout: 900000 });
         await has('staged', 'Staged');
-        await has('staged', 'Next restart');
+        await has('staged', 'Next reboot');
         await f.locator('#system-image-restart').waitFor({ timeout: 5000 });
+        await f.locator('#system-image-pending', { hasText: 'use the staged version' }).waitFor({ timeout: 5000 });
         await shot('staged');
-        await check('starts with the next restart');
+        await check('The latest version is staged');
         return command;
     },
     restart: async () => {
         await f.click('#system-image-restart');
-        await f.locator('#system-image-restart-dialog', { hasText: 'all virtual machines and containers are stopped' }).waitFor({ timeout: 5000 });
+        await f.locator('#system-image-restart-dialog', { hasText: 'stops all VMs and containers' }).waitFor({ timeout: 5000 });
         await shot('restart');
         await f.locator('#system-image-restart-dialog').getByRole('button', { name: 'Cancel' }).click();
         await gone(f.locator('#system-image-restart-dialog'));
@@ -50,21 +51,23 @@ await steps(t, 'sysimage', {
     // for a host that may go away; the browser goes with it
     restartnow: async () => { await f.click('#system-image-restart'); await f.click('#system-image-restart-dialog-apply'); await page.waitForTimeout(5000); await t.browser.close() },
     rollback: async () => {
-        await f.locator('#system-image-rollback', { hasText: 'changes made there since that version ran are not carried over' }).waitFor({ timeout: 5000 });
+        await f.locator('#system-image-rollback', { hasText: 'Changes made in /etc since that version ran are not carried over' }).waitFor({ timeout: 5000 });
         await shot('rollback');
         const command = await runShown(f, f.locator('#system-image-rollback'));
-        await row('rollback').getByText('Next restart').waitFor({ timeout: 40000 });
+        await row('rollback').getByText('Next reboot').waitFor({ timeout: 40000 });
         await gone(row('staged'));
+        await f.locator('#system-image-pending', { hasText: 'use the rollback version' }).waitFor({ timeout: 5000 });
         await f.locator('#system-image-restart').waitFor({ timeout: 5000 });
         return command;
     },
     stay: async () => {
-        await f.locator('#system-image-rollback', { hasText: 'keep the booted version' }).waitFor({ timeout: 5000 });
+        await f.locator('#system-image-rollback', { hasText: 'to cancel the rollback:' }).waitFor({ timeout: 5000 });
         await runShown(f, f.locator('#system-image-rollback'));
-        await row('booted').getByText('Next restart').waitFor({ timeout: 40000 });
+        await row('booted').getByText('Next reboot').waitFor({ timeout: 40000 });
         await gone(f.locator('#system-image-restart'));
+        await gone(f.locator('#system-image-pending'));
     },
-    previous: async () => { await f.locator('#system-image-not-started').waitFor({ timeout: 20000 }); await check('already on this host'); await shot('previous') },
+    previous: async () => { await f.locator('#system-image-not-started').waitFor({ timeout: 20000 }); await check('The latest version is the rollback version'); await shot('previous') },
     auto: async () => {
         const change = f.locator('#system-image-auto-change');
         const flip = async (from, to) => {
@@ -73,12 +76,12 @@ await steps(t, 'sysimage', {
             await change.filter({ hasText: to }).waitFor({ timeout: 40000 });
             return command;
         };
-        const on = () => flip('to turn them on', 'to turn them off');
-        const off = async () => { const c = await flip('to turn them off', 'to turn them on'); await hostHas(f, ['sh', '-c', `! systemctl -q is-active ${timer} && ! systemctl -q is-enabled ${timer}`]); return c };
+        const on = () => flip('to turn on automatic updates', 'to turn off automatic updates');
+        const off = async () => { const c = await flip('to turn off automatic updates', 'to turn on automatic updates'); await hostHas(f, ['sh', '-c', `! systemctl -q is-active ${timer} && ! systemctl -q is-enabled ${timer}`]); return c };
         await change.waitFor({ timeout: 20000 });
-        if ((await change.innerText()).includes('to turn them off'))
+        if ((await change.innerText()).includes('to turn off automatic updates'))
             await off();
-        await change.filter({ hasText: 'restart the host without asking' }).waitFor({ timeout: 5000 });
+        await change.filter({ hasText: 'reboot the host without confirmation' }).waitFor({ timeout: 5000 });
         const commands = [await on()];
         await hostHas(f, ['systemctl', '-q', 'is-active', timer]);
         await f.locator('#system-image-auto-state', { hasText: 'Next update' }).waitFor({ timeout: 20000 });
@@ -95,7 +98,7 @@ await steps(t, 'sysimage', {
         await details.locator('[data-difference="host"]', { hasText: '-from image 2' }).waitFor({ timeout: 20000 });
         await details.locator('[data-difference="update"]', { hasText: '+from image 2' }).waitFor({ timeout: 20000 });
         for (const file of ['secret', 'private/file'])
-            await (await etcOpen('/etc/cmtest/' + file)).getByText('The content is not shown').waitFor({ timeout: 20000 });
+            await (await etcOpen('/etc/cmtest/' + file)).getByText('The content is hidden').waitFor({ timeout: 20000 });
         if (await f.getByText('do not show this').count())
             throw new Error('a file that only root can read was shown');
         await shot('etc');
@@ -145,12 +148,12 @@ await steps(t, 'sysimage', {
         await fsIs('/', 'Read-only');
         await fsIs('/etc', 'Transient');
         await fsIs('/var', 'Volatile');
-        await f.locator('#system-image-etc-note', { hasText: 'lost with the next restart' }).waitFor({ timeout: 20000 });
+        await f.locator('#system-image-etc-note', { hasText: 'lost with the next reboot' }).waitFor({ timeout: 20000 });
         await shot('fsetc');
         return await f.locator('#system-image-filesystems table').innerText();
     },
     // after "bootc usr-overlay", and after "ostree admin unlock --hotfix"
-    fsusr: async () => { await fsIs('/usr', 'Transient'); await fsIs('/usr', 'lost with the next restart'); await f.locator('#system-image-overlay', { hasText: 'until the next restart' }).waitFor({ timeout: 5000 }); await shot('fsusr') },
-    fshotfix: async () => { await fsIs('/usr', 'Persistent'); await fsIs('/usr', 'lost with the next update'); await f.locator('#system-image-overlay', { hasText: 'for a hotfix' }).waitFor({ timeout: 5000 }); await shot('fshotfix') },
-    limited: async () => { await f.getByText('Administrative access is required').waitFor({ timeout: 20000 }); await shot('limited') },
+    fsusr: async () => { await fsIs('/usr', 'Transient'); await fsIs('/usr', 'lost with the next reboot', false); await f.locator('#system-image-overlay', { hasText: 'until the next reboot' }).waitFor({ timeout: 5000 }); await shot('fsusr') },
+    fshotfix: async () => { await fsIs('/usr', 'Persistent'); await fsIs('/usr', 'lost with the next update', false); await f.locator('#system-image-overlay', { hasText: 'for a hotfix' }).waitFor({ timeout: 5000 }); await shot('fshotfix') },
+    limited: async () => { await f.getByText('Administrative access is needed to see the system image').waitFor({ timeout: 20000 }); await shot('limited') },
 }, 'look');

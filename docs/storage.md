@@ -5,7 +5,8 @@ and how full are they?". It is what `lsblk` prints, as a table, and changes
 nothing.
 
 - Partitions, RAID, LUKS and LVM are below the disk that they are on. A RAID
-  is there once for each of its disks.
+  is there once for each of its disks. Loop devices and optical drives are below
+  all disks.
 - Each has its size, its file system with the label, and every place where it
   is mounted. A mounted file system also says how much of it is used.
 - A disk is an SSD, an HDD or removable, with its model. A virtual disk without
@@ -21,9 +22,9 @@ nothing.
   the details.
 
 The health needs `smartctl` of the package `smartmontools` and administrative
-access. It is read when the page loads and then every 30 minutes. A disk that
-sleeps is not woken up for this. Virtual disks and many USB disks say nothing
-about their health.
+access. Without that access the page says that it is missing. The health is read
+when the page loads and then every 30 minutes. A disk that sleeps is not woken up
+for this. Virtual disks and many USB disks say nothing about their health.
 
 The page reads everything else again every 10 seconds. It works without
 administrative access, except for the use of file systems in directories that

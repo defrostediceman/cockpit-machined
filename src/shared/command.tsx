@@ -24,7 +24,7 @@ export const Command = ({ id, children }: { id?: string, children: string }) => 
     const [known, setKnown] = useState<boolean | null>(null);
     useEffect(() => { hasSudo().then(setKnown) }, []);
     return known !== null && (
-        <ClipboardCopy id={id} variant="inline-compact" isCode isBlock hoverTip={_("Copy")} clickTip={_("Copied")} copyAriaLabel={_("Copy")}>
+        <ClipboardCopy id={id} className="command" variant="inline-compact" isCode isBlock hoverTip={_("Copy")} clickTip={_("Copied")} copyAriaLabel={_("Copy")}>
             {known ? children : withRun0(children)}
         </ClipboardCopy>
     );

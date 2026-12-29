@@ -22,10 +22,13 @@ import { useDialogs } from 'dialogs.jsx';
 import type { Machine } from '../types';
 import { appState } from '../state';
 import { errorMessage } from '../helpers';
+import { machineReboot } from '../machinedApi/engine';
 import {
     type ContainerNetwork, type ContainerSettings, type DownloadSupport, type ImageVerification,
-    containerDelete, containerForgetPrevious, containerGoBack, containerRename, containerSetNetwork, containerUpdate, imageDelete, imageNameFor, isUrl, listBridges, validateContainerName,
+    containerDelete, containerForgetPrevious, containerGoBack, containerRename, containerRestart, containerSetNetwork, containerUpdate, hasUnit, imageDelete, imageNameFor, isUrl, listBridges, validateContainerName,
 } from '../machinedApi/containers';
+import { useProblemInView } from '../shared/problem';
+import { RestartDialog } from '../shared/restart.jsx';
 import { FixedAddressFields, NO_ADDRESS } from './FixedAddress';
 import { containerState } from './state';
 
@@ -43,17 +46,22 @@ export async function runAction(failure: string, machine: Machine, action: () =>
     await containerState.refreshAll();
 }
 
+/* A container that has a unit, of these pages or of somebody else, restarts with it */
+export const restartContainer = (container: Machine) =>
+    runAction(_("Container $0 could not be restarted"), container,
+              () => hasUnit(container) || container.guest ? containerRestart(container, false) : machineReboot(container));
+
 /* Why this host cannot download images, or not all kinds of them; null when it can */
 function downloadProblem(support: DownloadSupport): string | null {
     if (!support.tar) {
         return support.version
-            ? cockpit.format(_("Images cannot be downloaded: that needs systemd-pull of systemd 256 or later, and this host has systemd $0."), support.version)
-            : _("Images cannot be downloaded: that needs systemd-pull of systemd 256 or later.");
+            ? cockpit.format(_("Image downloads need systemd-pull from systemd 256 or later; the host has systemd $0"), support.version)
+            : _("Image downloads need systemd-pull from systemd 256 or later");
     }
     if (!support.oci) {
         return support.version
-            ? cockpit.format(_("Images of a container registry cannot be downloaded: that needs systemd 260 or later, and this host has systemd $0. Tar archives can."), support.version)
-            : _("Images of a container registry cannot be downloaded: that needs systemd 260 or later. Tar archives can.");
+            ? cockpit.format(_("Registry images need systemd 260 or later; the host has systemd $0 and can only download tar archives"), support.version)
+            : _("Registry images need systemd 260 or later, so only tar archives can be downloaded");
     }
     return null;
 }
@@ -61,7 +69,7 @@ function downloadProblem(support: DownloadSupport): string | null {
 /* Why an image cannot be downloaded from an address; null when it can */
 export function sourceProblem(source: string): string | null {
     if (/\s/.test(source) || source.startsWith("-"))
-        return _("An image cannot be downloaded from this address");
+        return _("The address must not contain spaces or start with a dash.");
     // say now what the download would fail with later
     const { support } = containerState;
     return support && !(isUrl(source) ? support.tar : support.oci) ? downloadProblem(support) : null;
@@ -70,18 +78,18 @@ export function sourceProblem(source: string): string | null {
 /* What the verification of an archive is worth; only a signature says who made it */
 export function verificationHint(source: string, verify: ImageVerification): { text: string, warning: boolean } {
     if (verify == "signature")
-        return { text: _("Checked against the SHA256SUMS file next to the archive, and that file against its signature in SHA256SUMS.gpg."), warning: false };
+        return { text: _("Needs a SHA256SUMS file next to the archive, signed in SHA256SUMS.gpg with a key that systemd trusts."), warning: false };
     if (source.startsWith("http://")) {
         return {
             text: verify == "checksum"
-                ? _("HTTP is not encrypted, so the archive and its checksum can be replaced in transit. Only a signature shows where an archive comes from.")
-                : _("HTTP is not encrypted, so the archive can be replaced in transit, and nothing is checked."),
+                ? _("The address is not encrypted, so the archive and its checksum can be replaced in transit. Use an https address.")
+                : _("The address is not encrypted, so the archive can be replaced in transit. The download is not checked."),
             warning: true,
         };
     }
     if (verify == "checksum")
-        return { text: _("Checked against the SHA256SUMS file next to the archive. That file comes from the same server: it shows that the download is complete, not where it comes from."), warning: true };
-    return { text: _("The download is not checked"), warning: true };
+        return { text: _("Needs a SHA256SUMS file next to the archive. Detects a damaged download, not a forged archive."), warning: true };
+    return { text: _("The download is not checked."), warning: true };
 }
 
 /* Another version of a container: that of its image now, or the one from before */
@@ -95,19 +103,19 @@ export const ContainerVersionModal = ({ container, image, action }: {
         update: {
             title: _("Update $0?"),
             confirm: _("Update"),
-            failure: _("Failed to update container $0"),
+            failure: _("Container $0 could not be updated"),
             run: () => containerUpdate(container, image),
         },
         back: {
             title: _("Go back to the previous version of $0?"),
             confirm: _("Go back"),
-            failure: _("Failed to go back to the previous version of container $0"),
+            failure: _("The previous version of container $0 could not be restored"),
             run: () => containerGoBack(container),
         },
         forget: {
             title: _("Delete the previous version of $0?"),
             confirm: _("Delete"),
-            failure: _("Failed to delete the previous version of container $0"),
+            failure: _("The previous version of container $0 could not be deleted"),
             run: () => containerForgetPrevious(container),
         },
     }[action];
@@ -118,7 +126,7 @@ export const ContainerVersionModal = ({ container, image, action }: {
             <ModalHeader title={cockpit.format(texts.title, container.name)} {...(action == "forget" && { titleIconVariant: "warning" })} />
             <ModalBody>
                 {action == "update" && <>
-                    <p>{cockpit.format(_("The container is created again from the current version of the image $0. Its settings stay the same, including the command and environment variables."), image)}</p>
+                    <p>{cockpit.format(_("The container is recreated from the current version of image $0. Its settings, command and environment variables stay the same."), image)}</p>
                     <Alert isInline variant="warning" title={_("Only data in volumes is carried over")}>
                         {volumes.length > 0
                             ? <List isPlain>{volumes.map(v => <ListItem key={v.containerPath}>{v.containerPath}</ListItem>)}</List>
@@ -126,14 +134,14 @@ export const ContainerVersionModal = ({ container, image, action }: {
                     </Alert>
                     <p>
                         {containerState.store.previous.includes(container.name)
-                            ? _("The current version is kept with all its data, so that you can go back. It replaces the previous version that is kept now.")
-                            : _("The current version is kept with all its data, so that you can go back.")}
+                            ? _("The current version and its data are kept as the previous version. The older version kept until now is deleted.")
+                            : _("The current version and its data are kept as the previous version.")}
                     </p>
                 </>}
                 {action == "back" &&
-                    <p>{_("The container gets the version and the data that it had before the update. Data in volumes stays as it is. The current version is kept in turn.")}</p>}
+                    <p>{_("The container returns to the version and data from before the update. Data in volumes does not change. The current version is kept.")}</p>}
                 {action == "forget" &&
-                    <p>{_("The version from before the update is deleted with its data, and you cannot go back to it. The container itself does not change.")}</p>}
+                    <p>{_("The version from before the update is deleted with its data. Going back is no longer possible. The container does not change.")}</p>}
                 {action != "forget" && container.running && <p>{_("The container is restarted.")}</p>}
             </ModalBody>
             <ModalFooter>
@@ -168,7 +176,7 @@ export const ImagePullModal = () => {
             return;
         }
         const error = validateContainerName(imageName, appState.machines) ||
-            (containerState.isDownloading(imageName) ? _("An image of this name is being downloaded") : null);
+            (containerState.isDownloading(imageName) ? _("An image with this name is being downloaded.") : null);
         if (error) {
             setNameError(error);
             return;
@@ -179,7 +187,7 @@ export const ImagePullModal = () => {
 
     return (
         <Modal isOpen position="top" variant="medium" onClose={Dialogs.close}>
-            <ModalHeader title={_("Download new image")} />
+            <ModalHeader title={_("Download image")} />
             <ModalBody>
                 <Form isHorizontal onSubmit={ev => { ev.preventDefault(); if (source.trim() && support?.tar !== false) onDownload(); }}>
                     {unsupported &&
@@ -190,7 +198,7 @@ export const ImagePullModal = () => {
                                    placeholder="docker.io/library/alpine:latest"
                                    validated={sourceError ? "error" : "default"}
                                    onChange={(_event, value) => { setSource(value); setSourceError(null); setNameError(null) }} />
-                        <FormHelper helperText={_("An image in a container registry, as host/name:tag, or the URL of a tar archive of an operating system tree.")}
+                        <FormHelper helperText={_("A registry image as host/name:tag, or the URL of a tar archive with an operating system.")}
                                     helperTextInvalid={sourceError} />
                     </FormGroup>
                     <FormGroup fieldId="pull-image-dialog-name" label={_("Name")}>
@@ -231,18 +239,17 @@ export const ContainerDeleteModal = ({ container }: { container: Machine }) => {
 
     function onDelete() {
         Dialogs.close();
-        runAction(running ? _("Failed to force remove container $0") : _("Failed to remove container $0"),
-                  container, () => containerDelete(container));
+        runAction(_("Container $0 could not be deleted"), container, () => containerDelete(container));
     }
 
     return (
         <Modal isOpen position="top" variant="medium" onClose={Dialogs.close}>
-            <ModalHeader title={cockpit.format(running ? _("Container $0 is currently running. Delete?") : _("Delete $0?"), container.name)}
+            <ModalHeader title={cockpit.format(running ? _("Delete running container $0?") : _("Delete $0?"), container.name)}
                          titleIconVariant="warning" />
             <ModalBody>
                 {running
-                    ? _("Deleting a running container will erase all data in it.")
-                    : _("Deleting a container will erase all data in it.")}
+                    ? _("The container is stopped by force and deleted with all its data. Data in volumes is kept.")
+                    : _("The container is deleted with all its data. Data in volumes is kept.")}
             </ModalBody>
             <ModalFooter>
                 <Button variant="danger" className="btn-ctr-delete" id="btn-ctr-delete" onClick={onDelete}>
@@ -285,10 +292,10 @@ export const ContainerRenameModal = ({ container }: { container: Machine }) => {
             <ModalHeader title={cockpit.format(_("Rename container $0"), container.name)} />
             <ModalBody>
                 {dialogError &&
-                    <ModalError dialogError={cockpit.format(_("Failed to rename container $0"), container.name)}
+                    <ModalError dialogError={cockpit.format(_("Container $0 could not be renamed"), container.name)}
                                 dialogErrorDetail={dialogError} />}
                 <Form isHorizontal onSubmit={ev => { ev.preventDefault(); onRename() }}>
-                    <FormGroup fieldId="rename-dialog-container-name" label={_("New container name")}>
+                    <FormGroup fieldId="rename-dialog-container-name" label={_("New name")}>
                         <TextInput id="rename-dialog-container-name"
                                    value={name}
                                    validated={nameError ? "error" : "default"}
@@ -318,21 +325,21 @@ export const PruneUnusedImagesModal = ({ images }: { images: Machine[] }) => {
             // a container may have been made from it since the dialog opened
             const now = containerState.images().find(i => i.connectionName == image.connectionName && i.name == image.name);
             if (now && containerState.prunable(now))
-                await runAction(_("Failed to remove image $0"), now, () => imageDelete(now, true));
+                await runAction(_("Image $0 could not be deleted"), now, () => imageDelete(now, true));
         }
     }
 
     return (
         <Modal isOpen position="top" variant="medium" onClose={Dialogs.close}>
-            <ModalHeader title={_("Prune unused images")} titleIconVariant="warning" />
+            <ModalHeader title={_("Delete unused images?")} titleIconVariant="warning" />
             <ModalBody>
-                {_("Delete the images that were downloaded here and that no container was made from:")}
+                <p>{_("These images were downloaded here and are not used by any container:")}</p>
                 <List>
                     {images.map(i => <ListItem key={i.connectionName + i.name}>{i.name}</ListItem>)}
                 </List>
             </ModalBody>
             <ModalFooter>
-                <Button variant="danger" id="btn-img-prune" onClick={onPrune}>{_("Prune")}</Button>
+                <Button variant="danger" id="btn-img-prune" onClick={onPrune}>{_("Delete")}</Button>
                 <Button variant="link" onClick={Dialogs.close}>{_("Cancel")}</Button>
             </ModalFooter>
         </Modal>
@@ -342,32 +349,36 @@ export const PruneUnusedImagesModal = ({ images }: { images: Machine[] }) => {
 export const ImageDeleteModal = ({ image }: { image: Machine }) => {
     const Dialogs = useDialogs();
     const usedBy = containerState.usedBy(image);
+    const downloaded = image.connectionName == "system" && !!containerState.store.sources[image.name];
 
     function onDelete() {
         Dialogs.close();
         // a download of it was started meanwhile
         if (containerState.isDownloading(image.name))
             return;
-        runAction(_("Failed to remove image $0"), image, () => imageDelete(image));
+        runAction(_("Image $0 could not be deleted"), image, () => imageDelete(image));
     }
 
     return (
         <Modal isOpen position="top" variant="medium" onClose={Dialogs.close}>
             <ModalHeader title={cockpit.format(_("Delete image $0?"), image.name)} titleIconVariant="warning" />
             <ModalBody>
-                {usedBy.length > 0
-                    ? <>
+                <p>{_("The image is deleted. New containers cannot be created from it.")}</p>
+                {!downloaded &&
+                    <p>{_("It was not downloaded here, so this page cannot download it again.")}</p>}
+                {usedBy.length > 0 && <>
+                    <p>
                         {image.image?.type == "mstack"
-                            ? _("These containers were created from this image. They keep the parts of it that they use, and continue to work:")
-                            : _("These containers are copies of this image and continue to work:")}
-                        <List>
-                            {usedBy.map(c => <ListItem key={c.name}>{c.name}</ListItem>)}
-                        </List>
-                    </>
-                    : _("New containers can no longer be made from this image.")}
+                            ? _("These containers use the image and continue to work:")
+                            : _("These containers are copies of the image and continue to work:")}
+                    </p>
+                    <List>
+                        {usedBy.map(c => <ListItem key={c.name}>{c.name}</ListItem>)}
+                    </List>
+                </>}
             </ModalBody>
             <ModalFooter>
-                <Button variant="danger" id="btn-img-delete" onClick={onDelete}>{_("Delete image")}</Button>
+                <Button variant="danger" id="btn-img-delete" onClick={onDelete}>{_("Delete")}</Button>
                 <Button variant="link" onClick={Dialogs.close}>{_("Cancel")}</Button>
             </ModalFooter>
         </Modal>
@@ -377,7 +388,8 @@ export const ImageDeleteModal = ({ image }: { image: Machine }) => {
 export const ContainerNetworkModal = ({ container, settings }: { container: Machine, settings: ContainerSettings }) => {
     const Dialogs = useDialogs();
     const [network, setNetwork] = useState<ContainerNetwork>(settings.network);
-    const [bridge, setBridge] = useState<string | null>(settings.network == "veth" ? settings.bridge : null);
+    const oldBridge = settings.network == "veth" ? settings.bridge : null;
+    const [bridge, setBridge] = useState(oldBridge);
     const [fixed, setFixed] = useState(settings.fixed ?? NO_ADDRESS);
     const [bridges, setBridges] = useState<string[]>(settings.bridge ? [settings.bridge] : []);
     const [dialogError, setDialogError] = useState<string | null>(null);
@@ -388,15 +400,25 @@ export const ContainerNetworkModal = ({ container, settings }: { container: Mach
         listBridges().then(found => setBridges(!current || found.includes(current) ? found : [current, ...found]), () => null);
     }, [settings.bridge]);
 
+    useProblemInView(dialogError);
+
     async function onSave() {
         if (inProgress)
             return;
+        const address = bridge && fixed.address.trim() ? fixed : null;
+        if (network == settings.network && bridge == oldBridge && JSON.stringify(address) == JSON.stringify(settings.fixed)) {
+            Dialogs.close();
+            return;
+        }
         setInProgress(true);
         try {
-            await containerSetNetwork(container, network, network == "veth" ? bridge : null,
-                                      bridge && fixed.address.trim() ? fixed : null);
+            await containerSetNetwork(container, network, network == "veth" ? bridge : null, address);
             await containerState.refreshAll();
             Dialogs.close();
+            // it can have stopped since the dialog was opened
+            const now = appState.current(container);
+            if (now?.running)
+                Dialogs.show(<RestartDialog name={now.name} onRestart={() => restartContainer(now)} />);
         } catch (ex) {
             setDialogError(errorMessage(ex));
             setInProgress(false);
@@ -405,13 +427,11 @@ export const ContainerNetworkModal = ({ container, settings }: { container: Mach
 
     return (
         <Modal isOpen position="top" variant="medium" onClose={() => { if (!inProgress) Dialogs.close(); }}>
-            <ModalHeader title={cockpit.format(_("Network of $0"), container.name)} />
+            <ModalHeader title={cockpit.format(_("Edit network of $0"), container.name)} />
             <ModalBody>
                 {dialogError &&
-                    <ModalError dialogError={cockpit.format(_("Failed to change the network of $0"), container.name)}
+                    <ModalError dialogError={cockpit.format(_("The network of $0 could not be changed"), container.name)}
                                 dialogErrorDetail={dialogError} />}
-                {container.running &&
-                    <Alert variant="warning" isInline title={_("Changes take effect the next time the container starts")} />}
                 <Form isHorizontal onSubmit={ev => { ev.preventDefault(); onSave() }}>
                     <FormGroup fieldId="container-network-dialog-network" label={_("Network")}>
                         <FormSelect id="container-network-dialog-network"
@@ -428,7 +448,7 @@ export const ContainerNetworkModal = ({ container, settings }: { container: Mach
                         </FormSelect>
                         {network == "host" && settings.ports.length > 0 &&
                             <FormHelper fieldId="container-network-dialog-network" variant="warning"
-                                        helperText={_("The network of the host has no published ports: those of this container are removed.")} />}
+                                        helperText={_("The published ports of this container are removed. The network of the host does not use them.")} />}
                     </FormGroup>
                     {bridge && settings.command.length > 0 &&
                         <FixedAddressFields id="container-network-dialog" value={fixed} onChange={setFixed} />}

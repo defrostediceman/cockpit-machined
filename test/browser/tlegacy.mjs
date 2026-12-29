@@ -10,7 +10,7 @@ await steps(t, 'fw-legacy', {
         return await f.locator('#firewall-legacy').innerText();
     },
     remove: async () => {
-        await f.click('#firewall-legacy button:has-text("Remove it")');
+        await f.click('#firewall-legacy button:has-text("Delete")');
         await f.locator('#firewall-legacy').waitFor({ state: 'detached', timeout: 20000 });
         return 'removed';
     },

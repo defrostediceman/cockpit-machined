@@ -992,9 +992,9 @@ vm-check *args:
         soon "the host holds the lock of downloads" 'systemctl -q is-active cmtest-lock && ! flock -n /var/lib/machines/.cockpit-machined.lock true'
         page tpullbg.mjs start
         host "both downloads wait in scopes of their own, with the page closed" \
-            'for n in cmtest-bg cmtest-bgc; do systemctl -q is-active "$(cat /run/cockpit-machined/downloads/$n/unit)" || exit 1; done; ! machinectl show-image cmtest-bg 2>/dev/null'
+            'for n in cmtest-bg cmtest-slow; do systemctl -q is-active "$(cat /run/cockpit-machined/downloads/$n/unit)" || exit 1; done; ! machinectl show-image cmtest-bg 2>/dev/null'
         page tpullbg.mjs "waiting cancel"
-        soon "the cancelled download left nothing" '! ls -d /run/cockpit-machined/downloads/cmtest-bgc /var/lib/machines/cmtest-bgc* 2>/dev/null | grep . && ! systemctl list-units --no-legend "cockpit-machined-download-cmtest-bgc-*" | grep -q .'
+        soon "the cancelled download left nothing" '! ls -d /run/cockpit-machined/downloads/cmtest-slow /var/lib/machines/cmtest-slow* 2>/dev/null | grep . && ! systemctl list-units --no-legend "cockpit-machined-download-cmtest-slow-*" | grep -q .'
         vm 'systemctl stop cmtest-lock' < /dev/null
         for i in $(seq 120); do vm 'machinectl show-image cmtest-bg' < /dev/null >/dev/null 2>&1 && break; sleep 1; done
         host "cmtest-bg came while no page was open, and where it came from is kept" \
@@ -1282,7 +1282,7 @@ vm-check *args:
         driver='driver() { basename "$(readlink /sys/bus/usb/devices/$1:1.0/driver)"; };'
         soon "cmtest-fu got the USB stick in its port when it was plugged in, and the host has the other" \
             "$driver"' test "$(driver 2-2)" = usbfs && test "$(driver 2-1)" = usb-storage'
-        page tusb.mjs "remove restart"
+        page tusb.mjs remove
         soon "the host has the USB stick again" "$driver"' test "$(driver 2-2)" = usb-storage'
         host "cmtest-fu has no USB devices any more" '! grep usb-host /etc/systemd/system/systemd-vmspawn@cmtest-fu.service.d/50-cockpit.conf'
         page tsecboot.mjs on

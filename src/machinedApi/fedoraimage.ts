@@ -53,7 +53,7 @@ cat "$tmp/signed"
 export async function fedoraImageSha256(url: string): Promise<string> {
     const [, dir, image, release, compose, arch] = CLOUD_IMAGE.exec(url) ?? [];
     if (!image)
-        throw new Error(_("This is not the address of a cloud image of Fedora"));
+        throw new Error(_("This is not the address of a cloud image of Fedora."));
 
     let signed: string;
     try {
@@ -63,11 +63,11 @@ export async function fedoraImageSha256(url: string): Promise<string> {
     } catch (ex) {
         switch ((ex as cockpit.ProcessError).exit_status) {
         case NO_KEY:
-            throw new Error(cockpit.format(_("The image cannot be verified: this host does not have the key of Fedora $0"), release));
+            throw new Error(cockpit.format(_("The image cannot be verified. The host does not have the key of Fedora $0."), release));
         case NOT_SIGNED:
-            throw new Error(cockpit.format(_("The checksums of the image are not signed with the key of Fedora $0"), release));
+            throw new Error(cockpit.format(_("The checksums of the image are not signed with the key of Fedora $0."), release));
         case NO_TOOL:
-            throw new Error(_("The image cannot be verified: this host needs curl, gpg and gpgv for that"));
+            throw new Error(_("The image cannot be verified. The host needs curl, gpg and gpgv."));
         default:
             throw new Error(cockpit.format(_("The checksums of the image could not be read: $0"), errorMessage(ex)));
         }
@@ -77,6 +77,6 @@ export async function fedoraImageSha256(url: string): Promise<string> {
     const sha256 = signed.split("\n").find(line => line.startsWith(start))
             ?.slice(start.length);
     if (!sha256 || !/^[0-9a-f]{64}$/.test(sha256))
-        throw new Error(cockpit.format(_("Fedora has not signed a checksum for $0"), image));
+        throw new Error(cockpit.format(_("Fedora has not signed a checksum for $0."), image));
     return sha256;
 }

@@ -12,10 +12,12 @@ import { Card, CardBody, CardHeader, CardTitle } from "@patternfly/react-core/di
 import { Label, LabelGroup } from "@patternfly/react-core/dist/esm/components/Label";
 import { Page, PageSection } from "@patternfly/react-core/dist/esm/components/Page";
 import { Progress, ProgressMeasureLocation } from "@patternfly/react-core/dist/esm/components/Progress";
+import { Flex } from "@patternfly/react-core/dist/esm/layouts/Flex";
 import { Stack } from "@patternfly/react-core/dist/esm/layouts/Stack";
 
 import { EmptyStatePanel } from "cockpit-components-empty-state.jsx";
 import { ListingTable, type ListingTableRowProps } from "cockpit-components-table.jsx";
+import { useEvent } from "hooks";
 import { superuser } from "superuser.js";
 
 import { type Device, deviceKind, readDevices, readHealth, readShares } from '../machinedApi/storage';
@@ -113,8 +115,11 @@ const StoragePage = ({ devices, health, failing, problem }: {
             {
                 title: (
                     <div className="storage-name" style={{ paddingInlineStart: `${device.depth * 1.5}rem` }}>
-                        {device.name} <span className="storage-subtle">{device.model}</span>{" "}
-                        <Health passed={health.get(device.name)} />
+                        <Flex gap={{ default: 'gapSm' }}>
+                            {device.name}
+                            <Health passed={health.get(device.name)} />
+                        </Flex>
+                        {device.model && <div className="storage-subtle">{device.model}</div>}
                     </div>
                 )
             },
@@ -123,7 +128,8 @@ const StoragePage = ({ devices, health, failing, problem }: {
             { title: device.fstype && <>{device.fstype} <span className="storage-subtle">{device.label}</span></> },
             {
                 title: (
-                    <LabelGroup numLabels={4} aria-label={_("Mounted at")}>
+                    <LabelGroup numLabels={4} aria-label={_("Mounted at")} expandedText={_("Show less")}
+                                collapsedText={cockpit.format(_("$0 more"), device.mountpoints.length - 4)}>
                         {device.mountpoints.map(path => <Label key={path} variant="outline" textMaxWidth="30ch">{path}</Label>)}
                     </LabelGroup>
                 )
@@ -139,9 +145,12 @@ const StoragePage = ({ devices, health, failing, problem }: {
                 <Stack hasGutter>
                     {problem &&
                         <Alert isInline variant="danger" id="storage-problem"
-                               title={_("The disks could not be read. The information shown may be out of date.")}>
+                               title={_("The disk information could not be refreshed and may be out of date")}>
                             {problem}
                         </Alert>}
+                    {superuser.allowed === false &&
+                        <Alert isInline variant="info" id="storage-limited"
+                               title={_("Administrative access is needed to see the health of disks")} />}
                     {failing.length > 0 &&
                         <Alert isInline variant="danger" id="storage-failing" title={failingText(failing.length)}>
                             <p>{_("Back up the data and replace the disk. For details, run:")}</p>
@@ -149,11 +158,11 @@ const StoragePage = ({ devices, health, failing, problem }: {
                         </Alert>}
                     <Card id="storage-list" className="ct-card">
                         <CardHeader>
-                            <CardTitle component="h2">{_("Storage")}</CardTitle>
+                            <CardTitle component="h1">{_("Storage")}</CardTitle>
                         </CardHeader>
                         <CardBody>
                             <ListingTable variant="compact" aria-label={_("Storage")}
-                                          emptyCaption={_("This host has no disks")}
+                                          emptyCaption={_("No disks")}
                                           columns={[
                                               { title: _("Name"), header: true, props: { width: 25 } },
                                               _("Type"),
@@ -172,6 +181,7 @@ const StoragePage = ({ devices, health, failing, problem }: {
 };
 
 export const StorageApp = () => {
+    useEvent(superuser, "changed");
     const { devices, problem } = useDevices(readDevices);
     // apart from the disks, which do not wait for a server that is gone
     const { devices: shares } = useDevices(readShares);
@@ -188,7 +198,7 @@ export const StorageApp = () => {
             <Page className="pf-m-no-sidebar">
                 <PageSection hasBodyWrapper={false}>
                     {problem
-                        ? <EmptyStatePanel title={_("The disks of this host could not be read")} paragraph={problem} />
+                        ? <EmptyStatePanel title={_("The disks could not be read")} paragraph={problem} />
                         : <EmptyStatePanel title={_("Loading...")} loading />}
                 </PageSection>
             </Page>

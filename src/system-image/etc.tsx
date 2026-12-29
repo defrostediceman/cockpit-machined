@@ -50,10 +50,10 @@ const attributes = ({ image, host }: EtcFile): string[] =>
         [_("Permissions"), image?.mode, host?.mode],
         [_("Owner"), image?.owner, host?.owner],
     ].filter(([_title, a, b]) => a && b && a != b)
-            .map(([title, a, b]) => cockpit.format(_("$0: $1 in the image, $2 on this host"), title, a, b));
+            .map(([title, a, b]) => cockpit.format(_("$0: $1 in the image, $2 on the host"), title, a, b));
 
 const differenceTitle = (of: Difference["of"]): string => ({
-    host: _("Difference between the booted image and this host"),
+    host: _("Difference between the booted image and the host"),
     update: _("Change in the booted image that was not applied"),
     nextUpdate: _("Change in the staged image that will not be applied"),
 })[of];
@@ -76,7 +76,7 @@ const FileDetails = ({ sources, file }: { sources: EtcSources, file: EtcFile }) 
             {problem && <Alert isInline isPlain variant="danger" title={_("The files could not be compared")}>{problem}</Alert>}
             {!problem && !differences && <div className="system-image-subtle">{_("Comparing...")}</div>}
             {differences?.some(d => d.text === null) &&
-                <div className="system-image-subtle">{_("The content is not shown, because not every user on this host can read the file.")}</div>}
+                <div className="system-image-subtle">{_("The content is hidden, because not all users can read the file.")}</div>}
             {differences?.filter(d => d.text).map(d => (
                 <div key={d.of} data-difference={d.of}>
                     {differenceTitle(d.of)}
@@ -153,21 +153,21 @@ export const EtcCard = ({ host, locked }: { host: HostImage, locked: boolean }) 
                         <Alert isInline variant="warning" id="system-image-etc-not-applied"
                                title={cockpit.format(cockpit.ngettext("The change to $0 file in the booted image was not applied",
                                                                       "The changes to $0 files in the booted image were not applied", notApplied), notApplied)}>
-                            {_("What was modified on this host before the update takes precedence over the image.")}
+                            {_("The update did not replace files that were changed on the host.")}
                         </Alert>}
                     {notAppliedNext > 0 &&
                         <Alert isInline variant="warning" id="system-image-etc-not-applied-next"
                                title={cockpit.format(cockpit.ngettext("The change to $0 file in the staged image will not be applied",
                                                                       "The changes to $0 files in the staged image will not be applied", notAppliedNext), notAppliedNext)}>
-                            {_("What is modified on this host takes precedence over the image.")}
+                            {_("An update does not replace files that were changed on the host.")}
                         </Alert>}
                     {etc &&
                         <div className="system-image-subtle" id="system-image-etc-note">
                             {etc.transient
-                                ? _("Changes to /etc are lost with the next restart.")
+                                ? _("Changes to /etc are lost with the next reboot.")
                                 : etc.hasPrevious
-                                    ? _("These files are not as in the booted image. An update does not replace them.")
-                                    : _("These files are not as in the booted image. An update does not replace them. Whether the image has changed them can only be told after an update.")}
+                                    ? _("These files differ from the booted image. An update does not replace them.")
+                                    : _("These files differ from the booted image. An update does not replace them. The page cannot tell whether the last update changed them.")}
                         </div>}
                     <Flex>
                         {(listed.length > 10 || filter) &&
@@ -180,8 +180,8 @@ export const EtcCard = ({ host, locked }: { host: HostImage, locked: boolean }) 
                     {etc
                         ? <ListingTable variant="compact" aria-label={_("Differences in /etc")}
                                         emptyCaption={listed.length > 0
-                                            ? _("No files match")
-                                            : files.length > 0 ? _("Only expected differences, such as keys and accounts of this host") : _("/etc is as in the booted image")}
+                                            ? _("No files match the filter")
+                                            : files.length > 0 ? _("Only expected differences, such as host keys and accounts") : _("/etc matches the booted image")}
                                         columns={[_("File"), _("State")]}
                                         onExpand={setExpanded}
                                         rows={matching.slice(0, SHOWN).map(file => ({

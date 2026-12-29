@@ -125,7 +125,7 @@ describe("the settings of a connection", () => {
         assert.equal(settingsFromNm(connection({ ipv6: { method: "link-local" } })).unsupported, "");
         // a port has no addresses of its own; one of a VRF does
         const port = type => ({ connection: { "port-type": v("s", type), controller: v("s", "br0") } });
-        assert.match(settingsFromNm(port("bridge")).unsupported, /port of a bridge/);
+        assert.match(settingsFromNm(port("bridge")).unsupported, /one of its ports/);
         assert.equal(settingsFromNm(port("vrf")).unsupported, "");
     });
 });
@@ -290,8 +290,8 @@ describe("bridges, bonds and VLANs", () => {
 
     test("ports and parents have the same manager", () => {
         const links = [nmLink(2, "eth0", "Wired"), nmLink(3, "eth1", "", { managed: true }), nmLink(4, "eth2", "")];
-        assert.match(managerClash(["eth0"], links, "networkd"), /eth0 is managed by NetworkManager.*systemd-networkd/);
-        assert.match(managerClash(["eth1"], links, "NetworkManager"), /eth1 is managed by systemd-networkd/);
+        assert.match(managerClash(["eth0"], links, "networkd"), /NetworkManager manages eth0.*systemd-networkd/);
+        assert.match(managerClash(["eth1"], links, "NetworkManager"), /systemd-networkd manages eth1/);
         assert.equal(managerClash(["eth0", "eth2", "none"], links, "NetworkManager"), "");
         assert.equal(managerClash(["eth2"], links, "networkd"), "");
     });
@@ -307,13 +307,13 @@ describe("bridges, bonds and VLANs", () => {
         assert.match(nmPortProblem("eth2", links), /another bridge or bond/);
         assert.match(nmPortProblem("vlan5", links), /Ethernet/);
         assert.match(nmPortProblem("wlan0", links), /Ethernet/);
-        assert.match(nmPortProblem("ve-c", links), /leave ve-c alone/);
+        assert.match(nmPortProblem("ve-c", links), /ignore ve-c/);
         const foreign = nmLink(8, "eth3", "eth3");
         foreign.nm.connection.external = true;
-        assert.match(nmPortProblem("eth3", [foreign]), /other software/);
+        assert.match(nmPortProblem("eth3", [foreign]), /Other software/);
         assert.equal(managerClash(["eth3"], [foreign], "networkd"), "");
         assert.match(nmPortProblem("vt-*", links), /full name/);
-        assert.match(nmPortProblem("eth9", links), /no interface/);
+        assert.match(nmPortProblem("eth9", links), /interface eth9 does not exist/);
     });
 
     test("connections of this page and of others", () => {
@@ -461,12 +461,12 @@ describe("bridges, bonds and VLANs", () => {
             await refused("br 0", {}, { kind: "bridge" }, /interface name/);
             await refused("-x", {}, { kind: "bridge" }, /interface name/);
             await refused("eth0", {}, { kind: "bridge" }, /already exists/);
-            await refused("br0", { ports: ["eth7"] }, { kind: "bridge" }, /no interface/);
+            await refused("br0", { ports: ["eth7"] }, { kind: "bridge" }, /interface eth7 does not exist/);
             await refused("bond0", {}, { kind: "bond", mode: "x,primary=eth0" }, /interface setting/);
             await refused("v0", { ports: [] }, { kind: "vlan", id: 5000, parent: current("eth0") }, /interface setting/);
             add("mine", "br0");
             await refused("br0", {}, { kind: "bridge" }, /already has the connection "mine"/);
-            await assert.rejects(removeNmLink(current("eth0")), /not created here/);
+            await assert.rejects(removeNmLink(current("eth0")), /not created on this page/);
             assert.deepEqual(nmcli(), []);
             assert.deepEqual(checkpoints(), []);
         });
@@ -475,10 +475,10 @@ describe("bridges, bonds and VLANs", () => {
             await addNmLink("br0", settings, "permanent", { kind: "bridge" });
             add("cockpit-v10", "v10", { sections: { vlan: { parent: s("br0") } } });
             stub.spawns = [];
-            await assert.rejects(removeNmLink(current("br0")), /need br0: cockpit-v10/);
+            await assert.rejects(removeNmLink(current("br0")), /use br0: cockpit-v10/);
             delete connections["/c/cockpit-v10"];
             add("mv0", "mv0", { sections: { macvlan: { parent: s("br0") } } });
-            await assert.rejects(removeNmLink(current("br0")), /need br0: mv0/);
+            await assert.rejects(removeNmLink(current("br0")), /use br0: mv0/);
             assert.deepEqual(nmcli(), []);
         });
     });

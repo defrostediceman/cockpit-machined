@@ -34,5 +34,5 @@ export const readLog = (groups: string[], onLogged: (logged: Logged[]) => void) 
 /* Why it ended.  A shell that does not find a program ends with 127: only the page was installed. */
 export const readLogError = (ex: unknown): string =>
     (ex as cockpit.ProcessError).exit_status === 127
-        ? _("The program cockpit-nftables-log, which the package cockpit-nftables installs, is not on this host.")
+        ? _("The program cockpit-nftables-log is not installed. It is part of the package cockpit-nftables.")
         : errorMessage(ex);

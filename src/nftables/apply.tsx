@@ -10,14 +10,15 @@ import cockpit from 'cockpit';
 import { Alert, AlertActionLink } from "@patternfly/react-core/dist/esm/components/Alert";
 import { Button } from "@patternfly/react-core/dist/esm/components/Button";
 import { CodeBlock, CodeBlockCode } from "@patternfly/react-core/dist/esm/components/CodeBlock";
-import { FormGroup } from "@patternfly/react-core/dist/esm/components/Form";
+import { Form } from "@patternfly/react-core/dist/esm/components/Form";
 import { Modal, ModalBody, ModalFooter, ModalHeader } from '@patternfly/react-core/dist/esm/components/Modal';
-import { Radio } from "@patternfly/react-core/dist/esm/components/Radio";
+import { Stack } from "@patternfly/react-core/dist/esm/layouts/Stack";
 
-import { FormHelper } from 'cockpit-components-form-helper.jsx';
 import { ModalError } from 'cockpit-components-inline-notification.jsx';
 import { useDialogs } from 'dialogs.jsx';
 
+import { KeepGroup } from '../shared/keep';
+import { useProblemInView } from '../shared/problem';
 import type { Persistence } from '../shared/rollback';
 import { errorMessage } from '../shared/util';
 import { type FirewallState, LockoutError, PERMANENT_FILE, TRANSIENT_FILE, applyFirewall, probeUrl } from './engine';
@@ -29,8 +30,8 @@ const _ = cockpit.gettext;
  * page has stays open whatever the rules say, so only a new one can tell.
  */
 export const undoText = () => probeUrl()
-    ? _("After the change, this page makes a new connection to the host. If that does not get through, the change is undone after 30 seconds.")
-    : _("The undo cannot check this change: this page does not reach the host directly, and its existing connection stays open regardless of the rules.");
+    ? _("Undone after 30 seconds if a new connection to the host fails.")
+    : _("The page cannot test new connections to the host from here. A change that blocks access may not be undone automatically.");
 
 /* Makes a change of the firewall for a dialog.  While the change is on its
  * way, the dialog cannot be closed and does not start another.  When the
@@ -44,6 +45,7 @@ export function useApply(state: FirewallState, onDone: () => void) {
     const [refusal, setRefusal] = useState<string | null>(null);
     // this counts at once, where the state only follows with the next rendering
     const running = useRef(false);
+    useProblemInView(error, refusal);
 
     async function run(ruleset: Ruleset, persistence: Persistence, force = false) {
         if (running.current)
@@ -87,22 +89,13 @@ export const Problems = ({ id, apply, onAnyway }: { id: string, apply: ReturnTyp
     </>
 );
 
-/* Where a change of the firewall goes: for good, or until the next boot.  The
- * group that the dialogs for the network have promises their undo, which
- * is not the one that a firewall gets.
- */
-export const KeepGroup = ({ id, value, onChange }: { id: string, value: Persistence, onChange: (p: Persistence) => void }) => (
-    <FormGroup label={_("Keep")} isInline hasNoPaddingTop fieldId={id + "-permanent"}>
-        <Radio id={id + "-permanent"} name={id} label={_("Permanently")}
-               isChecked={value == "permanent"} onChange={() => onChange("permanent")} />
-        <Radio id={id + "-transient"} name={id} label={_("Until the next boot")}
-               isChecked={value == "transient"} onChange={() => onChange("transient")} />
-        <FormHelper helperText={cockpit.format(_("Written to $0."), value == "permanent" ? PERMANENT_FILE : TRANSIENT_FILE) + " " + undoText()} />
-    </FormGroup>
-);
+/* Where a change of the firewall goes.  It has another undo than the network. */
+export const FirewallKeepGroup = ({ id, value, onChange }: { id: string, value: Persistence, onChange: (p: Persistence) => void }) =>
+    <KeepGroup id={id} value={value} onChange={onChange}
+               helperText={cockpit.format(_("Saved in $0."), value == "permanent" ? PERMANENT_FILE : TRANSIENT_FILE) + " " + undoText()} />;
 
 export const NftText = ({ id, text }: { id?: string, text: string }) =>
-    <CodeBlock className="firewall-nft"><CodeBlockCode {...(id ? { id } : {})}>{text}</CodeBlockCode></CodeBlock>;
+    <CodeBlock className="firewall-nft" tabIndex={0} role="region" aria-label={_("nftables rules")}><CodeBlockCode {...(id ? { id } : {})}>{text}</CodeBlockCode></CodeBlock>;
 
 /* A change that needs no more than a yes.  With `atOnce` not even that: the
  * dialog only shows that it is on its way, and what came in between. */
@@ -136,9 +129,22 @@ export const ChangeDialog = ({
         <Modal id={id} isOpen position="top" variant={children ? "medium" : "small"} onClose={apply.close}>
             <ModalHeader title={title} {...(danger ? { titleIconVariant: "warning" as const } : {})} />
             <ModalBody>
-                <Problems id={id} apply={apply} onAnyway={() => onApply(true)} />
-                {children}
-                {keep ? <KeepGroup id={id + "-keep"} value={persistence} onChange={setPersistence} /> : <p>{undoText()}</p>}
+                <Stack hasGutter>
+                    <Problems id={id} apply={apply} onAnyway={() => onApply(true)} />
+                    {children}
+                    {keep
+                        ? (
+                            <Form onSubmit={ev => { ev.preventDefault(); onApply() }}>
+                                <FirewallKeepGroup id={id + "-keep"} value={persistence} onChange={setPersistence} />
+                            </Form>
+                        )
+                        : (
+                            <>
+                                {persistence == "transient" && <p>{_("The change lasts until the next reboot.")}</p>}
+                                <p>{undoText()}</p>
+                            </>
+                        )}
+                </Stack>
             </ModalBody>
             <ModalFooter>
                 <Button variant={danger ? "danger" : "primary"} id={id + "-apply"} isDisabled={apply.inProgress} isLoading={apply.inProgress}

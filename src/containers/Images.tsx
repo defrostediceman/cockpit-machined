@@ -17,9 +17,9 @@ import { DropdownItem } from "@patternfly/react-core/dist/esm/components/Dropdow
 import { ExpandableSection } from "@patternfly/react-core/dist/esm/components/ExpandableSection";
 import { List, ListItem } from "@patternfly/react-core/dist/esm/components/List";
 import { Flex, FlexItem } from "@patternfly/react-core/dist/esm/layouts/Flex";
+import { Stack } from "@patternfly/react-core/dist/esm/layouts/Stack";
 import { cellWidth, SortByDirection } from '@patternfly/react-table';
 
-import { KebabDropdown } from "cockpit-components-dropdown.jsx";
 import { ListingPanel } from 'cockpit-components-listing-panel.jsx';
 import { ListingTable, type ListingTableRowProps } from "cockpit-components-table.jsx";
 import { useDialogs } from 'dialogs.jsx';
@@ -30,6 +30,7 @@ import type { Machine } from '../types';
 import { appState } from '../state';
 import { rephraseUI } from '../helpers';
 import { quoteWords } from '../machinedApi/containers';
+import { ActionsMenu } from '../shared/menu.jsx';
 import { containerState } from './state';
 import { ImageDeleteModal, ImagePullModal, PruneUnusedImagesModal } from './dialogs';
 import { ImageRunModal } from './ImageRunModal';
@@ -101,7 +102,7 @@ const ImageActions = ({ image }: { image: Machine }) => {
                 <DropdownItem key="pull" component="button"
                               isDisabled={containerState.isDownloading(image.name)}
                               onClick={() => containerState.pull(origin.source, image.name, origin.verify, true)}>
-                    {_("Pull")}
+                    {_("Download again")}
                 </DropdownItem>
             ]
             : []),
@@ -123,13 +124,16 @@ const ImageActions = ({ image }: { image: Machine }) => {
                         onClick={ev => { ev.stopPropagation(); runImage() }}>
                     {_("Create container")}
                 </Button>}
-            <KebabDropdown position="right" dropdownItems={dropdownActions}
-                           isDisabled={busy || (system && !superuser.allowed)} />
+            <ActionsMenu id={`image-menu-${image.connectionName}-${image.name}`}
+                         label={cockpit.format(_("Actions of $0"), image.name)}
+                         isDisabled={busy || (system && !superuser.allowed)}>
+                {dropdownActions}
+            </ActionsMenu>
         </>
     );
 };
 
-export const Images = ({ images, textFilter }: { images: Machine[], textFilter: string }) => {
+export const Images = ({ images, textFilter, unread }: { images: Machine[], textFilter: string, unread: boolean }) => {
     const Dialogs = useDialogs();
     const [isExpanded, setIsExpanded] = useState(false);
 
@@ -154,7 +158,7 @@ export const Images = ({ images, textFilter }: { images: Machine[], textFilter: 
                         <span className={usedBy == 0 ? "ct-grey-text" : ""}>
                             {usedBy > 0
                                 ? cockpit.format(cockpit.ngettext("$0 container", "$0 containers", usedBy), usedBy)
-                                : containerState.prunable(image) ? _("unused") : _("not downloaded here")}
+                                : containerState.prunable(image) ? _("Unused") : _("Not downloaded here")}
                         </span>
                     ),
                     props: { modifier: "nowrap" },
@@ -183,7 +187,9 @@ export const Images = ({ images, textFilter }: { images: Machine[], textFilter: 
     if (!containerState.loaded)
         emptyCaption = _("Loading...");
     else if (textFilter.length > 0)
-        emptyCaption = _("No images that match the current filter");
+        emptyCaption = _("No images match the filter");
+    else if (unread)
+        emptyCaption = _("System images are not shown");
 
     const cardBody = (
         <ListingTable aria-label={_("Images")}
@@ -195,7 +201,7 @@ export const Images = ({ images, textFilter }: { images: Machine[], textFilter: 
                       sortBy={{ index: 0, direction: SortByDirection.asc }} />
     );
 
-    const stats = (
+    const stats = (images.length > 0 || !unread) && (
         <>
             <div>
                 {cockpit.format(cockpit.ngettext("$0 image total, $1", "$0 images total, $1", images.length),
@@ -222,30 +228,26 @@ export const Images = ({ images, textFilter }: { images: Machine[], textFilter: 
                         </Flex>
                     </FlexItem>
                     <FlexItem>
-                        <KebabDropdown
-                            toggleButtonId="image-actions-dropdown"
-                            position="right"
-                            isDisabled={!superuser.allowed}
-                            dropdownItems={[
-                                <DropdownItem key="download-new-image" id="image-actions-download" component="button"
-                                              onClick={() => Dialogs.show(<ImagePullModal />)}>
-                                    {_("Download new image")}
-                                </DropdownItem>,
-                                <DropdownItem key="pull-all-images" id="image-actions-pull-all" component="button"
-                                              isDisabled={pullable.length == 0}
-                                              onClick={() => pullable.forEach(i => {
-                                                  const origin = containerState.store.sources[i.name];
-                                                  containerState.pull(origin.source, i.name, origin.verify, true);
-                                              })}>
-                                    {_("Pull all images")}
-                                </DropdownItem>,
-                                <DropdownItem key="prune-unused-images" id="prune-unused-images-button" component="button"
-                                              className="pf-m-danger btn-delete"
-                                              isDisabled={unused.length == 0}
-                                              onClick={() => Dialogs.show(<PruneUnusedImagesModal images={unused} />)}>
-                                    {_("Prune unused images")}
-                                </DropdownItem>
-                            ]} />
+                        <ActionsMenu id="image-actions-dropdown" label={_("Image actions")} isDisabled={!superuser.allowed}>
+                            <DropdownItem id="image-actions-download" component="button"
+                                          onClick={() => Dialogs.show(<ImagePullModal />)}>
+                                {_("Download image")}
+                            </DropdownItem>
+                            <DropdownItem id="image-actions-pull-all" component="button"
+                                          isDisabled={pullable.length == 0}
+                                          onClick={() => pullable.forEach(i => {
+                                              const origin = containerState.store.sources[i.name];
+                                              containerState.pull(origin.source, i.name, origin.verify, true);
+                                          })}>
+                                {_("Download all images again")}
+                            </DropdownItem>
+                            <DropdownItem id="prune-unused-images-button" component="button"
+                                          className="pf-m-danger btn-delete"
+                                          isDisabled={unused.length == 0}
+                                          onClick={() => Dialogs.show(<PruneUnusedImagesModal images={unused} />)}>
+                                {_("Delete unused images")}
+                            </DropdownItem>
+                        </ActionsMenu>
                     </FlexItem>
                 </Flex>
             </CardHeader>
@@ -260,24 +262,26 @@ export const Images = ({ images, textFilter }: { images: Machine[], textFilter: 
             </CardBody>
             {containerState.downloads.length > 0 &&
                 <CardFooter>
-                    {containerState.downloads.map(download => (
-                        <Flex key={download.name} className='download-in-progress'
-                              alignItems={{ default: 'alignItemsCenter' }} flexWrap={{ default: 'nowrap' }}>
-                            <FlexItem>
-                                {cockpit.format(download.progress ? _("Pulling $0") : _("$0 waits to be pulled"), download.name)}
-                            </FlexItem>
-                            <FlexItem grow={{ default: 'grow' }} className="download-progress ct-grey-text">
-                                {download.progress}
-                            </FlexItem>
-                            <FlexItem>
-                                <Button variant="link" isInline className="download-cancel"
-                                        isDisabled={download.cancelled}
-                                        onClick={() => containerState.cancel(download)}>
-                                    {_("Cancel")}
-                                </Button>
-                            </FlexItem>
-                        </Flex>
-                    ))}
+                    <Stack hasGutter>
+                        {containerState.downloads.map(download => (
+                            <Flex key={download.name} className='download-in-progress'
+                                  alignItems={{ default: 'alignItemsCenter' }} flexWrap={{ default: 'nowrap' }}>
+                                <FlexItem>
+                                    {cockpit.format(download.progress ? _("Downloading $0") : _("Waiting to download $0"), download.name)}
+                                </FlexItem>
+                                <FlexItem grow={{ default: 'grow' }} className="download-progress ct-grey-text">
+                                    {download.progress}
+                                </FlexItem>
+                                <FlexItem>
+                                    <Button variant="link" isInline className="download-cancel"
+                                            isDisabled={download.cancelled}
+                                            onClick={() => containerState.cancel(download)}>
+                                        {_("Cancel")}
+                                    </Button>
+                                </FlexItem>
+                            </Flex>
+                        ))}
+                    </Stack>
                 </CardFooter>}
         </Card>
     );

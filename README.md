@@ -11,7 +11,7 @@ not instead of it.
 
 ## Highlights
 
-- **Virtual machines**: create from a cloud image, an ISO or a
+- **VMs**: create from a cloud image, an ISO or a
   local disk, with a first user through cloud-init. VNC and serial consoles,
   disks, networking, vCPUs and memory.
 - **Containers**: pull OCI images or OS tarballs, then create,

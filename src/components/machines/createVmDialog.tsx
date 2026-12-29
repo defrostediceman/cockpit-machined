@@ -28,6 +28,7 @@ import {
 } from '../../machinedApi/engine';
 import { fedoraImageSha256, isFedoraImage } from '../../machinedApi/fedoraimage';
 import { IMAGES } from '../../machinedApi/vmstorage';
+import { useProblemInView } from '../../shared/problem';
 import { startMachine, vmConfigProblem } from '../machine/machineActions.jsx';
 import { FreeSpace, bridgeHelp, bridgeLabel, networkHelp, networkLabels, networkdWarning, secureBootHelp, secureBootLabel } from '../machine/vmDeviceDialogs.jsx';
 
@@ -67,9 +68,11 @@ export const CreateVmDialog = ({ mode } : { mode: CreateMode }) => {
     const [sshKeys, setSshKeys] = useState("");
     const [user, setUser] = useState("");
     const [password, setPassword] = useState("");
-    const [validate, setValidate] = useState(false);
+    // how often this was tried: each time shows the first problem
+    const [validate, setValidate] = useState(0);
     const [progress, setProgress] = useState<string | null>(null);
     const [error, setError] = useState<string | null>(null);
+    useProblemInView(validate, error);
     const cancel = useRef<(() => void) | null>(null);
     // at once, not on the next render: a click on Cancel must not close the
     // dialog while a VM is being made
@@ -89,32 +92,32 @@ export const CreateVmDialog = ({ mode } : { mode: CreateMode }) => {
 
     const problems: Record<string, string | null> = {
         name: !name
-            ? _("Name must not be empty")
+            ? _("Enter a name.")
             : !validMachineName(name) || name.startsWith("-")
-                ? _("Use letters, digits, dashes, underscores and single dots, up to 64 characters")
+                ? _("Use letters, digits, dashes, underscores and single dots, up to 64 characters.")
                 : appState.machines.some(m => m.connectionName == "system" && m.name == name)
-                    ? cockpit.format(_("VM $0 already exists"), name)
+                    ? cockpit.format(_("VM $0 already exists."), name)
                     : null,
         source: create && !iso
-            ? /^https?:\/\/[^\s/]+\/\S+$/.test(source) ? null : _("Enter the http or https address of a disk image")
-            : source.startsWith("/") && !source.endsWith("/") ? null : iso ? _("Installation source must not be empty") : _("Choose a disk image"),
-        cpus: validCpus(cpus) ? null : _("Enter a whole number"),
-        memory: validMemory(memory) ? null : _("Enter at least 0.25 GiB"),
+            ? /^https?:\/\/[^\s/]+\/\S+$/.test(source) ? null : _("Enter the http or https address of a disk image.")
+            : source.startsWith("/") && !source.endsWith("/") ? null : iso ? _("Choose an ISO image.") : _("Choose a disk image."),
+        cpus: validCpus(cpus) ? null : _("Enter a whole number from 1 to 512."),
+        memory: validMemory(memory) ? null : _("Enter a size from 0.25 to 4096 GiB."),
         disk: iso
-            ? (validDisk(disk) ? null : _("Enter at least 1 GiB"))
-            : !disk || validDisk(disk) ? null : _("Enter at least 1 GiB, or nothing to keep the size of the image"),
+            ? (validDisk(disk) ? null : _("Enter at least 1 GiB."))
+            : !disk || validDisk(disk) ? null : _("Enter at least 1 GiB. Leave empty to keep the size of the image."),
         user: iso || !user || validLoginName(user)
-            ? (!iso && !user && password ? _("Enter the user that gets this password") : null)
-            : _("Use lowercase letters, digits, dashes and underscores, starting with a letter"),
+            ? (!iso && !user && password ? _("Enter a user name for this password.") : null)
+            : _("Use lowercase letters, digits, dashes and underscores. Start with a letter."),
         password: !iso && user && !password
-            ? _("Enter a password")
-            : !iso && /[\r\n]/.test(password) ? _("The password must not have a line break") : null,
+            ? _("Enter a password.")
+            : !iso && /[\r\n]/.test(password) ? _("The password must not contain a line break.") : null,
     };
     const problem = (field: string) => validate ? problems[field] : null;
     const validated = (field: string) => problem(field) ? "error" as const : "default" as const;
 
     async function onCreate(run: boolean) {
-        setValidate(true);
+        setValidate(validate + 1);
         if (Object.values(problems).some(p => p))
             return;
 
@@ -194,7 +197,7 @@ export const CreateVmDialog = ({ mode } : { mode: CreateMode }) => {
                 try {
                     await takeBack(cancelled);
                 } catch (ex2) {
-                    message += "\n" + cockpit.format(_("The settings of $0 could not be removed again: $1"), name, errorMessage(ex2));
+                    message += "\n" + cockpit.format(_("The settings of $0 could not be removed: $1"), name, errorMessage(ex2));
                 }
             }
             // An image without its configuration would be a VM with other
@@ -204,7 +207,7 @@ export const CreateVmDialog = ({ mode } : { mode: CreateMode }) => {
                 try {
                     await vmDiscard(name);
                 } catch (ex2) {
-                    message += "\n" + cockpit.format(_("The image of $0 could not be removed again: $1"), name, errorMessage(ex2));
+                    message += "\n" + cockpit.format(_("The image of $0 could not be deleted: $1"), name, errorMessage(ex2));
                 }
             }
             appState.refresh("system");
@@ -239,13 +242,13 @@ export const CreateVmDialog = ({ mode } : { mode: CreateMode }) => {
 
     return (
         <Modal id="create-vm-dialog" position="top" variant="medium" isOpen onClose={onClose}>
-            <ModalHeader title={create ? _("Create new virtual machine") : _("Import a virtual machine")} />
+            <ModalHeader title={create ? _("Create VM") : _("Import VM")} />
             <ModalBody>
                 {error &&
-                    <Alert variant="danger" isInline title={cockpit.format(_("Creation of VM $0 failed"), name)}>{error}</Alert>}
+                    <Alert variant="danger" isInline title={cockpit.format(_("VM $0 could not be created"), name)}>{error}</Alert>}
                 <Form isHorizontal onSubmit={event => event.preventDefault()}>
                     <Field id="vm-name" label={_("Name")} problem={problem("name")}>
-                        <TextInput id="vm-name" value={name} placeholder={_("Unique name")} isDisabled={inProgress}
+                        <TextInput id="vm-name" value={name} isDisabled={inProgress}
                                    validated={validated("name")} onChange={(_ev, value) => setName(value)} />
                     </Field>
                     {create &&
@@ -256,8 +259,8 @@ export const CreateVmDialog = ({ mode } : { mode: CreateMode }) => {
                                             setSource("");
                                             setDisk(value == "iso" ? "20" : "");
                                         }}>
-                                <FormSelectOption value="url" label={_("Cloud base image")} />
-                                <FormSelectOption value="iso" label={_("Local install media (ISO image)")} />
+                                <FormSelectOption value="url" label={_("Cloud image")} />
+                                <FormSelectOption value="iso" label={_("ISO image on the host")} />
                             </FormSelect>
                         </Field>}
                     {create && !iso
@@ -278,18 +281,18 @@ export const CreateVmDialog = ({ mode } : { mode: CreateMode }) => {
                                     <HelperTextItem id="vm-verify-help" variant={warning ? "warning" : "default"}>
                                         {warning ?? (verify == "signature"
                                             ? isFedoraImage(source)
-                                                ? _("Checked with the key of this Fedora release on the host. Keep this page open during the download.")
-                                                : _("Needs a SHA256SUMS file next to the image, signed with a key that systemd trusts")
-                                            : _("Needs a SHA256SUMS file next to the image. It shows that the download is complete, not who made the image."))}
+                                                ? _("Checked with the host's key for this Fedora release. Keep this page open during the download.")
+                                                : _("Needs a SHA256SUMS file next to the image, signed with a key that systemd trusts.")
+                                            : _("Needs a SHA256SUMS file next to the image. Detects a damaged download, not a forged image."))}
                                     </HelperTextItem>
                                 </HelperText>
                             </Field>
                         </>
-                        : <Field id="vm-source" label={iso ? _("Installation source") : _("Disk image")} problem={problem("source")}>
+                        : <Field id="vm-source" label={iso ? _("ISO image") : _("Disk image")} problem={problem("source")}>
                             <FileAutoComplete id="vm-source" superuser="try" onlyDirectories={false}
                                               placeholder={iso
-                                                  ? _("Path to ISO file on host's file system")
-                                                  : _("Existing disk image on host's file system")}
+                                                  ? _("Path of an ISO image on the host")
+                                                  : _("Path of a disk image on the host")}
                                               onChange={value => setSource(value ?? "")} />
                         </Field>}
                     <Field id="vm-disk" label={_("Disk size (GiB)")} problem={problem("disk")}>
@@ -341,7 +344,7 @@ export const CreateVmDialog = ({ mode } : { mode: CreateMode }) => {
                                        placeholder={_("Optional")} onChange={(_ev, value) => setUser(value)} />
                             <HelperText>
                                 <HelperTextItem>
-                                    {_("For images with cloud-init, such as the cloud images of Fedora. The user may become root with the password; \"root\" sets the password of root. The SSH keys can log in as this user as well.")}
+                                    {_("The image needs cloud-init. The user can become root with the password, and the SSH keys work for this user too. Enter \"root\" to set the root password.")}
                                 </HelperTextItem>
                             </HelperText>
                         </Field>}
@@ -360,10 +363,10 @@ export const CreateVmDialog = ({ mode } : { mode: CreateMode }) => {
             <ModalFooter>
                 <Button id="create-vm-run" variant="primary" isLoading={inProgress} isDisabled={inProgress}
                         onClick={() => onCreate(true)}>
-                    {create ? _("Create and run") : _("Import and run")}
+                    {create ? _("Create and start") : _("Import and start")}
                 </Button>
                 <Button id="create-vm-edit" variant="secondary" isDisabled={inProgress} onClick={() => onCreate(false)}>
-                    {create ? _("Create and edit") : _("Import and edit")}
+                    {create ? _("Create") : _("Import")}
                 </Button>
                 <Button variant="link" isDisabled={inProgress && !canCancel} onClick={onClose}>{_("Cancel")}</Button>
             </ModalFooter>
@@ -380,7 +383,6 @@ export const CreateVmButtons = () => {
         <>
             <Button id="create-new-vm" variant="secondary" isDisabled={disabled}
                     onClick={() => Dialogs.show(<CreateVmDialog mode="create" />)}>{_("Create VM")}</Button>
-            {" "}
             <Button id="import-existing-vm" variant="secondary" isDisabled={disabled}
                     onClick={() => Dialogs.show(<CreateVmDialog mode="import" />)}>{_("Import VM")}</Button>
         </>

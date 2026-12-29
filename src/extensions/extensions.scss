@@ -6,6 +6,11 @@
     color: var(--pf-t--global--text--color--subtle);
 }
 
+.extensions-log {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
 .extensions-path {
     overflow-wrap: anywhere;
 }

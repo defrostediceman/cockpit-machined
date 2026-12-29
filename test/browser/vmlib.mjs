@@ -31,6 +31,12 @@ export async function pick(f, path) {
     await f.locator('[role=option]:not([disabled])', { hasText: path.split('/').pop() }).first().click({ timeout: 15000 });
 }
 
+// Leave a change to a running machine for its next start
+export async function later(f) {
+    await f.click('#restart-dialog-later');
+    await f.locator('#restart-dialog').waitFor({ state: 'detached', timeout: 10000 });
+}
+
 // Shut a machine down, and start it again
 export async function restart(page, f, n) {
     const K = id(n);

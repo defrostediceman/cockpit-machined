@@ -145,9 +145,9 @@ const vmNetworkFile = (name: string, id = 1) => vmNetworkFiles(name) + (id == 1 
 
 export function vmNetworkFileContent(name: string, bridge: string, id = 1, vlan?: VmVlan): string {
     if (!validBridgeName(bridge))
-        throw new Error(cockpit.format(_("$0 is not a valid bridge name"), JSON.stringify(bridge)));
+        throw new Error(cockpit.format(_("$0 is not a valid bridge name."), JSON.stringify(bridge)));
     if (vlan !== undefined && vlan != "all" && !validVlan(vlan))
-        throw new Error(cockpit.format(_("$0 is not a valid VLAN"), vlan));
+        throw new Error(cockpit.format(_("$0 is not a valid VLAN."), vlan));
     // what has no tag is VLAN 1 on a bridge
     const untagged = vlan == "all" ? 1 : vlan;
     return [
@@ -207,7 +207,7 @@ export const canConfigureVms = (version: number | null | undefined): boolean =>
 
 /* Why not, in one sentence */
 export const vmVersionProblem = (version: number | null | undefined): string =>
-    cockpit.format(_("Creating and changing virtual machines needs systemd $0 or later; this host has systemd $1."),
+    cockpit.format(_("Creating and changing VMs needs systemd $0 or later; the host has systemd $1"),
                    VM_SYSTEMD_VERSION, version);
 
 /* The version of the system, as initConnection() found it */
@@ -398,16 +398,50 @@ export async function getVmSettings(machine: Pick<Machine, "connectionName" | "n
     };
 }
 
+/* What a process was started with; its environment is only for root */
+async function readProc(pid: unknown, file: "cmdline" | "environ"): Promise<string[]> {
+    // Cockpit replaces NUL bytes in text
+    const content = await cockpit.file(`/proc/${pid}/${file}`, { binary: true, ...(file == "environ" ? { superuser: "try" } : {}) }).read();
+    if (!content)
+        throw new Error(`no ${file} for process ${pid}`);
+    return new TextDecoder().decode(content)
+            .split("\0");
+}
+
+/* Does a running VM still wait for a restart to get what is saved for it?
+ * What it was started with is compared with what its unit has now, for the
+ * settings of this page.  Null is for when that is not certain.
+ */
+export async function vmRestartPending({ connectionName, name, guest, running }: Pick<Machine, "connectionName" | "name" | "guest" | "running">): Promise<boolean | null> {
+    const unit = runnerUnit("vmspawn", name);
+    if (connectionName != "system" || guest || running?.unit != unit)
+        return null;
+
+    const settings = (argv: string[], environment: string[]) => {
+        const value = (variable: string) => environment.find(v => v.startsWith(variable + "="))?.slice(variable.length + 1) ?? null;
+        const qemu = value("SYSTEMD_VMSPAWN_QEMU_EXTRA");
+        // a change can move what stays the same to another place
+        return JSON.stringify([argv.slice(1).filter(Boolean)
+                .sort(), value("SYSTEMD_VMSPAWN_NETWORK_MAC"), parseCards(qemu).cards, usbArgs(parseUsb(qemu)).sort()]);
+    };
+    try {
+        const argv = await getUnitArgv(connectionName, unit);
+        const environment = await getUnitProperty(connectionName, unit, "Environment") as string[];
+        // not for a unit that this page has not written, nor for variables, which systemd replaces at the start
+        if (!environment.some(v => v.startsWith("SYSTEMD_VMSPAWN_QEMU_EXTRA=")) || argv.some(arg => arg.includes("$")))
+            return null;
+        const pid = await getUnitProperty(connectionName, unit, "MainPID");
+        return settings(argv, environment) != settings(await readProc(pid, "cmdline"), await readProc(pid, "environ"));
+    } catch (ex) {
+        logDebug("could not compare the settings of", name, ex);
+        return null;
+    }
+}
+
 /* What a running VM was started with */
 async function getVmConfig(connectionName: ConnectionName, unit: string): Promise<Config> {
     try {
-        const pid = await getUnitProperty(connectionName, unit, "MainPID");
-        // Cockpit replaces NUL bytes in text
-        const cmdline = await cockpit.file(`/proc/${pid}/cmdline`, { binary: true }).read();
-        if (!cmdline)
-            throw new Error("no command line for process " + pid);
-        return parseVmConfig(new TextDecoder().decode(cmdline)
-                .split("\0"));
+        return parseVmConfig(await readProc(await getUnitProperty(connectionName, unit, "MainPID"), "cmdline"));
     } catch (ex) {
         logDebug("no VM config for", unit, ex);
         return { vcpus: null, memoryTotal: null, consoles: false };
@@ -791,11 +825,11 @@ export function vmControlAddress(
 ): string {
     const address = listed.controlAddress;
     if (!address)
-        throw new Error(_("This virtual machine has no control socket; that needs systemd 261 or later"));
+        throw new Error(_("The VM has no control socket. This needs systemd 261 or later."));
     if (!ownsControlSocket(connectionName, name, listed.unit, listed.UID, userId, guestUnit))
-        throw new Error(_("This virtual machine was not started by the system or by you, so its control socket is not used"));
+        throw new Error(_("The VM was not started by the system or the current user. Its control socket is not used."));
     if (typeof address != "string" || !address.startsWith("/") || hasControlCharacters(address))
-        throw new Error(_("The control socket of this virtual machine has an address that cannot be used"));
+        throw new Error(_("The address of the control socket of the VM cannot be used."));
     return "unix:" + address;
 }
 
@@ -898,7 +932,7 @@ async function vmPower(machine: Machine, then: "off" | "reboot"): Promise<void> 
     const gone = () => {
         // then it is off already
         if (then == "reboot")
-            throw new Error(_("The virtual machine was stopped or started again in the meantime. Nothing was changed."));
+            throw new Error(_("The VM was powered off or rebooted in the meantime. Nothing was changed."));
     };
 
     const control = leader ? await findVmControl(machine, leader) : null;
@@ -911,9 +945,9 @@ async function vmPower(machine: Machine, then: "off" | "reboot"): Promise<void> 
         case GONE:
             return gone();
         case NO_REACTION:
-            throw new Error(_("The guest did not respond to the request. It may still be starting. Try again later, or force it to shut down."));
+            throw new Error(_("The VM did not respond. It may still be starting. Try again later, or force it to power off."));
         case STILL_ACTIVE:
-            throw new Error(cockpit.format(_("The guest has shut down, but $0 is still active, so the virtual machine was not started again."), unit));
+            throw new Error(cockpit.format(_("The VM powered off but was not started again, because $0 is still active."), unit));
         default:
             throw await explainStart(connectionName, unit, ex);
         }
@@ -1002,7 +1036,7 @@ export async function machineTerminate(machine: Machine): Promise<void> {
  */
 function refuseContainer(machine: Machine): void {
     if (!isVm(machine))
-        throw new Error(cockpit.format(_("$0 is not a virtual machine; containers and their images are managed on the Containers page"), machine.name));
+        throw new Error(cockpit.format(_("$0 is not a VM. Manage containers and their images on the Containers page."), machine.name));
 }
 
 /* Copy the image of a machine.  The copy of a VM of the system gets the
@@ -1080,7 +1114,7 @@ export async function imageRemove(machine: Machine, disks: string[] = []): Promi
     refuseContainer(machine);
     const system = machine.connectionName == "system";
     if (disks.some(path => !system || !isVmDiskFile(machine.name, path)))
-        throw new Error(_("Only disks in the directory of this virtual machine can be deleted with it"));
+        throw new Error(_("Only disks in the directory of the VM can be deleted with it."));
 
     await removeImage(machine.name, machine.connectionName,
                       machine.image?.type == "raw" && machine.image.fsPath == `/var/lib/machines/${machine.name}.raw`);
@@ -1186,7 +1220,7 @@ export function vmImageInstall(
 async function checkIso(iso: string): Promise<void> {
     checkPath(iso);
     await cockpit.spawn(["test", "-f", iso], { err: "message", superuser: "require" })
-            .catch(() => { throw new Error(cockpit.format(_("$0 is not a file"), iso)) });
+            .catch(() => { throw new Error(cockpit.format(_("$0 is not a file."), iso)) });
 }
 
 /* Put an ISO image into the CD drive of a VM, from its next start on */
@@ -1255,14 +1289,14 @@ const hasControlCharacters = (text: string) => /[\x00-\x1f\x7f]/.test(text);
  */
 function checkPath(path: string): void {
     if (hasControlCharacters(path))
-        throw new Error(cockpit.format(_("$0 has a line break or another control character in its name and cannot be used"),
+        throw new Error(cockpit.format(_("$0 cannot be used, because its name contains a control character."),
                                        JSON.stringify(path)));
 }
 
 /* The name of a VM becomes part of paths and of settings of its unit */
 function checkName(name: string): void {
     if (!validMachineName(name))
-        throw new Error(cockpit.format(_("$0 cannot be configured here: its name has other characters than letters, digits, dashes, underscores and single dots"),
+        throw new Error(cockpit.format(_("$0 cannot be configured here. A name can only have letters, digits, dashes, underscores and single dots."),
                                        JSON.stringify(name)));
 }
 
@@ -1450,13 +1484,13 @@ export const findMacs = async (macs: string[]): Promise<{ name: string, mac: str
 async function checkMacs(name: string, macs: string[]): Promise<void> {
     const bad = macs.find(mac => !validMac(mac));
     if (bad !== undefined)
-        throw new Error(cockpit.format(_("$0 is not a valid MAC address"), bad));
+        throw new Error(cockpit.format(_("$0 is not a valid MAC address."), bad));
     const twice = macs.find((mac, index) => macs.indexOf(mac) != index);
     if (twice !== undefined)
-        throw new Error(cockpit.format(_("Two network interfaces cannot have the same MAC address $0"), twice));
+        throw new Error(cockpit.format(_("Two network interfaces cannot have the same MAC address $0."), twice));
     const other = (await findMacs(macs)).find(found => found.name != name);
     if (other)
-        throw new Error(cockpit.format(_("The virtual machine $0 already has the MAC address $1"), other.name, other.mac));
+        throw new Error(cockpit.format(_("VM $0 already has the MAC address $1."), other.name, other.mac));
 }
 
 /* A VM and all that start before it.  This asks systemd, which also knows what is ordered by hand. */
@@ -1474,10 +1508,10 @@ export async function vmsUpTo(name: string): Promise<Set<string>> {
 async function checkOrder(name: string, { after, delay }: StartOrder): Promise<void> {
     after.forEach(checkName);
     if (!validDelay(delay))
-        throw new Error(cockpit.format(_("$0 is not a valid delay"), delay));
+        throw new Error(cockpit.format(_("$0 is not a valid delay."), delay));
     for (const first of after) {
         if ((await vmsUpTo(first)).has(name))
-            throw new Error(cockpit.format(_("$0 cannot start after $1, because $1 already starts after $0"), name, first));
+            throw new Error(cockpit.format(_("$0 cannot start after $1, because $1 already starts after $0."), name, first));
     }
 }
 
@@ -1500,7 +1534,7 @@ export const imageExists = (name: string) =>
 export async function vmConfigureAhead(name: string, config: VmConfig): Promise<(cancelled: boolean) => Promise<void>> {
     checkName(name);
     if (await imageExists(name))
-        throw new Error(cockpit.format(_("VM $0 already exists"), name));
+        throw new Error(cockpit.format(_("VM $0 already exists."), name));
     await vmConfigure(name, config, true);
     return async (cancelled: boolean) => {
         if (cancelled && await imageExists(name))
@@ -1525,9 +1559,9 @@ async function resetFirmware(name: string, action: "check" | "remove"): Promise<
                         { err: "message", superuser: "require" })
             .catch(ex => {
                 throw ex.exit_status == 93
-                    ? new Error(_("The virtual machine is in use. Shut it down first."))
+                    ? new Error(_("The VM is in use. Power it off first."))
                     : ex.exit_status == 94
-                        ? new Error(_("The disks of this virtual machine are being copied. Try again when that is done."))
+                        ? new Error(_("The disks of the VM are being copied. Try again later."))
                         : ex;
             });
 }
@@ -1764,7 +1798,7 @@ export async function vmAddDisk(name: string, disk: { size: number } | { path: s
             // systemd may still have the drop-in that names it
             if ((ex as { unitRestored?: boolean }).unitRestored === false)
                 throw new Error(errorMessage(ex) + "\n" +
-                    cockpit.format(_("The new disk $0 was kept, as the virtual machine may still use it."), path));
+                    cockpit.format(_("The new disk $0 was kept, because the VM may still use it."), path));
             // the VM did not get it, so nobody has a use for it
             await removeVmDiskFiles(name, [path]).catch(ex2 => logDebug("could not remove", path, ex2));
             throw ex;
@@ -1776,23 +1810,23 @@ export async function vmAddDisk(name: string, disk: { size: number } | { path: s
     checkPath(path);
     // the option of systemd-vmspawn separates with colons
     if (!path.startsWith("/") || path.includes(":"))
-        throw new Error(_("Enter the absolute path of a disk image, without colons"));
+        throw new Error(_("Enter the absolute path of a disk image, without colons."));
     let out;
     try {
         out = await cockpit.spawn(["sh", "-c", DISK_KIND, "sh", path, UNIT_DIRS[0]], options);
     } catch (ex) {
         throw new Error(cockpit.format((ex as { exit_status?: number }).exit_status == HOST_USES
-            ? _("This host uses $0 or a part of it, such as for a mounted file system, LVM, RAID or swap, or cannot read it")
-            : _("$0 is not a file or block device"), path));
+            ? _("The host uses $0 or a part of it, such as for a mounted file system, LVM, RAID or swap, or cannot read it.")
+            : _("$0 is not a file or block device."), path));
     }
     const [kind, vm] = out.trim().split("\n");
     // the unit of the VM can only be allowed to open devices that are in /dev
     if (kind == "block" && !path.startsWith("/dev/"))
-        throw new Error(cockpit.format(_("$0 is a block device outside of /dev; use its path in /dev"), path));
+        throw new Error(cockpit.format(_("$0 is a block device outside /dev. Use its path in /dev."), path));
     if ((await getVmSettings({ connectionName: "system", name })).disks.some(d => d.path == path))
-        throw new Error(cockpit.format(_("$0 is already a disk of this VM"), path));
+        throw new Error(cockpit.format(_("$0 is already a disk of this VM."), path));
     if (vm)
-        throw new Error(cockpit.format(_("The virtual machine $0 already uses $1 or a part of it"), vm, path));
+        throw new Error(cockpit.format(_("VM $0 already uses $1 or a part of it."), vm, path));
     await vmConfigure(name, { addDisk: { path, format: kind == "qcow2" ? "qcow2" : "raw" } });
 }
 
@@ -1808,12 +1842,12 @@ export const validLoginName = (user: string) => /^[a-z_][a-z0-9_-]{0,31}$/.test(
  */
 export async function hashPassword(password: string): Promise<string> {
     if (!password || /[\r\n]/.test(password))
-        throw new Error(_("The password must not be empty or have a line break"));
+        throw new Error(_("The password must not be empty or contain a line break."));
     const proc = cockpit.spawn(["openssl", "passwd", "-6", "-stdin"], { err: "message" });
     proc.input(password + "\n");
     const hash = (await proc).trim();
     if (!/^\$6\$[^\s:]+$/.test(hash))
-        throw new Error(_("The password could not be hashed"));
+        throw new Error(_("The password could not be hashed."));
     return hash;
 }
 
@@ -1824,7 +1858,7 @@ export async function hashPassword(password: string): Promise<string> {
  */
 export function cloudUserData(user: string, hash: string, sshKeys: string[] = []): string {
     if (!validLoginName(user))
-        throw new Error(cockpit.format(_("$0 is not a valid user name"), JSON.stringify(user)));
+        throw new Error(cockpit.format(_("$0 is not a valid user name."), JSON.stringify(user)));
     const lines = [
         "#cloud-config",
         ...(user == "root" ? ["disable_root: false"] : []),
@@ -1897,7 +1931,7 @@ export const validMountPoint = (path: string): boolean =>
 export async function realDirectory(path: string): Promise<string> {
     checkPath(path);
     return (await cockpit.spawn(["sh", "-ec", 'test -d "$1"; realpath -e -- "$1"', "sh", path], { err: "message", superuser: "require" })
-            .catch(() => { throw new Error(cockpit.format(_("$0 is not a directory on the host"), path)) })).trimEnd();
+            .catch(() => { throw new Error(cockpit.format(_("$0 is not a directory on the host."), path)) })).trimEnd();
 }
 
 /* Share a directory of the host with a VM, from its next start on */
@@ -1905,11 +1939,11 @@ export async function vmAddShare(machine: Pick<Machine, "name" | "image">, share
     const source = await realDirectory(share.source);
     const { shares } = await getVmSettings({ connectionName: "system", name: machine.name });
     if (shares.some(other => other.target == share.target))
-        throw new Error(cockpit.format(_("Another directory is already mounted at $0"), share.target));
+        throw new Error(cockpit.format(_("Another directory is already mounted at $0."), share.target));
     if (shares.some(other => other.source == source && other.readOnly != share.readOnly))
-        throw new Error(cockpit.format(_("$0 is already shared with other access"), source));
+        throw new Error(cockpit.format(_("$0 is already shared, but with other access."), source));
     if (share.readOnly && holdsVmFiles(source, machine.image?.fsPath))
-        throw new Error(cockpit.format(_("$0 cannot be shared read-only, as the virtual machine itself writes to it"), source));
+        throw new Error(cockpit.format(_("$0 cannot be shared read-only, because the VM writes to it."), source));
     await vmConfigure(machine.name, { addShare: { ...share, source } });
 }
 
@@ -1935,7 +1969,7 @@ export async function vmAddUsb(name: string, device: UsbDevice): Promise<void> {
     const other = (await grepVms('-device usb-host,[^ "]*'))
             .find(found => found.name != name && parseUsb(found.text).some(usb => usbOverlap(usb, device)));
     if (other)
-        throw new Error(cockpit.format(_("The virtual machine $0 already has this USB device. Remove it there first."), other.name));
+        throw new Error(cockpit.format(_("VM $0 already has this USB device. Remove it there first."), other.name));
     const { usb } = await getVmSettings({ connectionName: "system", name });
     await vmConfigure(name, { usb: [...usb.filter(old => !usbOverlap(old, device)), device] });
 }
@@ -1948,7 +1982,7 @@ export async function vmRemoveDisk(name: string, disk: ExtraDisk, deleteFile: bo
     if (deleteFile && vmOwnsDisk(name, disk)) {
         const kept = await removeVmDiskFiles(name, [disk.path]);
         if (kept.length > 0)
-            throw new Error(cockpit.format(_("The disk was removed from this VM, but $0 was not deleted: another unit uses it, or that could not be checked"), disk.path));
+            throw new Error(cockpit.format(_("The disk was removed from the VM, but $0 was not deleted. Another unit may use it."), disk.path));
     }
 }
 
@@ -1974,7 +2008,7 @@ export async function getDiskSizes(paths: string[]): Promise<Record<string, Disk
 function consoleSocket(machine: Machine, what: keyof Consoles): string {
     const socket = machine.running?.consoles[what];
     if (!socket)
-        throw new Error(cockpit.format(_("$0 has no such console"), machine.name));
+        throw new Error(cockpit.format(_("$0 does not have this console."), machine.name));
     return socket;
 }
 
@@ -2237,11 +2271,11 @@ export async function networkdActive(): Promise<boolean> {
  */
 export function downloadWarning(url: string, verify: ImageVerification): string | null {
     if (verify == "no")
-        return _("The download is not checked");
+        return _("The download is not checked.");
     if (verify == "checksum" && isFedoraImage(url))
-        return _("Fedora has no SHA256SUMS file next to its images. Choose \"Signature\" to verify this one.");
+        return _("Fedora images have no SHA256SUMS file. Choose \"Signature\" to verify them.");
     if (verify == "checksum" && /^http:/i.test(url))
-        return _("This address is not encrypted, so the image and its checksum can both be replaced in transit. Use an https address, or verify the signature.");
+        return _("The address is not encrypted, so the image and its checksum can be replaced in transit. Use https, or verify the signature.");
     return null;
 }
 

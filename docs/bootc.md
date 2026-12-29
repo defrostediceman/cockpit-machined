@@ -12,7 +12,7 @@ OSTree and with the composefs backend, and needs administrative access, as
 `bootc status` and `systemd-sysupdate` do.
 
 The versions are called as in `bootc status`: **Staged** starts with the next
-restart, **Booted** is running, and **Rollback** is the one before.
+reboot, **Booted** is running, and **Rollback** is the one before.
 
 ## Update
 
@@ -20,7 +20,9 @@ restart, **Booted** is running, and **Rollback** is the one before.
    on the host.
 2. `sudo bootc upgrade` downloads the update. The new version is staged, and
    the running system does not change.
-3. **Restart** starts the staged version. Any other restart does as well.
+3. **Reboot host** starts the staged version. Any other reboot does as well,
+   except for a version that was only downloaded, with
+   `bootc upgrade --download-only`. The page shows that one as **Downloaded**.
 
 With OSTree, `bootc status` waits until a running update has ended. The page
 shows the versions as they were until then.
@@ -30,8 +32,8 @@ carry out an update that was partly downloaded before.
 
 ## Roll back
 
-`sudo bootc rollback` selects the rollback version for the next restart. The
-same command takes that back, and the page says which of the two it does.
+`sudo bootc rollback` selects the rollback version for the next reboot. The
+same command cancels that, and the page says which of the two it does.
 
 - A staged version is discarded, as `bootc rollback` does.
 - Every version has its own `/etc`. Changes made since the rollback version ran
@@ -52,9 +54,10 @@ file, so it does not matter whether bootc, OSTree or systemd has set it up.
 | --- | --- |
 | Read-only | Usual for `/` and `/usr` |
 | Persistent | Changes are kept. Usual for `/etc` and `/var` |
-| Transient, Volatile | Changes are lost with the next restart: `root.transient`, `etc.transient`, `bootc usr-overlay`, `systemd.volatile=` |
+| Transient, Volatile | Changes are lost with the next reboot: `root.transient`, `etc.transient`, `bootc usr-overlay`, `systemd.volatile=` |
 
-States that are not the usual ones stand out in orange. The page also says when
+States that are not the usual ones stand out in orange, and the page says what is
+usual. It also says when
 `/usr` was unlocked for a hotfix, which lasts until the next update, and which
 of the directories have extensions merged into them.
 
@@ -68,7 +71,7 @@ page compares `/etc` with the image and shows for each file:
 - **Image change not applied**: the update to the booted image changed the
   file, but it had been modified on the host before, and not since.
 - **Staged change will not be applied**: the same for the staged image. This
-  shows before the restart, so the file can still be put right.
+  shows before the reboot, so the file can still be put right.
 
 Expand a file to see the difference, and what the image changed. The content of
 files that not every user on the host can read is not shown.
@@ -84,7 +87,7 @@ to them that was not applied.
   earlier update did not apply shows as **Modified**.
 - The files of merged configuration extensions do not count as differences, but
   changes made while they are merged do. See [Extensions](sysext.md).
-- With a transient `/etc`, the page says that changes last until the restart.
+- With a transient `/etc`, the page says that changes last until the next reboot.
 - Where `/etc` is a persistent overlay on that of the image (`mount = "overlay"`
   with composefs), the page cannot tell what the last update did not apply.
 - The page changes nothing in `/etc`.
@@ -92,7 +95,7 @@ to them that was not applied.
 ## Automatic updates
 
 The page shows the state of `bootc-fetch-apply-updates.timer`, and the command
-that turns it on or off. The stock service restarts the host without asking
+that turns it on or off. The stock service reboots the host without confirmation
 once it has installed an update. If the host has replaced its command, the page
 says what it knows about it.
 
@@ -115,7 +118,7 @@ on the page [Extensions](sysext.md).
 | State | Meaning |
 | --- | --- |
 | Booted | Runs now, by `IMAGE_VERSION` in `/etc/os-release` |
-| Installed | Complete. A newer one than the booted version is used after a restart |
+| Installed | Complete. A newer one than the booted version is used after a reboot |
 | Downloaded | Fetched with `systemd-sysupdate acquire`, not installed yet |
 | Incomplete | A part is missing, as after an update that failed or was cancelled |
 | Did not start | The boot loader has used up its tries, where the definitions count them |
@@ -126,7 +129,7 @@ on the page [Extensions](sysext.md).
   gone even when the update fails. The definitions protect the booted version
   only with `ProtectVersion=%A`. Without it, the page shows no command when the
   booted version is the oldest of several.
-- Without `IMAGE_VERSION` the page cannot tell whether a restart is needed, and
+- Without `IMAGE_VERSION` the page cannot tell whether a reboot is needed, and
   says so.
 - While `systemd-sysupdate-update.service` runs, the page shows no command. It
   does not notice an update that `updatectl` or a terminal started.
@@ -142,4 +145,4 @@ every update does.
 - Switching to another image: use `bootc switch`.
 - Pinning and deleting versions.
 - Differences outside `/etc`: `/usr` is read-only, and the page says so when it
-  has been made writable until the next restart. `/var` belongs to the host.
+  has been made writable until the next reboot. `/var` belongs to the host.

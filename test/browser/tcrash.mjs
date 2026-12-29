@@ -41,7 +41,7 @@ await steps(t, 'crash', {
         const { out } = await onHost(f, ['losetup', '-nO', 'NAME', '-j', IMAGE]);
         await f.click(K + '-name');
         for (const path of [IMAGE, out.trim()])
-            await refused(FIRST, path, `This host uses ${path} or a part of it`);
+            await refused(FIRST, path, `The host uses ${path} or a part of it`);
     },
     disk: async () => {
         await f.click(K + '-name');
@@ -50,6 +50,6 @@ await steps(t, 'crash', {
         await f.locator(K + '-disk-0-path', { hasText: IMAGE }).waitFor({ timeout: 15000 });
         await f.click('.machines-listing-breadcrumb a');
         await f.click(id(SECOND) + '-name');
-        await refused(SECOND, IMAGE, `The virtual machine ${FIRST} already uses ${IMAGE} or a part of it`);
+        await refused(SECOND, IMAGE, `VM ${FIRST} already uses ${IMAGE} or a part of it.`);
     },
 }, 'on force used disk');

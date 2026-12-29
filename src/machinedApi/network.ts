@@ -119,7 +119,7 @@ export function managerClash(names: string[], links: Link[], manager: Manager): 
     const other = links.find(l => names.includes(l.name) && managerOf(l) && managerOf(l) != manager &&
         (l.managed || !l.nm?.connection?.external));
     return other
-        ? cockpit.format(_("$0 is managed by $1, so it cannot be used for an interface that $2 manages."),
+        ? cockpit.format(_("$1 manages $0. It cannot be used for an interface that $2 manages."),
                          other.name, managerTitle(managerOf(other)), managerTitle(manager))
         : "";
 }
@@ -557,7 +557,7 @@ async function writeFile(path: string, content: string): Promise<void> {
             const why = (ex as cockpit.ProcessError).exit_status === SECRET_MODE_LINK
                 ? cockpit.format(_("$0 is a symbolic link"), path)
                 : errorMessage(ex);
-            throw new Error(cockpit.format(_("Access to $0 could not be limited to root and systemd-network, so the secret was not written: $1"),
+            throw new Error(cockpit.format(_("The secret was not saved, because access to $0 could not be limited to root and systemd-network: $1"),
                                            path, why));
         }
     }
@@ -570,16 +570,16 @@ async function writeFile(path: string, content: string): Promise<void> {
 export async function applyChanges(changes: FileChange[], options: ChangeOptions = {}): Promise<void> {
     const { created = [], removed = [], takenOver = [], restore = "", verify } = options;
     if (!created.every(validLinkName))
-        throw new Error(_("Not a valid interface name"));
+        throw new Error(_("The interface name is not valid."));
     if (!changes.every(c => isWritable(c.path)))
-        throw new Error(_("Not a file of systemd-networkd that can be changed here"));
+        throw new Error(_("This file cannot be changed here."));
 
     // a file here in its place would hide what every update brings
     const origins = await readOrigins().catch(ex => { logDebug("cannot tell where files are from", ex); return null });
     for (const { path } of changes) {
         const origin = origins?.get(path);
         if (origin?.state == "used")
-            throw new Error(cockpit.format(_("$0 comes from the extension $1. Changed here, it would not get the updates of $1 any more. Add a drop-in for it instead."), path, origin.extension));
+            throw new Error(cockpit.format(_("$0 comes from the extension $1. A change here would stop its updates. Add a drop-in instead."), path, origin.extension));
     }
 
     await withRollback({
@@ -707,15 +707,15 @@ export interface Expected {
 function inTheWay(file: string, name: string, master: string | null): string {
     if (isNetplan(file)) {
         return cockpit.format(
-            _("netplan configures $0 with $1, which comes before the settings made here. Change $0 in /etc/netplan instead."),
+            _("netplan configures $0 with $1, which overrides the settings made here. Change $0 in /etc/netplan instead."),
             name, file);
     }
     if (master) {
         return cockpit.format(
-            _("$0 configures $1 and comes before the settings made here, so $1 did not join $2. Remove the settings of $1 or edit that file, and try again."),
+            _("$1 did not join $2, because $0 overrides the settings made here. Remove the settings of $1 or edit that file, then try again."),
             file, name, master);
     }
-    return cockpit.format(_("$0 configures this interface and comes before the settings made here. Edit that file instead."), file);
+    return cockpit.format(_("$0 overrides the settings made here. Edit that file instead."), file);
 }
 
 function fileOutcome(link: Link, file: string, master: string | null): Outcome {
@@ -1224,18 +1224,18 @@ export function vlanParentChange(vlan: string, parent: Link, persistence: Persis
     const file = parent.networkFile;
     if (!file) {
         throw new Error(cockpit.format(
-            _("$0 is not set up by systemd-networkd. Give it settings here first, then add the VLAN."), parent.name));
+            _("systemd-networkd does not manage $0. Edit its settings here first, then add the VLAN."), parent.name));
     }
     const shared = links.some(l => l.name != parent.name && l.networkFile == file);
     if (shared || !matchesOnly(parentText, parent.name)) {
         throw new Error(cockpit.format(
-            _("$0 configures $1, and other interfaces as well: they would all ask for the VLAN. Give $1 settings here first, then add the VLAN."),
+            _("$0 configures $1 and other interfaces, which would all get the VLAN. Edit the settings of $1 here first, then add the VLAN."),
             file, parent.name));
     }
     // what hangs on a file that is gone with the next boot is not there for good
     if (persistence == "permanent" && file == ourFile("transient", parent.name, ".network")) {
         throw new Error(cockpit.format(
-            _("The settings of $0 are kept until the next boot only. Keep them permanently first, or add the VLAN until the next boot."),
+            _("The settings of $0 are only kept until the next reboot. Save them permanently first, or add the VLAN until the next reboot."),
             parent.name));
     }
     return {
@@ -1390,7 +1390,7 @@ export function validRoute(route: Route): boolean {
         !(route.onlink && !route.gateway);
 }
 
-export const routesHint = () => _("Networks with prefix length and where to send them, such as 10.0.0.0/8 via 192.0.2.1 metric 100. Also table, scope (global, site, link, host) and onlink.");
+export const routesHint = () => _("Enter routes such as 10.0.0.0/8 via 192.0.2.1 metric 100, separated by commas. Options: table, scope (global, site, link or host) and onlink.");
 
 /* What is wrong with settings, by the field of the dialog that it is in.
  * Only what ends up in a file is looked at.
@@ -1399,27 +1399,27 @@ export function settingsErrors(settings: LinkSettings): Record<string, string> {
     const errors: Record<string, string> = {};
     if (settings.method == "manual") {
         if (settings.addresses.length == 0 || !settings.addresses.every(validPrefixedAddress))
-            errors.addresses = _("One or more addresses with prefix length, such as 10.0.20.1/24");
+            errors.addresses = _("Enter addresses with a prefix length, such as 10.0.20.1/24.");
         if (settings.gateway && !validAddress(settings.gateway))
-            errors.gateway = _("Not an IP address");
+            errors.gateway = _("Enter an IP address.");
     }
     if (settings.method != "none") {
         if (!settings.dns.every(validAddress))
-            errors.dns = _("IP addresses, separated by commas");
+            errors.dns = _("Enter IP addresses, separated by commas.");
         if (!settings.routes.every(validRoute))
             errors.routes = routesHint();
     }
     if (!settings.ports.every(validLinkPattern))
-        errors.ports = _("Names of interfaces. A * at the end matches the rest of a name.");
+        errors.ports = _("Enter interface names. A * is only allowed at the end.");
     if (settings.mtu && !(/^\d+$/.test(settings.mtu) && Number(settings.mtu) >= 68 && Number(settings.mtu) <= 65535))
-        errors.mtu = _("68 to 65535");
+        errors.mtu = _("Enter a number from 68 to 65535.");
     if (settings.vlans && !settings.vlans.every(validVlans))
-        errors.vlans = _("Numbers from 1 to 4094, and ranges such as 20-29");
+        errors.vlans = _("Enter numbers from 1 to 4094 or ranges such as 20-29.");
     else if (settings.vlans && settings.ports.some(p => !fullName(p) && (settings.vlans?.length || mayBeVm(p))))
         // this file would come before the one that puts a virtual machine on its VLAN
         errors.ports = settings.vlans.length > 0
-            ? _("Name each interface when the bridge carries tagged VLANs. Virtual machines are attached on their own page.")
-            : _("Leave out virtual machines (vt-*) when the bridge keeps VLANs apart. They are attached on their own page.");
+            ? _("Enter full interface names, without *, when the bridge carries tagged VLANs. Attach VMs on the Virtual machines page.")
+            : _("Leave out VMs (vt-*) when the bridge keeps VLANs apart. Attach them on the Virtual machines page.");
     return errors;
 }
 
@@ -1475,11 +1475,11 @@ export function readLinkForm(
     if (form.method != "none" && !routes)
         errors.routes = routesHint();
     if (create && !validLinkName(form.name))
-        errors.name = _("At most 15 letters, digits, dashes, dots and underscores. Not only digits, and not \"all\" or \"default\".");
+        errors.name = _("Use letters, digits, dashes, dots and underscores, up to 15 characters. Names with only digits, \"all\" and \"default\" are not allowed.");
     else if (create && taken.includes(form.name))
-        errors.name = _("An interface with this name already exists");
+        errors.name = _("An interface with this name already exists.");
     if (create == "vlan" && !(/^\d+$/.test(form.vlanId) && Number(form.vlanId) >= 1 && Number(form.vlanId) <= 4094))
-        errors.vlanId = _("1 to 4094");
+        errors.vlanId = _("Enter a number from 1 to 4094.");
     return { settings: Object.keys(errors).length == 0 ? settings : null, errors };
 }
 
@@ -1571,14 +1571,14 @@ export async function saveLink(
     if (!["ipv4", "ipv6", "yes"].includes(settings.dhcp) ||
         (create?.kind == "bond" && !BOND_MODES.includes(create.mode)) ||
         (create?.kind == "vlan" && !(Number.isInteger(create.id) && create.id >= 1 && create.id <= 4094)))
-        throw new Error(_("Not a valid interface setting"));
+        throw new Error(_("An interface setting is not valid."));
     if (create ? !validLinkName(name) : !/^[^\s/]{1,15}$/.test(name))
-        throw new Error(_("Not a valid interface name"));
+        throw new Error(_("The interface name is not valid."));
 
     const links = await listLinks();
     const link = links.find(l => l.name == name);
     if (create && link)
-        throw new Error(cockpit.format(_("The interface $0 already exists"), name));
+        throw new Error(cockpit.format(_("The interface $0 already exists."), name));
 
     const network = ourFile(persistence, name, ".network");
     const port = ourFile(persistence, name, "-port.network");
@@ -1621,7 +1621,7 @@ export async function saveLink(
     if (persistence == "transient") {
         const kept = parseLinkSettings("", await readFile(ourFile("permanent", name, "-port.network")).catch(() => "")).ports;
         if (kept.some(p => !settings.ports.includes(p)))
-            throw new Error(_("Ports that were added permanently can only be removed permanently"));
+            throw new Error(_("Ports that were added permanently can only be removed permanently."));
     }
     // What is permanent now should not have something older on top of it.
     // An interface that was made until the next boot stays as well.
@@ -1639,7 +1639,7 @@ export async function saveLink(
                 if (kept.length > 0)
                     continue;
                 throw new Error(
-                    _("The interface below this VLAN has its settings until the next boot only. Keep those permanently first."));
+                    _("The settings of the parent interface are only kept until the next reboot. Save them permanently first."));
             }
             changes.push(
                 { path: filePath("permanent", relativePath(dropin)), content: await readFile(dropin) },
@@ -1746,16 +1746,16 @@ export async function readDropinRoutes(link: Link, links: Link[]): Promise<Found
  */
 export async function saveDropinRoutes(link: Link, routes: Route[], persistence: Persistence): Promise<void> {
     if (!link.networkFile)
-        throw new Error(cockpit.format(_("No file of systemd-networkd configures $0"), link.name));
+        throw new Error(cockpit.format(_("systemd-networkd has no file for $0."), link.name));
     if (!routes.every(validRoute))
         throw new Error(routesHint());
     const found = await readDropinRoutes(link, await listLinks());
     if (found.shared) {
         throw new Error(cockpit.format(
-            _("$0 configures $1, and other interfaces as well: they would all get the routes."), link.networkFile, link.name));
+            _("$0 configures $1 and other interfaces, which would all get the routes."), link.networkFile, link.name));
     }
     if (persistence == "transient" && found.permanent)
-        throw new Error(_("Routes that were added permanently can only be changed permanently"));
+        throw new Error(_("Routes that were added permanently can only be changed permanently."));
     const path = routesDropin(persistence, link.networkFile);
     const changes: FileChange[] = [{ path, content: routes.length > 0 ? formatRoutesDropin(routes) : null }];
     // what is permanent now should not have something older on top of it
@@ -1765,7 +1765,7 @@ export async function saveDropinRoutes(link: Link, routes: Route[], persistence:
         verify: () => settle(links => {
             const now = links.find(l => l.name == link.name);
             if (routes.length > 0 && now && !now.files.includes(path))
-                return { problem: cockpit.format(_("systemd-networkd does not use $0 for $1"), path, link.name), wait: true };
+                return { problem: cockpit.format(_("systemd-networkd does not use $0 for $1."), path, link.name), wait: true };
             return filesOutcome(links, [path]);
         }),
     });
@@ -1810,7 +1810,7 @@ export async function removeLink(link: Link): Promise<void> {
     const { vlans, dropins } = await vlansOn(link);
     if (vlans.length > 0) {
         throw new Error(cockpit.format(
-            cockpit.ngettext("The VLAN $0 is on $1. Remove it first.", "The VLANs $0 are on $1. Remove them first.", vlans.length),
+            cockpit.ngettext("The VLAN $0 uses $1. Delete it first.", "The VLANs $0 use $1. Delete them first.", vlans.length),
             vlans.join(", "), link.name));
     }
     const changes: FileChange[] = dropins.map(path => ({ path, content: null }));

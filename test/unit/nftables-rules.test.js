@@ -97,38 +97,38 @@ describe("what a firewall can be", () => {
         };
         const rule = (chain, r, message) => wrong((_r, rules) => { rules(chain).unshift({ action: accept, ...r }) }, message);
 
-        rule("input", { from: ["@lost"] }, /Chain input, rule 1: There is no set with the name lost/);
-        rule("input", { from: ["@web"] }, /set web cannot be used here/);
+        rule("input", { from: ["@lost"] }, /Chain input, rule 1: Set lost does not exist/);
+        rule("input", { from: ["@web"] }, /Set web has the wrong type/);
         rule("input", { from: ["10.0.0.300"] }, /"10.0.0.300"/);
         rule("input", { services: ["ssh@10.0.0.1"] }, /"ssh@10.0.0.1"/);
         rule("input", { services: [] }, /empty list/);
         rule("input", { iif: ['eth0" accept'] }, /cannot be used here/);
         rule("input", { oif: ["eth0"] }, /outgoing interface/);
         rule("output", { iif: ["eth0"] }, /incoming interface/);
-        rule("input", { from: ["10.0.0.1"], to: ["fd00::1"] }, /IPv4 and IPv6/);
-        rule("input", { family: "ip", to: ["fd00::1"] }, /IPv4 and IPv6/);
+        rule("input", { from: ["10.0.0.1"], to: ["fd00::1"] }, /IP version of a rule must match/);
+        rule("input", { family: "ip", to: ["fd00::1"] }, /IP version of a rule must match/);
         rule("input", { comment: 'a"' }, /comment/);
         rule("input", { action: { type: "masquerade" } }, /postrouting/);
         rule("input", { action: { type: "dnat", address: "10.0.0.1" } }, /prerouting/);
-        rule("input", { action: { type: "jump", chain: "lost" } }, /no chain with the name lost/);
-        rule("input", { action: { type: "jump", chain: "forward" } }, /no chain with the name forward/);
-        rule("postrouting", { action: drop }, /do not filter/);
+        rule("input", { action: { type: "jump", chain: "lost" } }, /no chain lost/);
+        rule("input", { action: { type: "jump", chain: "forward" } }, /no chain forward/);
+        rule("postrouting", { action: drop }, /cannot reject, drop or jump/);
         rule("prerouting", { action: { type: "dnat", address: "10.0.0.1" } }, /needs at least one port/);
         rule("prerouting", { services: ["esp"], action: { type: "dnat", address: "10.0.0.1" } }, /needs ports/);
         rule("prerouting", { services: ["ssh"], action: { type: "dnat", address: "10.0.0.0/8" } }, /not an address/);
         rule("prerouting", { services: ["ssh"], action: { type: "dnat", address: "10.0.0.1", port: 0 } }, /1 to 65535/);
         rule("extra", { action: { type: "jump", chain: "extra" } }, /Chain extra jumps back to itself/);
-        wrong(r => r.chains.push({ name: "extra", rules: [] }), /two chains/);
+        wrong(r => r.chains.push({ name: "extra", rules: [] }), /chain name extra is already in use/);
         wrong(r => r.chains.push({ name: "more", policy: "drop", rules: [] }), /policy/);
-        wrong(r => r.chains.push({ name: "drop", rules: [] }), /name of a chain/);
+        wrong(r => r.chains.push({ name: "drop", rules: [] }), /not a valid chain name/);
         wrong(r => { r.chains[0].policy = "drop" }, /policy/);
         // only a policy that drops has something to log
-        wrong(r => { r.chains.find(c => c.name == "input").policy = "accept" }, /Chain input can only log what its policy drops/);
+        wrong(r => { r.chains.find(c => c.name == "input").policy = "accept" }, /Chain input can only log packets when its policy is drop/);
         for (const name of ["prerouting", "extra"])
             wrong(r => { r.chains.find(c => c.name == name).log = true }, new RegExp(`Chain ${name} can only log`));
-        wrong(r => r.sets.push({ name: "web", type: "ports", elements: [] }), /two sets/);
+        wrong(r => r.sets.push({ name: "web", type: "ports", elements: [] }), /set name web is already in use/);
         // the set of addresses is written as trusted_ip and trusted_ip6
-        wrong(r => r.sets.push({ name: "trusted_ip", type: "ports", elements: [] }), /two sets/);
+        wrong(r => r.sets.push({ name: "trusted_ip", type: "ports", elements: [] }), /set name trusted_ip is already in use/);
         wrong(r => r.sets.push({ name: "more", type: "ports", elements: ["icmp"] }), /Set more: "icmp"/);
         wrong(r => r.sets.push({ name: "more", type: "addresses", elements: ["eth0"] }), /Set more: "eth0"/);
     });

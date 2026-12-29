@@ -31,7 +31,7 @@ describe("what the page takes from the reader", () => {
         const [{ argv: [sh, ...args] }] = stub.spawns;
         const missing = args.map(arg => arg === "cockpit-nftables-log" ? "cmtest-missing" : arg);
         assert.equal(spawnSync(sh, missing).status, 127);
-        assert.match(readLogError({ exit_status: 127, message: "sh: exec: not found" }), /^The program cockpit-nftables-log, .* is not on this host\.$/);
+        assert.match(readLogError({ exit_status: 127, message: "sh: exec: not found" }), /^The program cockpit-nftables-log is not installed\./);
         assert.equal(readLogError({ exit_status: 1, message: "NFLOG group 7: invalid argument" }), "NFLOG group 7: invalid argument");
     });
 });

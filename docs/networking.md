@@ -85,6 +85,10 @@ A file in `/etc` can also come from a [configuration
 extension](sysext.md#changed-files-in-etc). The page marks it, and offers a
 drop-in in place of "Edit" and "Delete", which would cut it off from updates.
 
+A change to a `.link` file takes effect at the next reboot. The
+page says so after saving or deleting one. Some settings of a `.netdev` file,
+such as a VLAN ID, only change when the interface is deleted and created again.
+
 ## NetworkManager
 
 For an interface that NetworkManager manages, the page changes the
@@ -99,10 +103,10 @@ permanently makes NetworkManager write a copy where it keeps the connections
 of the host, `/etc/NetworkManager/system-connections` unless configured
 otherwise, and what newer images bring for it is then not used: the dialog
 says so first.
-A change until the next boot leaves it as it is.
+A change until the next reboot leaves it as it is.
 
 NetworkManager applies an MTU that is set back to automatic only when the
-interface is made again, such as at the next boot.
+interface is made again, such as at the next reboot.
 
 Sharing a connection (`ipv4.method shared`) and IPv4 link-local are not for
 the dialog.
@@ -132,13 +136,13 @@ choice. An interface and its ports or parent need the same manager.
   on a bridge, choose systemd-networkd for it. A DHCP server, NAT and
   "Keep VLANs apart" need systemd-networkd as well.
 
-## Permanent or until the next boot
+## Permanent or until the next reboot
 
 Each change is either:
 
 - **Permanent**: written to `/etc/systemd/network`, or saved in the
   connection of NetworkManager.
-- **Until the next boot**: written to `/run/systemd/network`, on top of the
+- **Until the next reboot**: written to `/run/systemd/network`, on top of the
   permanent configuration, or kept by NetworkManager in memory only
   (`nmcli connection modify --temporary`).
 

@@ -216,7 +216,7 @@ describe("what is asked of the host", () => {
         stub.onSpawn(argv => argv.at(-1));
         const file = { path: "dogfood", notApplied: true, notAppliedNext: false };
         const result = await readEtcDifferences({ prefix: ["", ""], trees: { booted: ["dir", "/b"], current: ["dir", "/c"], rollback: ["dir", "/r"] } }, file);
-        assert.deepEqual(result, [{ of: "host", text: "this host" }, { of: "update", text: "booted image" }]);
+        assert.deepEqual(result, [{ of: "host", text: "the host" }, { of: "update", text: "booted image" }]);
     });
 });
 

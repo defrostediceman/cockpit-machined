@@ -24,7 +24,7 @@ const fill = async () => {
 await steps(t, 'vparent', {
     refused: async () => {
         await fill();
-        const alert = f.locator(D + ' .pf-v6-c-alert').filter({ hasText: 'other interfaces as well' });
+        const alert = f.locator(D + ' .pf-v6-c-alert').filter({ hasText: 'and other interfaces, which' });
         await alert.waitFor({ timeout: 15000 });
         const text = await alert.innerText();
         await f.locator(D).getByRole('button', { name: 'Cancel' }).click();

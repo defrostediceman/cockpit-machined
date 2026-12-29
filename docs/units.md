@@ -23,7 +23,7 @@ system came with it, and changes nothing.
 
 The page starts with what somebody set up by hand. Transient units and what a
 generator makes of `/etc/fstab` are left out, because there are many of them
-on every host. Choose another place to see them.
+on every host. Choose another location to see them.
 
 ## What it leaves out
 

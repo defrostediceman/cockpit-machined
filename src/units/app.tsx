@@ -73,11 +73,24 @@ const changeText = (change: Change): string => ({
     generated: _("Generated"),
 })[change];
 
+/* The words of systemd for the state of a unit, as far as they are known here */
+const stateText = (state: string): string => ({
+    active: _("Active"),
+    inactive: _("Inactive"),
+    failed: _("Failed"),
+    activating: _("Starting"),
+    deactivating: _("Stopping"),
+    reloading: _("Reloading"),
+    "not-found": _("Not found"),
+    "bad-setting": _("Invalid setting"),
+    error: _("Error"),
+} as Record<string, string>)[state] ?? state;
+
 const State = ({ unit }: { unit: CustomUnit }) => {
     if (unit.load == "masked")
         return <Label color="grey">{_("Masked")}</Label>;
     if (unit.load == "not-found" || unit.load == "bad-setting" || unit.load == "error")
-        return <Label color="red">{unit.load}</Label>;
+        return <Label color="red">{stateText(unit.load)}</Label>;
     if (unit.instances.length > 0) {
         const running = unit.instances.filter(i => i.active == "active").length;
         return <>{cockpit.format(cockpit.ngettext("$0 instance, $1 active", "$0 instances, $1 active", unit.instances.length), unit.instances.length, running)}</>;
@@ -85,7 +98,7 @@ const State = ({ unit }: { unit: CustomUnit }) => {
     if (!unit.active)
         return null;
     const color = unit.active == "active" ? "green" : unit.active == "failed" ? "red" : unit.active == "inactive" ? "grey" : "orange";
-    return <Label color={color}>{unit.sub && unit.sub != "dead" && unit.sub != unit.active ? `${unit.active} (${unit.sub})` : unit.active}</Label>;
+    return <Label color={color}>{unit.sub && unit.sub != "dead" && unit.sub != unit.active ? `${stateText(unit.active)} (${unit.sub})` : stateText(unit.active)}</Label>;
 };
 
 /* The page of Cockpit that starts, stops and shows the log of a unit */
@@ -105,9 +118,9 @@ const Details = ({ unit }: { unit: CustomUnit }) => (
         {unit.fileState && <Detail label={_("At boot")}>{unit.fileState}</Detail>}
         {unit.vendor &&
             <Detail label={unit.load == "masked" ? _("Masks") : _("Replaces")}>{unit.vendor}</Detail>}
-        {unit.source && <Detail label={_("Made from")}>{unit.source}</Detail>}
+        {unit.source && <Detail label={_("Generated from")}>{unit.source}</Detail>}
         {unit.instances.length > 0 &&
-            <Detail label={_("Instances")}>{unit.instances.map(i => `${i.id} (${i.active})`).join(", ")}</Detail>}
+            <Detail label={_("Instances")}>{unit.instances.map(i => `${i.id} (${stateText(i.active)})`).join(", ")}</Detail>}
         {unit.active &&
             <Detail label={_("Manage")}>
                 <Button variant="link" isInline onClick={() => cockpit.jump(servicesPath(unit))}>{_("Open in Services")}</Button>
@@ -128,6 +141,7 @@ const UnitsPage = ({ units, problem }: { units: CustomUnit[], problem: string | 
     const [place, setPlace] = useState<PlaceFilter>("custom");
     const [state, setState] = useState<StateFilter>("all");
 
+    const filtered = text || place != "custom" || state != "all";
     const shown = units.filter(unit => matches(unit, { text, place, state }));
     const rows: ListingTableRowProps[] = shown.map(unit => {
         const key = `${unit.manager}:${unit.id}`;
@@ -159,30 +173,30 @@ const UnitsPage = ({ units, problem }: { units: CustomUnit[], problem: string | 
                 <Stack hasGutter>
                     {problem &&
                         <Alert isInline variant="danger" id="units-problem"
-                               title={_("The units could not be read. The information shown may be out of date.")}>
+                               title={_("The list of units could not be refreshed and may be out of date")}>
                             {problem}
                         </Alert>}
                     <Card id="units-list" className="ct-card">
                         <CardHeader>
-                            <CardTitle component="h2">{_("Customised units")}</CardTitle>
+                            <CardTitle component="h1">{_("Customised units")}</CardTitle>
                         </CardHeader>
                         <CardBody>
                             <Toolbar inset={{ default: 'insetNone' }}>
                                 <ToolbarContent>
                                     <ToolbarItem>
-                                        <SearchInput id="units-filter" placeholder={_("Type to filter…")} value={text}
+                                        <SearchInput id="units-filter" placeholder={_("Filter units")} value={text}
                                                      onChange={(_event, value) => setText(value)} onClear={() => setText("")} />
                                     </ToolbarItem>
                                     <ToolbarItem>
-                                        <FormSelect id="units-place" aria-label={_("Place")} value={place}
+                                        <FormSelect id="units-place" aria-label={_("Location")} value={place}
                                                     onChange={(_event, value) => setPlace(value as PlaceFilter)}>
                                             <FormSelectOption value="custom" label={_("Set up manually")} />
                                             <FormSelectOption value="etc" label={_("In /etc")} />
                                             <FormSelectOption value="run" label={_("In /run")} />
-                                            <FormSelectOption value="user" label={_("Of the user")} />
+                                            <FormSelectOption value="user" label={_("User units")} />
                                             <FormSelectOption value="transient" label={_("Transient")} />
                                             <FormSelectOption value="generator" label={_("Generated")} />
-                                            <FormSelectOption value="all" label={_("All places")} />
+                                            <FormSelectOption value="all" label={_("All locations")} />
                                         </FormSelect>
                                     </ToolbarItem>
                                     <ToolbarItem>
@@ -190,19 +204,19 @@ const UnitsPage = ({ units, problem }: { units: CustomUnit[], problem: string | 
                                                     onChange={(_event, value) => setState(value as StateFilter)}>
                                             <FormSelectOption value="all" label={_("Any state")} />
                                             <FormSelectOption value="failed" label={_("Failed")} />
-                                            <FormSelectOption value="active" label={_("Running")} />
-                                            <FormSelectOption value="inactive" label={_("Not running")} />
+                                            <FormSelectOption value="active" label={_("Active")} />
+                                            <FormSelectOption value="inactive" label={_("Inactive")} />
                                             <FormSelectOption value="masked" label={_("Masked")} />
                                         </FormSelect>
                                     </ToolbarItem>
                                     <ToolbarItem alignSelf="center" className="units-subtle" id="units-count">
-                                        {cockpit.format(_("$0 of $1"), shown.length, units.length)}
+                                        {cockpit.format(_("$0 of $1 units"), shown.length, units.length)}
                                     </ToolbarItem>
                                 </ToolbarContent>
                             </Toolbar>
                             <ListingTable variant="compact"
                                           aria-label={_("Customised units")}
-                                          emptyCaption={units.length > 0 ? _("No units that match the current filter") : _("No units have been customised")}
+                                          emptyCaption={units.length > 0 && filtered ? _("No units match the filter") : _("No units have been customised")}
                                           columns={[_("Name"), _("Owner"), _("Change"), _("State"), _("Files")]}
                                           rows={rows} />
                         </CardBody>
@@ -222,7 +236,7 @@ export const UnitsApp = () => {
             <Page className="pf-m-no-sidebar">
                 <PageSection hasBodyWrapper={false}>
                     {problem
-                        ? <EmptyStatePanel title={_("The units of this host could not be read")} paragraph={problem} />
+                        ? <EmptyStatePanel title={_("The units could not be read")} paragraph={problem} />
                         : <EmptyStatePanel title={_("Loading...")} loading />}
                 </PageSection>
             </Page>

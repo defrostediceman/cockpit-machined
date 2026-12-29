@@ -31,7 +31,7 @@ await steps(t, 'fwlog', {
         await addChain(f, { kind: 'input' }, { keep: 'permanent' });
         await addRule(f, 'input', { action: 'drop', services: '8080/tcp', iif: 'cmtest-va0', log: true }, { keep: 'permanent' });
         const row = rows(f, 'input').nth(2);
-        await row.getByText('logged', { exact: true }).waitFor({ timeout: 15000 });
+        await row.getByText('Logged', { exact: true }).waitFor({ timeout: 15000 });
         const packet = await logged('a', '172.31.248.1:8080', 'cmtest-va0, 172.31.248.2, 172.31.248.1, 8080/tcp, input 3');
         const count = await counted(row);
         await shot('fwlog-rule');

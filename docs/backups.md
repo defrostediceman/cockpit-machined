@@ -15,7 +15,7 @@ Nothing happens until it is set up. The work is done by a program,
 - Virtual machines [in other units](vmspawn.md#virtual-machines-in-other-units),
   or with another image than `/var/lib/machines/NAME.raw`, are not backed up.
 
-**Shut off**, a VM is backed up exactly as it is. **While it runs**, all of its
+**Powered off**, a VM is backed up exactly as it is. **While it runs**, all of its
 disks are read as they were at one moment, as after a power cut: file systems
 and databases recover from that when they start. The EFI variables and the TPM
 follow within seconds.
@@ -25,11 +25,11 @@ follow within seconds.
   the backup is given up, and the VM goes on.
 - When the disk or server with the backups stops answering, the backup waits for
   it, for up to a day, and the page says so. Stopping it takes about 30 seconds.
-- A VM from before this version has to be saved in its settings, shut down and
+- A VM from before this version has to be saved in its settings, powered off and
   started once before it can be backed up while it runs.
 - With a drop-in of yours that hides `/run` or `/var/lib/cockpit-machined` from its
   unit, or makes the latter read-only, as `ProtectSystem=strict` does, a VM can only be
-  backed up while it is shut off.
+  backed up while it is off.
 
 ## What a backup of a container has
 
@@ -47,14 +47,14 @@ there was such a setting has it off.
   read, volumes without a name or that are not there, network file systems, a
   directory below another one that is a mount of its own, and directories of the
   whole system such as `/etc`, `/var/lib` or `/home`.
-- **Shut off**, or without a directory to write to, it is read in one go.
+- **Powered off**, or without a directory to write to, it is read in one go.
 - **While it runs**, all is read once, and then the container is paused and what has
   changed since is read again. That is as after a power cut, like a VM. The pause
   is often a few seconds, as each file is looked at, and never more than a minute.
   Connections stay open.
 - When a minute is not enough, or the container cannot be paused, it goes on, and the
-  first reading is kept. The page then says "While running, files from different
-  moments". A database in such a backup can be damaged: export it on a schedule into
+  first reading is kept. The page then says "Running, files copied at different
+  times". A database in such a backup can be damaged: export it on a schedule into
   a directory that is backed up.
 - Files with settings are saved as they are, with the passwords in them. They are
   looked for at each backup and cannot be left out. One in a directory that is
@@ -158,11 +158,11 @@ containers failed on host1 (cockpit-machined-backup.service, exit-code)."
   not work.
 - **Access token**: optional, sent as `Authorization: Bearer`. Only use it with an
   `https` address.
-- **Address for good backups**: optional. It is called with GET after each backup
+- **Address for successful backups**: optional. It is called with GET after each backup
   of all virtual machines and containers in which none failed. A service such as
   [healthchecks](https://healthchecks.io) can then tell you when the calls stop,
-  also when this host is off. "Back up" for a single one does not call it, and
-  "Send a test message" does not either.
+  also when this host is off. "Back up" for a single one does not call it, nor do
+  "Try again" after some have failed and "Send test message".
 
 These units are watched, on hosts that have them: `cockpit-machined-backup`,
 `bootc-fetch-apply-updates`, `systemd-sysupdate` and `podman-auto-update`. Updates

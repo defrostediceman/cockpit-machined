@@ -22,7 +22,7 @@ import { Stack } from "@patternfly/react-core/dist/esm/layouts/Stack";
 import { FormHelper } from 'cockpit-components-form-helper.jsx';
 
 import type { Persistence } from '../shared/rollback';
-import { KeepGroup, NftText, Problems, useApply } from './apply';
+import { FirewallKeepGroup, NftText, Problems, useApply } from './apply';
 import type { FirewallState, Interface } from './engine';
 import { SERVICES, type Verdict } from './names';
 import type { Ruleset } from './rules';
@@ -37,7 +37,7 @@ export const arriving = (links: Interface[]) => links.filter(l => l.name != "lo"
 
 export const PortWarning = ({ names, links }: { names: string, links: Interface[] }) => {
     const ports = portNames(words(names), links).map(({ name, masters }) =>
-        cockpit.format(_("$0 is a port of $1. Its traffic arrives on $1, so name $1 here."), name, masters.join(", ")));
+        cockpit.format(_("$0 is a port of $1. Rules only match $1, so enter $1 instead."), name, masters.join(", ")));
     return <FormHelper variant="warning" helperText={ports.join(" ")} />;
 };
 
@@ -49,10 +49,10 @@ const SideGroup = ({
     const sets = ruleset.sets.filter(s => s.type != "ports");
     const pick = (kind: SideKind) => onChange({ kind, value: kind == "set" ? sets[0]?.name ?? "" : "" });
     return (
-        <FormGroup label={label} fieldId={id}>
+        <FormGroup label={label} fieldId={id} isStack>
             <FormSelect id={id} value={side.kind} onChange={(_event, value) => pick(value as SideKind)}>
                 <FormSelectOption value="any" label={_("Anywhere")} />
-                <FormSelectOption value="host" label={_("This host")} />
+                <FormSelectOption value="host" label={_("The host")} />
                 <FormSelectOption value="interface" label={_("An interface")} />
                 <FormSelectOption value="address" label={_("An address or a network")} />
                 <FormSelectOption value="set" label={_("A set")} isDisabled={sets.length == 0} />
@@ -66,7 +66,7 @@ const SideGroup = ({
                     {sets.map(s => <FormSelectOption key={s.name} value={s.name} label={`${s.name} (${s.elements.join(", ")})`} />)}
                 </FormSelect>}
             <FormHelper helperTextInvalid={error}
-                        helperText={side.kind == "interface" ? cockpit.format(_("The host has: $0"), arriving(links).join(", ")) : ""} />
+                        helperText={side.kind == "interface" ? cockpit.format(_("Available: $0"), arriving(links).join(", ")) : ""} />
             {side.kind == "interface" && <PortWarning names={side.value} links={links} />}
         </FormGroup>
     );
@@ -96,7 +96,7 @@ export const RuleWizard = ({ state, links, onDone }: { state: FirewallState, lin
             ? { ...(from ? { from } : {}), ...(to ? { to } : {}) }
             : { ...(services ? { services } : {}), ...(comment ? { comment } : {}) };
         if (step == 1 && !everything && words(wish.services).length == 0)
-            found.services = _("Enter services or ports, or choose everything");
+            found.services = _("Enter services or ports, or select Everything");
         setErrors(found);
         if (Object.keys(found).length == 0)
             setStep(step + 1);
@@ -105,7 +105,7 @@ export const RuleWizard = ({ state, links, onDone }: { state: FirewallState, lin
     const result = step == 2 ? plan(ruleset, full) : null;
     const onApply = (force = false) => { if (result) apply.run(result.ruleset, persistence, force); };
     const portSets = ruleset.sets.filter(s => s.type == "ports").map(s => "@" + s.name);
-    const steps = [_("From and to"), _("What"), _("Review")];
+    const steps = [_("From and to"), _("Traffic"), _("Review")];
 
     return (
         <Modal id={ID} isOpen position="top" variant="medium" onClose={apply.close}>
@@ -127,13 +127,13 @@ export const RuleWizard = ({ state, links, onDone }: { state: FirewallState, lin
                             <SideGroup id={ID + "-to"} label={_("To")} side={wish.to} error={errors.to} ruleset={ruleset} links={links}
                                        onChange={to => change({ to })} />
                             <FormGroup label={_("Both directions")} fieldId={ID + "-both"} hasNoPaddingTop>
-                                <Checkbox id={ID + "-both"} isChecked={wish.both} label={_("Also in the opposite direction")}
-                                          description={_("Replies come back without this. It is only for when either side may start a connection.")}
+                                <Checkbox id={ID + "-both"} isChecked={wish.both} label={_("Add the rule for the opposite direction too")}
+                                          description={_("Replies do not need this. Select it only if either side opens connections.")}
                                           onChange={(_event, both) => change({ both })} />
                             </FormGroup>
                         </>}
                         {step == 1 && <>
-                            <FormGroup label={_("What")} fieldId={ID + "-services"} hasNoPaddingTop>
+                            <FormGroup label={_("Traffic")} fieldId={ID + "-services"} hasNoPaddingTop isStack>
                                 <Radio id={ID + "-some"} name={ID + "-what"} label={_("Services and ports")} isChecked={!everything}
                                        onChange={() => { setEverything(false); setErrors({}) }} />
                                 <Radio id={ID + "-everything"} name={ID + "-what"} label={_("Everything")} isChecked={everything}
@@ -143,7 +143,7 @@ export const RuleWizard = ({ state, links, onDone }: { state: FirewallState, lin
                                                validated={errors.services ? "error" : "default"} placeholder="ssh, 443/tcp, 5000-5010/udp"
                                                onChange={(_event, services) => change({ services })} />
                                     <FormHelper helperTextInvalid={errors.services}
-                                                helperText={cockpit.format(_("Ports as 443/tcp, icmp for pings, or: $0"), [...portSets, ...Object.keys(SERVICES)].join(", "))} />
+                                                helperText={cockpit.format(_("Examples: 443/tcp for a port, icmp for ping. Names: $0"), [...portSets, ...Object.keys(SERVICES)].join(", "))} />
                                 </>}
                             </FormGroup>
                             <FormGroup label={_("Action")} fieldId={ID + "-action"}>
@@ -165,14 +165,14 @@ export const RuleWizard = ({ state, links, onDone }: { state: FirewallState, lin
                                            label={result.created.includes(chain) ? cockpit.format(_("New chain $0"), chain) : cockpit.format(_("Chain $0"), chain)}>
                                     <NftText id={`${ID}-nft-${chain}`} text={lines.join("\n")} />
                                     <FormHelper helperText={cockpit.format(
-                                        _("In place $0 of the chain"), result.added.filter(a => a.chain == chain).map(a => a.index + 1)
+                                        _("Position in the chain: $0"), result.added.filter(a => a.chain == chain).map(a => a.index + 1)
                                                 .join(", "))} />
                                 </FormGroup>)}
                             {result.notes.map(note => <Alert key={note} className="firewall-note" isInline variant="info" title={note} />)}
-                            <KeepGroup id={ID + "-keep"} value={persistence} onChange={setPersistence} />
+                            <FirewallKeepGroup id={ID + "-keep"} value={persistence} onChange={setPersistence} />
                         </>}
                     </Form>
-                    {step == 0 && <Content component="small">{_("Traffic to, from or through this host. The source and destination determine the chain.")}</Content>}
+                    {step == 0 && <Content component="small">{_("The source and destination determine the chain.")}</Content>}
                 </Stack>
             </ModalBody>
             <ModalFooter>

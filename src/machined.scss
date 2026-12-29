@@ -6,22 +6,24 @@
     .btn-group {
         align-items: center;
     }
-
-    > tbody > tr:not(.pf-v6-c-table__expandable-row) > [data-label="Actions"] .pf-v6-c-button {
-        // vertical: compensate for padding; fixing alignment
-        // horizontal: add some needed padding
-        margin-block: -0.25rem;
-        margin-inline: 0.25rem;
-    }
 }
 
 // Do not add a box-shadow to a "subsection", while it's technically correct it looks weird.
+// in a window that is taller than the page, the name of the VM stays next to the rest
+.pf-v6-c-page__main-group {
+    flex-grow: 0;
+}
+
 .pf-v6-c-page__main-section.pf-m-light.actions-pagesection {
     box-shadow: none;
 }
 
 .overview-tab.pf-v6-l-flex {
     gap: var(--pf-t--global--spacer--lg);
+
+    h3 {
+        margin-block-end: var(--pf-t--global--spacer--md);
+    }
 }
 
 .consoles-card {
@@ -32,10 +34,13 @@
 
     .machine-terminal {
         flex: auto;
-        min-block-size: 24rem;
         display: flex;
         flex-direction: column;
         justify-content: center;
+
+        &:has(.console-ct) {
+            min-block-size: 24rem;
+        }
 
         // the terminal fills the card
         > .console-ct {

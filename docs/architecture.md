@@ -48,7 +48,7 @@ building it needs no network.
   system extensions. They run in the user's administrative session: as a
   unit, SELinux keeps `systemd-pull` from the images.
 - `bootc` and `systemd-sysupdate`, for the state of the system image. The page
-  shows the commands that change it, and runs none of them but a restart.
+  shows the commands that change it, and runs none of them but a reboot.
 - `lsblk` and `findmnt` for the storage page.
 - `nft` for the firewall. `cockpit-nftables-log`, a program of this repository,
   reads logged packets from the kernel (NFLOG) while the page is open.

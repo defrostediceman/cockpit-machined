@@ -41,14 +41,14 @@ await steps(t, 'backups', {
         await f.check('#backups-existing');
         await f.fill('#backups-typed', 'x');
         await f.click(D + '-apply');
-        await f.locator(D, { hasText: 'There are no backups at this place' }).waitFor({ timeout: 30000 });
+        await f.locator(D, { hasText: 'No backup repository was found' }).waitFor({ timeout: 30000 });
         await f.locator(D).getByRole('button', { name: 'Cancel' }).click();
         await gone(D);
     },
     run: async () => {
         await row.locator('.backups-run-button').click();
-        await row.locator('.pf-v6-c-label', { hasText: 'Good' }).waitFor({ timeout: 180000 });
-        await health(/All virtual machines and containers were backed up|Not all virtual machines and containers have a backup/);
+        await row.locator('.pf-v6-c-label', { hasText: 'Successful' }).waitFor({ timeout: 180000 });
+        await health(/All VMs and containers were backed up|Not all VMs and containers have a backup/);
         await open();
         await shot('backups');
         return await row.innerText();
@@ -63,12 +63,13 @@ await steps(t, 'backups', {
         await f.fill('#backups-restore-name', 'cmtest-rst');
         await f.locator('#backups-restore-apply:not([disabled])').waitFor({ timeout: 60000 });
         // the original is on this host, so both would start at boot
-        await f.locator('#backups-restore-left-out', { hasText: 'MAC addresses, which are replaced' }).waitFor({ timeout: 10000 });
+        await f.locator('#backups-restore-left-out', { hasText: 'MAC addresses, replaced' }).waitFor({ timeout: 10000 });
         await f.locator('#backups-restore-autostart:not(:checked)').waitFor({ timeout: 10000 });
         await f.check('#backups-restore-autostart');
         await shot('backups-restore');
         await f.click('#backups-restore-apply');
         await gone('#backups-restore', 300000);
+        await f.locator('#backups-restored', { hasText: 'cmtest-rst was restored' }).waitFor({ timeout: 5000 });
         return name;
     },
     delete: async () => {
@@ -99,7 +100,7 @@ await steps(t, 'backups', {
         await f.click('#notifications-turn-off');
         await f.click('#notifications-off-apply');
         await gone('#notifications-off');
-        await f.locator('#notifications', { hasText: 'Off. A failed backup' }).waitFor({ timeout: 10000 });
+        await f.locator('#notifications', { hasText: 'Off. Failed backups' }).waitFor({ timeout: 10000 });
         await f.click('#backups-turn-off');
         await f.click('#backups-off-apply');
         await gone('#backups-off');
@@ -118,10 +119,10 @@ await steps(t, 'backups', {
         await gone(D);
         await f.locator('#backups-no-containers').waitFor({ state: 'detached', timeout: 30000 });
         await f.click('#backups-run');
-        await health('All virtual machines and containers were backed up', 300000);
+        await health('All VMs and containers were backed up', 300000);
         for (const name of ['cmtest-bkn', 'cmtest-bkp', 'cmtest-bku@admin']) {
             const container = rowOf(name);
-            await container.locator('.pf-v6-c-label', { hasText: 'Good' }).waitFor({ timeout: 10000 });
+            await container.locator('.pf-v6-c-label', { hasText: 'Successful' }).waitFor({ timeout: 10000 });
             await open(container);
             await container.locator('td', { hasText: /^Paused$/ }).waitFor({ timeout: 10000 });
         }
@@ -137,5 +138,6 @@ await steps(t, 'backups', {
         await shot('backups-containers-restore');
         await f.click('#backups-restore-apply');
         await gone('#backups-restore', 300000);
+        await f.locator('#backups-restored', { hasText: /cmtest-bku\.restored-[0-9a-f]{8}/ }).waitFor({ timeout: 5000 });
     },
 }, 'setup missing run restore delete off');

@@ -385,7 +385,7 @@ set -- $SSH_CONNECTION
 async function sessionEndpoints(): Promise<Endpoint[]> {
     const output = await cockpit.spawn(["sh", "-c", ENDPOINTS], { err: "message" }).catch(ex => {
         if ((ex as cockpit.ProcessError).exit_status === NO_SS)
-            throw new Error(_("The ss command of iproute is needed to see how this page is reached."));
+            throw new Error(_("The ss command from iproute is missing."));
         throw ex;
     });
     const endpoints: Endpoint[] = [];
@@ -440,7 +440,7 @@ export async function checkLockout(ruleset: Ruleset, inEffect?: Ruleset): Promis
     if (!turnsAway(ruleset))
         return;
 
-    const unknown = _("It could not be determined how this page is reached, so it is not known whether the change would block access to this page.");
+    const unknown = _("The connection of this page could not be determined. The change may block access to this page.");
     let endpoints;
     try {
         endpoints = await sessionEndpoints();
@@ -459,7 +459,7 @@ export async function checkLockout(ruleset: Ruleset, inEffect?: Ruleset): Promis
         const link = await lookup;
         if (!link) {
             throw new LockoutError(cockpit.format(
-                _("The interface that the connection from $0 to port $1 arrives through could not be determined, so it is not known whether the change would block access to this page."),
+                _("The interface of the connection from $0 to port $1 could not be determined. The change may block access to this page."),
                 peer, port));
         }
         const fate = blocks(ruleset, { link, address, port, peer });
@@ -469,7 +469,7 @@ export async function checkLockout(ruleset: Ruleset, inEffect?: Ruleset): Promis
             ? cockpit.format(_("the policy of chain $0"), fate.chain)
             : cockpit.format(_("rule $0 of chain $1"), fate.rule + 1, fate.chain);
         throw new LockoutError(cockpit.format(
-            _("A connection from $0 to port $1 arrives through $2, and $3 would stop it. If the connection is the one of this page, the change would block access to this page. Allow it with a rule before that first."),
+            _("The connection from $0 to port $1 on $2 would be blocked by $3. This page may use it, so access may be lost. First add an earlier rule that accepts it."),
             peer, port, link, where));
     }
 }
@@ -510,7 +510,7 @@ export function probeConnection(url: string): Promise<void> {
             else
                 resolve();
         };
-        const refused = () => done(new Error(_("A new connection to this host did not get through.")));
+        const refused = () => done(new Error(_("A new connection to the host failed.")));
         const timer = window.setTimeout(refused, PROBE_TIMEOUT * 1000);
         socket.onopen = () => done();
         socket.onerror = socket.onclose = refused;
@@ -571,13 +571,13 @@ export async function applyFirewall(ruleset: Ruleset, persistence: Persistence, 
     if (from) {
         const now = await readFiles();
         if (now.readError !== null)
-            throw new Error(cockpit.format(_("$0 could not be read, so the firewall is not changed: $1"), now.unreadable, now.readError));
+            throw new Error(cockpit.format(_("The firewall was not changed, because $0 could not be read: $1"), now.unreadable, now.readError));
         if (now.unreadable || formatModel(now) != formatModel(from) || (now.outdated && !from.outdated)) {
             // another firewall may also be a change that is about to be undone, such as the last try of the same dialog
             const undoing = await cockpit.spawn(["systemctl", "-q", "is-active", ...UNDO_UNITS], root).then(() => true, () => false);
             throw new Error(undoing
-                ? _("An earlier change is still waiting to be confirmed or undone. Try again in 30 seconds.")
-                : _("The firewall of this host has been changed in the meantime. Close this dialog to see them."));
+                ? _("An earlier change is not finished yet. Try again in 30 seconds.")
+                : _("The firewall was changed by another program or window. Close this dialog and try again."));
         }
     }
 
@@ -587,7 +587,7 @@ export async function applyFirewall(ruleset: Ruleset, persistence: Persistence, 
         ...UNDO,
         files: [PERMANENT_FILE, TRANSIENT_FILE, UNIT_FILE],
         save: saveState(),
-        saveErrors: { [SAVE_INCOMPLETE]: cockpit.format(_("The rules of table inet $0 could not be saved completely"), TABLE) },
+        saveErrors: { [SAVE_INCOMPLETE]: cockpit.format(_("Table inet $0 could not be backed up completely, so nothing was changed."), TABLE) },
         restore: restoreState(),
         ...(url ? { probe: () => probeConnection(url) } : {}),
     }, async () => {

@@ -2,7 +2,7 @@
 // just vm-check makes the two images for the CD.
 // Steps (CMTEST_STEPS): off adddisk addbad rmdisk netuser nettap netbridge insertcd changecd run ejectcd lease shot
 import { start, steps } from './lib.mjs';
-import { GUEST } from './vmlib.mjs';
+import { GUEST, later } from './vmlib.mjs';
 const t = await start();
 const { page, f, shot } = t;
 const n = 'cmtest-alp'; const K = `#machine-${n}-system`;
@@ -31,6 +31,6 @@ await steps(t, 'dev', {
     lease: async () => { const nets = f.locator(K + '-networks'); await nets.scrollIntoViewIfNeeded(); await f.locator(K + '-networks', { hasText: /\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}/ }).waitFor({ timeout: GUEST }); await shot('dev'); return await nets.innerText() },
     insertcd: () => insert('Insert CD', '/var/tmp/cmtest-1.iso'),
     changecd: () => insert('Change CD', '/var/tmp/cmtest-2.iso'),
-    ejectcd: async () => { await f.click(K + '-eject'); await f.locator(K + '-cdrom-path').waitFor({ state: 'detached', timeout: 15000 }) },
+    ejectcd: async () => { await f.click(K + '-eject'); await f.click('#vm-eject-dialog-apply'); await later(f); await f.locator(K + '-cdrom-path').waitFor({ state: 'detached', timeout: 15000 }) },
     shot: async () => { await f.locator(K + '-networks').scrollIntoViewIfNeeded(); await shot('dev'); return await f.locator(K + '-networks').innerText() },
 }, 'off adddisk addbad rmdisk netuser nettap netbridge run lease');

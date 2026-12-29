@@ -744,8 +744,8 @@ describe("the check of how this page is reached", () => {
         host();
         await assert.rejects(checkLockout(up({ allowed: ["ssh"] })), error => {
             assert.ok(error instanceof LockoutError);
-            assert.equal(error.message, "A connection from 10.0.2.2 to port 9090 arrives through enp0s2, and rule 6 of chain in_up would stop it. " +
-                "If the connection is the one of this page, the change would block access to this page. Allow it with a rule before that first.");
+            assert.equal(error.message, "The connection from 10.0.2.2 to port 9090 on enp0s2 would be blocked by rule 6 of chain in_up. " +
+                "This page may use it, so access may be lost. First add an earlier rule that accepts it.");
             return true;
         });
         assert.deepEqual(routeLookups(), ["ip -j route get 10.0.2.2 from 10.0.2.15"]);
@@ -775,7 +775,7 @@ describe("the check of how this page is reached", () => {
         // the address of enp1s0 was called through a tunnel
         host({ connections: ["192.168.1.10:9090 10.9.0.2:40000"], routes: { "10.9.0.2": "wg0" } });
         const zones = [zone({ name: "lan", interfaces: ["enp1s0"], allowed: ["ssh", "cockpit"] }), zone({ name: "rest", interfaces: ["*"] })];
-        await assert.rejects(checkLockout({ zones }), /A connection from 10\.9\.0\.2 to port 9090 arrives through wg0, and rule 5 of chain in_rest would/);
+        await assert.rejects(checkLockout({ zones }), /The connection from 10\.9\.0\.2 to port 9090 on wg0 would be blocked by rule 5 of chain in_rest/);
         await checkLockout({ zones: [zones[0], zone({ name: "vpn", interfaces: ["wg*"], allowed: ["cockpit"] }), zones[1]] });
     });
 
@@ -809,7 +809,7 @@ describe("the check of how this page is reached", () => {
 
     test("the SSH connection that the session came through counts as well", async () => {
         host({ connections: ["[10.0.2.15]:22 [10.0.2.2]:40022"] });
-        await assert.rejects(checkLockout(up({ allowed: ["cockpit"] })), /A connection from 10\.0\.2\.2 to port 22 arrives through enp0s2/);
+        await assert.rejects(checkLockout(up({ allowed: ["cockpit"] })), /The connection from 10\.0\.2\.2 to port 22 on enp0s2/);
         await checkLockout(up({ allowed: ["ssh"] }));
     });
 
@@ -819,7 +819,7 @@ describe("the check of how this page is reached", () => {
             routes: { "10.0.2.2": "enp0s2", "203.0.113.9": "enp0s3" },
         });
         const zones = [zone({ name: "up", interfaces: ["enp0s2"], allowed: ["cockpit"] }), zone({ name: "wan", interfaces: ["enp0s3"], allowed: ["ssh"] })];
-        await assert.rejects(checkLockout({ zones }), /A connection from 203\.0\.113\.9 to port 9090 arrives through enp0s3, and rule 6 of chain in_wan would/);
+        await assert.rejects(checkLockout({ zones }), /The connection from 203\.0\.113\.9 to port 9090 on enp0s3 would be blocked by rule 6 of chain in_wan/);
         assert.deepEqual(routeLookups(), ["ip -j route get 10.0.2.2 from 10.0.2.15", "ip -j route get 203.0.113.9 from 10.0.3.15"]);
     });
 
@@ -842,7 +842,7 @@ describe("the check of how this page is reached", () => {
         host({ connections: [] });
         await assert.rejects(checkLockout(up()), error => {
             assert.ok(error instanceof LockoutError);
-            assert.equal(error.message, "It could not be determined how this page is reached, so it is not known whether the change would block access to this page.");
+            assert.equal(error.message, "The connection of this page could not be determined. The change may block access to this page.");
             return true;
         });
 
@@ -851,7 +851,7 @@ describe("the check of how this page is reached", () => {
         stub.onSpawn(argv => argv[0] == "sh" ? stub.fail({ exit_status: NO_SS, message: "" }) : undefined);
         await assert.rejects(checkLockout(up()), error => {
             assert.ok(error instanceof LockoutError);
-            assert.match(error.message, /^It could not be determined how this page is reached, .* The ss command of iproute is needed/);
+            assert.match(error.message, /^The connection of this page could not be determined\. .* The ss command from iproute is missing/);
             return true;
         });
 
@@ -860,8 +860,8 @@ describe("the check of how this page is reached", () => {
         host({ routes: {} });
         await assert.rejects(checkLockout(up({ allowed: ["cockpit"] })), error => {
             assert.ok(error instanceof LockoutError);
-            assert.equal(error.message, "The interface that the connection from 10.0.2.2 to port 9090 arrives through could not be determined, " +
-                "so it is not known whether the change would block access to this page.");
+            assert.equal(error.message, "The interface of the connection from 10.0.2.2 to port 9090 could not be determined. " +
+                "The change may block access to this page.");
             return true;
         });
         assert.deepEqual(routeLookups(), ["ip -j route get 10.0.2.2 from 10.0.2.15", "ip -j route get 10.0.2.2"]);
@@ -969,7 +969,7 @@ describe("a new connection to Cockpit", () => {
     test("it is turned away", async () => {
         for (const outcome of ["error", "close"]) {
             FakeSocket.outcome = outcome;
-            await assert.rejects(probeConnection("wss://host.example:9090/cockpit/socket"), { message: "A new connection to this host did not get through." });
+            await assert.rejects(probeConnection("wss://host.example:9090/cockpit/socket"), { message: "A new connection to the host failed." });
         }
     });
 
@@ -982,7 +982,7 @@ describe("a new connection to Cockpit", () => {
         assert.equal(error, null);
         mock.timers.tick(1);
         await new Promise(resolve => setImmediate(resolve));
-        assert.equal(error?.message, "A new connection to this host did not get through.");
+        assert.equal(error?.message, "A new connection to the host failed.");
         assert.equal(FakeSocket.made[0].closed, true);
     });
 });
@@ -1052,9 +1052,9 @@ describe("a change of the zones", () => {
     test("a firewall that cannot be turned into rules is refused before the host is asked anything", async () => {
         const chains = rules => ({ sets: [], chains: [{ name: "input", rules }] });
         for (const [ruleset, message] of [
-            [{ sets: [], chains: [{ name: "x; flush ruleset", rules: [] }] }, '"x; flush ruleset" cannot be the name of a chain'],
+            [{ sets: [], chains: [{ name: "x; flush ruleset", rules: [] }] }, '"x; flush ruleset" is not a valid chain name'],
             [chains([{ iif: ['eth0"'], action: { type: "accept" } }]), 'Chain input, rule 1: "eth0"" cannot be used here'],
-            [chains([{ action: { type: "jump", chain: "lost" } }]), "Chain input, rule 1: There is no chain with the name lost to jump to"],
+            [chains([{ action: { type: "jump", chain: "lost" } }]), "Chain input, rule 1: There is no chain lost to jump to"],
         ]) {
             for (const persistence of ["permanent", "transient"])
                 await assert.rejects(applyRuleset(ruleset, persistence, { force: true }), { message });
@@ -1261,7 +1261,7 @@ describe("a change of the zones", () => {
         const noUndo = argv => argv[1] == "-q" && argv[2] == "is-active" ? stub.fail({ exit_status: 3 }) : undefined;
         stub.onSpawn(noUndo);
         const { error, elapsed } = await settle(applyFirewall({ zones: [...shown.zones, zone({ name: "dmz", interfaces: ["eth1"] })] }, "permanent", { from: state(shown) }));
-        assert.equal(error.message, "The firewall of this host has been changed in the meantime. Close this dialog to see them.");
+        assert.equal(error.message, "The firewall was changed by another program or window. Close this dialog and try again.");
         assert.equal(elapsed, 0);
         assert.deepEqual(asked(), [...CHECK, LOADED, ...GUARD, ...FILES, UNDOING]);
         assert.equal(stub.files[PERMANENT_FILE], formatRuleset(allowing));
@@ -1280,7 +1280,7 @@ describe("a change of the zones", () => {
         // the dialog tried this, the new connection did not get through, and the undo has not run yet
         stub.files[PERMANENT_FILE] = formatRuleset(allowing);
         const { error } = await settle(applyFirewall(allowing, "permanent", { from: state({ zones: [] }) }));
-        assert.equal(error.message, "An earlier change is still waiting to be confirmed or undone. Try again in 30 seconds.");
+        assert.equal(error.message, "An earlier change is not finished yet. Try again in 30 seconds.");
         assert.equal(asked().at(-1), UNDOING);
     });
 
@@ -1288,11 +1288,11 @@ describe("a change of the zones", () => {
         const shown = { zones: [] };
         stub.onSpawn(argv => argv[1] == "-q" && argv[2] == "is-active" ? stub.fail({ exit_status: 3 }) : undefined);
         stub.files[TRANSIENT_FILE] = formatRuleset(allowing);
-        assert.match((await settle(applyFirewall(allowing, "permanent", { from: state(shown) }))).error.message, /changed in the meantime/);
+        assert.match((await settle(applyFirewall(allowing, "permanent", { from: state(shown) }))).error.message, /changed by another program/);
 
         stub.files[TRANSIENT_FILE] = null;
         stub.files[PERMANENT_FILE] = '# cockpit-nftables: {"version":2,"zones":[]}\n';
-        assert.match((await settle(applyFirewall(allowing, "permanent", { from: state(shown) }))).error.message, /changed in the meantime/);
+        assert.match((await settle(applyFirewall(allowing, "permanent", { from: state(shown) }))).error.message, /changed by another program/);
         assert.equal(asked().includes("prepare"), false);
     });
 
@@ -1311,7 +1311,7 @@ describe("a change of the zones", () => {
     test("a new connection that does not get through leaves the undo armed", async () => {
         FakeSocket.outcome = "error";
         const { error } = await settle(applyFirewall(allowing, "permanent"));
-        assert.equal(error.message, "The change is being undone. A new connection to this host did not get through.");
+        assert.equal(error.message, "The change is being undone. A new connection to the host failed.");
         // then only waits for the undo
         const steps = asked();
         const at = steps.lastIndexOf("systemctl reload-or-restart cockpit-nftables.service");
@@ -1320,7 +1320,7 @@ describe("a change of the zones", () => {
         stub.calls.length = 0;
         FakeSocket.outcome = "silence";
         const silent = await settle(applyFirewall(allowing, "permanent"));
-        assert.equal(silent.error.message, "The change is being undone. A new connection to this host did not get through.");
+        assert.equal(silent.error.message, "The change is being undone. A new connection to the host failed.");
         assert.ok(silent.elapsed > 60000 && silent.elapsed < 70000, `${silent.elapsed}`);
         assert.equal(asked().includes("confirm"), false);
     });
@@ -1389,7 +1389,7 @@ describe("a change of the zones", () => {
         from = await readFirewall();
         stub.files[PERMANENT_FILE] = formatRuleset(closing).replace("tcp dport 9090 counter accept", "tcp dport { 22, 9090 } counter accept");
         result = await settle(applyFirewall(next, "permanent", { from }));
-        assert.equal(result.error?.message, "The firewall of this host has been changed in the meantime. Close this dialog to see them.");
+        assert.equal(result.error?.message, "The firewall was changed by another program or window. Close this dialog and try again.");
         assert.equal(asked().includes("prepare"), false);
     });
 
@@ -1420,7 +1420,7 @@ describe("a change of the zones", () => {
             stub.calls.length = 0;
             failing = path;
             const { error } = await settle(applyFirewall({ zones: [...allowing.zones, zone({ name: "dmz", interfaces: ["eth1"] })] }, "permanent", { from }));
-            assert.equal(error?.message, `${path} could not be read, so the firewall is not changed: Permission denied`);
+            assert.equal(error?.message, `The firewall was not changed, because ${path} could not be read: Permission denied`);
             assert.equal(asked().includes("prepare"), false);
             assert.equal(stub.replaced[PERMANENT_FILE], undefined);
             assert.equal(stub.files[PERMANENT_FILE], formatRuleset(allowing));

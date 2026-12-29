@@ -193,7 +193,7 @@ export async function checkForUpdate(host: HostImage): Promise<Found> {
     const { image, transport, architecture } = host.staged ?? host.booted ?? {};
     const prefix = TRANSPORTS[transport ?? ""];
     if (!image || !prefix)
-        throw new Error(_("This host does not follow an image that can be checked for updates"));
+        throw new Error(_("The image of the host cannot be checked for updates."));
     const digests = digestsOf(await cockpit.spawn(["sh", "-c", CHECK, "sh", prefix + image], { err: "message", superuser: "require" }),
                               architecture ?? null);
     const versions = [host.staged, host.booted, host.rollback];

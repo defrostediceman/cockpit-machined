@@ -15,6 +15,8 @@ import { Progress } from "@patternfly/react-core/dist/esm/components/Progress";
 import { Radio } from "@patternfly/react-core/dist/esm/components/Radio";
 import { TextArea } from "@patternfly/react-core/dist/esm/components/TextArea";
 import { TextInput } from "@patternfly/react-core/dist/esm/components/TextInput";
+import { Flex } from "@patternfly/react-core/dist/esm/layouts/Flex";
+import { Stack, StackItem } from "@patternfly/react-core/dist/esm/layouts/Stack";
 import { FormHelper } from 'cockpit-components-form-helper.jsx';
 import * as timeformat from 'timeformat';
 
@@ -29,13 +31,16 @@ import { ActionDialog } from '../components/machine/vmDeviceDialogs.jsx';
 
 const _ = cockpit.gettext;
 
+/* What the page says after something was done */
+export interface Message { title: string, detail: React.ReactNode }
+
 export const bytes = (size: number | null | undefined) => size == null ? "" : cockpit.format_bytes(size, { base2: true });
 
 export const ContainerLabel = ({ guest, user }: { guest: string, user: string | undefined }) => isVm(guest)
     ? null
     : <>
         <Label color="grey">{guest.startsWith("ct-") ? _("Container") : _("Podman")}</Label>
-        {user && <>{" "}<Label color="grey">{user}</Label></>}
+        {user && <Label color="grey">{user}</Label>}
     </>;
 
 export const dayNames = (): Record<string, string> => ({
@@ -43,7 +48,7 @@ export const dayNames = (): Record<string, string> => ({
 });
 
 const keepNames = (): Record<keyof Settings["keep"], string> => ({
-    last: _("Last backups"), daily: _("Days"), weekly: _("Weeks"), monthly: _("Months"),
+    last: _("Latest"), daily: _("Daily"), weekly: _("Weekly"), monthly: _("Monthly"),
 });
 
 const DEFAULTS: Omit<Settings, "host"> = {
@@ -89,39 +94,41 @@ export const SettingsDialog = ({ status, host, onDone }: { status: Status, host:
     const incomplete = !repository.trim() || (moves && (create ? !stored : !typed)) || (schedule && (!schedule.time || !schedule.days.length));
 
     return (
-        <ActionDialog id="backups-settings" title={old ? _("Backup settings") : _("Set up backups")}
-                      failure={_("Backups could not be set up")} actionLabel={old ? _("Save") : _("Set up")}
-                      problem={incomplete} onDone={onDone}
+        <ActionDialog id="backups-settings" title={old ? _("Edit backup settings") : _("Set up backups")}
+                      failure={old ? _("The settings could not be saved") : _("Backups could not be set up")} actionLabel={old ? _("Save") : _("Set up")}
+                      variant="medium" problem={incomplete} onDone={onDone}
                       action={async () => {
                           await saveSettings({ ...settings, repository: repository.trim() },
                                              { password, env: moves ? env.split("\n").filter(Boolean) : [], create: moves && create });
                       }}>
             <FormGroup label={_("Back up to")} fieldId="backups-repository">
                 <TextInput id="backups-repository" value={repository} onChange={(_ev, value) => change({ repository: value })} />
-                <FormHelper helperText={_("A directory on a mounted network share or another disk, or an address of restic such as sftp:backup@server:/srv/backup")} />
+                <FormHelper helperText={_("A directory on another disk or a mounted network share, or a restic address such as sftp:backup@server:/srv/backup.")} />
+                {moves &&
+                    <ExpandableSection toggleText={_("Credentials")}>
+                        <TextArea id="backups-env" aria-label={_("Credentials")} value={env} onChange={(_ev, value) => setEnv(value)} />
+                        <FormHelper helperText={_("Environment variables such as AWS_ACCESS_KEY_ID=… for restic, one per line.")} />
+                    </ExpandableSection>}
             </FormGroup>
-            {moves && <>
+            {moves &&
                 <FormGroup label={_("Password")} fieldId="backups-create" isStack hasNoPaddingTop>
-                    <Radio id="backups-create" name="backups-create" label={_("Start new backups at this place")}
+                    <Radio id="backups-create" name="backups-create" label={_("Create a new backup repository")}
                            isChecked={create} onChange={() => setCreate(true)}
-                           body={create && <>
-                               <code id="backups-password">{generated}</code>{" "}
-                               <Button variant="link" isInline onClick={() => download("backup-recovery.txt", recoverySheet({ ...settings, repository: repository.trim() }, generated))}>
-                                   {_("Download recovery sheet")}
-                               </Button>
+                           body={create && <Stack hasGutter>
+                               <code id="backups-password">{generated}</code>
+                               <StackItem>
+                                   <Button variant="link" isInline onClick={() => download("backup-recovery.txt", recoverySheet({ ...settings, repository: repository.trim() }, generated))}>
+                                       {_("Download recovery sheet")}
+                                   </Button>
+                               </StackItem>
                                <Checkbox id="backups-stored" isChecked={stored} onChange={(_ev, checked) => setStored(checked)}
-                                         label={_("I have stored the password outside of this host. Without it nobody can read the backups.")} />
-                           </>} />
-                    <Radio id="backups-existing" name="backups-create" label={_("Use the backups that are there")}
+                                         label={_("I have stored the password outside the host. The backups cannot be read without it.")} />
+                           </Stack>} />
+                    <Radio id="backups-existing" name="backups-create" label={_("Use an existing backup repository")}
                            isChecked={!create} onChange={() => setCreate(false)}
                            body={!create &&
                                <TextInput id="backups-typed" type="password" aria-label={_("Password")} value={typed} onChange={(_ev, value) => setTyped(value)} />} />
-                </FormGroup>
-                <ExpandableSection toggleText={_("Credentials")}>
-                    <TextArea id="backups-env" aria-label={_("Credentials")} value={env} onChange={(_ev, value) => setEnv(value)} />
-                    <FormHelper helperText={_("Variables for restic, one on each line, such as AWS_ACCESS_KEY_ID=…")} />
-                </ExpandableSection>
-            </>}
+                </FormGroup>}
             <FormGroup label={_("Schedule")} fieldId="backups-scheduled" isStack hasNoPaddingTop>
                 <Checkbox id="backups-scheduled" label={_("Back up on a schedule")} isChecked={!!schedule}
                           onChange={(_ev, checked) => change({ schedule: checked ? DEFAULTS.schedule : null })} />
@@ -135,42 +142,45 @@ export const SettingsDialog = ({ status, host, onDone }: { status: Status, host:
                     </div>
                 </>}
             </FormGroup>
-            <FormGroup label={_("Keep")} className="backups-keep">
-                <div className="backups-days">
-                    {(Object.keys(keep) as (keyof Settings["keep"])[]).map(key =>
+            <FormGroup label={_("Keep")}>
+                <div className="backups-keep">
+                    {(Object.keys(keepNames()) as (keyof Settings["keep"])[]).map(key =>
                         <label key={key} htmlFor={"backups-keep-" + key}>
                             {keepNames()[key]}
                             <TextInput id={"backups-keep-" + key} type="number" min={0} max={9999} value={keep[key]}
                                        onChange={(_ev, value) => change({ keep: { ...keep, [key]: Math.trunc(Number(value)) } })} />
                         </label>)}
                 </div>
-                <FormHelper helperText={_("Of each virtual machine and container. The others are deleted after a backup. With 0 everywhere, all backups are kept.")} />
+                <FormHelper helperText={_("Number of backups to keep for each VM and container. All others are deleted after each backup. Set all to 0 to keep every backup.")} />
             </FormGroup>
             {vms.length > 0 &&
-                <FormGroup label={_("Virtual machines")} isStack hasNoPaddingTop>
+                <FormGroup label={_("VMs")} isStack hasNoPaddingTop>
                     {vms.map(guest =>
                         <Checkbox key={guest} id={"backups-guest-" + guest} label={guestName(guest)} isChecked={!exclude.includes(guest)}
                                   onChange={(_ev, checked) => include(guest, checked)} />)}
-                    <FormHelper helperText={_("New ones are included.")} />
+                    <FormHelper helperText={_("New VMs are included.")} />
                 </FormGroup>}
             <FormGroup label={_("Containers")} isStack hasNoPaddingTop>
                 <Checkbox id="backups-containers" label={_("Include containers")} isChecked={!!containers}
-                          description={_("Each running container is paused for up to a minute")}
+                          description={_("Running containers are paused for up to a minute during a backup.")}
                           onChange={(_ev, checked) => change({ containers: checked })} />
                 {containers && problem &&
                     <Alert variant="warning" isInline title={found ? _("Some containers could not be listed") : _("The containers could not be listed")}>{problem}</Alert>}
                 {containers && (!found
-                    ? !problem && <FormHelper helperText={_("Looking for containers...")} />
+                    ? !problem && <FormHelper helperText={_("Loading containers...")} />
                     : <>
-                        {Object.entries(found).map(([guest, { name, user, paths }]) =>
-                            <Checkbox key={guest} id={"backups-guest-" + guest} isChecked={!exclude.includes(guest)}
-                                      label={<>{name} <ContainerLabel guest={guest} user={user} /></>}
-                                      onChange={(_ev, checked) => include(guest, checked)}
-                                      body={!exclude.includes(guest) && paths.filter(({ kind }) => kind == "data").map(({ path, size }) =>
-                                          <Checkbox key={path} id={`backups-guest-${guest}:${path}`} label={path} description={bytes(size)}
-                                                    isChecked={!exclude.includes(`${guest}:${path}`)}
-                                                    onChange={(_ev, checked) => include(`${guest}:${path}`, checked)} />)} />)}
-                        <FormHelper helperText={_("New ones are included. Podman containers are only backed up when they run as a systemd service, and are listed once that has started.")} />
+                        <div className="backups-containers">
+                            {Object.entries(found).map(([guest, { name, user, paths }]) =>
+                                <Checkbox key={guest} id={"backups-guest-" + guest} isChecked={!exclude.includes(guest)}
+                                          label={<Flex gap={{ default: 'gapSm' }}>{name}<ContainerLabel guest={guest} user={user} /></Flex>}
+                                          onChange={(_ev, checked) => include(guest, checked)}
+                                          body={!exclude.includes(guest) && paths.filter(({ kind }) => kind == "data").map(({ path, size }) =>
+                                              <Checkbox key={path} id={`backups-guest-${guest}:${path}`}
+                                                        label={<>{path} <span className="backups-subtle">{bytes(size)}</span></>}
+                                                        isChecked={!exclude.includes(`${guest}:${path}`)}
+                                                        onChange={(_ev, checked) => include(`${guest}:${path}`, checked)} />)} />)}
+                        </div>
+                        <FormHelper helperText={_("New containers are included. Podman containers are backed up only if they run as a systemd service. They are listed after the service has started.")} />
                     </>)}
             </FormGroup>
         </ActionDialog>
@@ -178,15 +188,15 @@ export const SettingsDialog = ({ status, host, onDone }: { status: Status, host:
 };
 
 export const TurnOffDialog = ({ settings, onDone }: { settings: Settings, onDone: () => void }) =>
-    <ActionDialog id="backups-off" title={_("Turn backups off?")} failure={_("Backups could not be turned off")}
+    <ActionDialog id="backups-off" title={_("Turn off backups?")} failure={_("Backups could not be turned off")}
                   actionLabel={_("Turn off")} danger onDone={onDone} action={async () => { await turnOff() }}>
-        <p>{cockpit.format(_("The backups at $0 stay. This host forgets their password, which is needed to use them again."), settings.repository)}</p>
+        <p>{cockpit.format(_("The backups in $0 are kept. The password is deleted from the host. Without a stored copy, the backups cannot be read."), settings.repository)}</p>
     </ActionDialog>;
 
 export const DeleteBackupDialog = ({ backup, onDone }: { backup: Backup, onDone: () => void }) =>
     <ActionDialog id="backups-delete" title={_("Delete backup?")} failure={_("The backup could not be deleted")}
                   actionLabel={_("Delete")} danger onDone={onDone} action={async () => { await deleteBackup(backup.id) }}>
-        <p>{cockpit.format(_("The backup of $0 from $1 is deleted. Its space is freed within a week."), guestName(backup.guest), timeformat.dateTime(backup.time))}</p>
+        <p>{cockpit.format(_("This permanently deletes the backup of $0 from $1. The space is freed within a week."), guestName(backup.guest), timeformat.dateTime(backup.time))}</p>
     </ActionDialog>;
 
 /* In percent, while there is one */
@@ -200,7 +210,11 @@ function useRestoreProgress(name: string) {
     return percent;
 }
 
-export const RestoreDialog = ({ backup, guests, onDone }: { backup: Backup, guests: string[], onDone: () => void }) => {
+const Reading = () => <p className="backups-subtle">{_("Reading the backup...")}</p>;
+
+export const RestoreDialog = ({ backup, guests, onDone, onRestored }: {
+    backup: Backup, guests: string[], onDone: () => void, onRestored: (message: Message) => void,
+}) => {
     const original = guestName(backup.guest);
     const isBackedUp = guests.includes(backup.guest);
     const [name, setName] = useState(isBackedUp ? original + "-restored" : original);
@@ -220,6 +234,9 @@ export const RestoreDialog = ({ backup, guests, onDone }: { backup: Backup, gues
 
     const isThere = isBackedUp || !!host?.hasOriginal;
     const taken = guests.includes("vm-" + name) || (isThere && name == original);
+    const nameProblem = taken
+        ? _("This name is already in use.")
+        : name && !validMachineName(name) ? _("Use letters, digits, dashes, underscores and single dots, up to 64 characters.") : null;
     // two with the same address must not be in one network
     const plan = details && host && restoredConfig(name, details, host, !isThere);
     const isFromHere = details?.machineId == host?.machineId;
@@ -230,30 +247,35 @@ export const RestoreDialog = ({ backup, guests, onDone }: { backup: Backup, gues
         <ActionDialog id="backups-restore" title={cockpit.format(_("Restore $0"), original)}
                       failure={_("The restore was not completed")} actionLabel={_("Restore")}
                       problem={!plan || taken || !validMachineName(name)} onDone={onDone}
-                      action={() => restoreBackup(backup, { ...plan!, shares: shares ? plan!.shares : [] }, name, starts)}>
+                      action={async () => {
+                          await restoreBackup(backup, { ...plan!, shares: shares ? plan!.shares : [] }, name, starts);
+                          onRestored({ title: cockpit.format(_("$0 was restored"), name), detail: _("The VM is not started.") });
+                      }}>
             {problem && <Alert variant="danger" isInline title={_("The backup could not be read")}>{problem}</Alert>}
-            <p>{cockpit.format(_("Creates a new virtual machine from the backup of $0. It is not started."), timeformat.dateTime(backup.time))}</p>
+            <p>{cockpit.format(_("Creates a new VM from the backup of $0. The VM is not started."), timeformat.dateTime(backup.time))}</p>
+            {!plan && !problem && <Reading />}
             <FormGroup label={_("Name")} fieldId="backups-restore-name">
-                <TextInput id="backups-restore-name" value={name} isDisabled={percent !== null} onChange={(_ev, value) => setName(value)} />
-                <FormHelper helperTextInvalid={taken ? _("This name is in use") : null} />
+                <TextInput id="backups-restore-name" value={name} isDisabled={percent !== null}
+                           validated={nameProblem ? "error" : "default"} onChange={(_ev, value) => setName(value)} />
+                <FormHelper helperTextInvalid={nameProblem} />
             </FormGroup>
             {plan && !isThere && !isFromHere && (plan.config.mac || !!plan.config.cards?.length) &&
-                <Alert id="backups-restore-elsewhere" variant="warning" isInline title={_("This backup is of another host")}>
-                    {cockpit.format(_("$0 can still be running there. The new virtual machine has the same MAC addresses, so both must not run in one network."), original)}
+                <Alert id="backups-restore-elsewhere" variant="warning" isInline title={_("This backup is from another host")}>
+                    {cockpit.format(_("$0 may still be running there. The new VM has the same MAC addresses. Do not run both in the same network."), original)}
                 </Alert>}
             {details?.autostart &&
                 <Checkbox id="backups-restore-autostart" label={_("Start when the host boots")} isChecked={starts} isDisabled={percent !== null}
                           onChange={(_ev, checked) => setAutostart(checked)}
                           description={isThere
-                              ? cockpit.format(_("$0 is still on this host, and both would run after the next boot."), original)
+                              ? cockpit.format(_("$0 is still on the host. Both would run after the next reboot."), original)
                               : isFromHere
-                                  ? cockpit.format(_("$0 started at boot when it was backed up."), original)
-                                  : cockpit.format(_("$0 can still be running on another host."), original)} />}
+                                  ? cockpit.format(_("Autostart was on for $0 when it was backed up."), original)
+                                  : cockpit.format(_("$0 may still be running on another host."), original)} />}
             {plan && plan.shares.length > 0 &&
-                <Checkbox id="backups-restore-shares" label={_("Give it access to these directories of this host")} isChecked={shares} isDisabled={percent !== null}
+                <Checkbox id="backups-restore-shares" label={_("Allow access to these host directories")} isChecked={shares} isDisabled={percent !== null}
                           onChange={(_ev, checked) => setShare(checked)}
                           description={plan.shares.map(({ source, target, readOnly }) =>
-                              <div key={target}>{source} ({readOnly ? _("read-only") : _("writeable")})</div>)} />}
+                              <div key={target}>{source} ({readOnly ? _("read-only") : _("writable")})</div>)} />}
             {plan && plan.leftOut.length > 0 &&
                 <Alert id="backups-restore-left-out" variant="warning" isInline title={_("Not everything is restored")}>
                     {plan.leftOut.map(text => <div key={text}>{text}</div>)}
@@ -267,7 +289,9 @@ const Paths = ({ label, paths }: { label: string, paths: string[] }) => paths.le
     ? null
     : <FormGroup label={label} hasNoPaddingTop>{paths.map(path => <div key={path}>{path}</div>)}</FormGroup>;
 
-export const RestoreContainerDialog = ({ backup, onDone }: { backup: Backup, onDone: () => void }) => {
+export const RestoreContainerDialog = ({ backup, onDone, onRestored }: {
+    backup: Backup, onDone: () => void, onRestored: (message: Message) => void,
+}) => {
     const [details, setDetails] = useState<ContainerDetails | null>(null);
     const [problem, setProblem] = useState<string | null>(null);
     const percent = useRestoreProgress(backup.id);
@@ -276,21 +300,31 @@ export const RestoreContainerDialog = ({ backup, onDone }: { backup: Backup, onD
         readContainerBackup(backup.id).then(setDetails, ex => setProblem(errorMessage(ex)));
     }, [backup.id]);
 
+    const beside = (details?.paths ?? []).flatMap(({ path, target }) => target && target != path ? [target] : []);
+    const next = beside.length
+        ? _("The container keeps its current files. To use the restored files, stop it and swap the directories.")
+        : _("Check the files, then start the container.");
     return (
         <ActionDialog id="backups-restore" title={cockpit.format(_("Restore $0"), guestName(backup.guest))}
                       failure={_("The restore was not completed")} actionLabel={_("Restore")}
-                      problem={!details} onDone={onDone} action={async () => { await restoreContainer(backup.id) }}>
+                      problem={!details} onDone={onDone}
+                      action={async () => {
+                          await restoreContainer(backup.id);
+                          onRestored({
+                              title: cockpit.format(_("The files of $0 were restored"), guestName(backup.guest)),
+                              detail: <>{next}{beside.map(path => <div key={path}>{path}</div>)}</>,
+                          });
+                      }}>
             {problem && <Alert variant="danger" isInline title={_("The backup could not be read")}>{problem}</Alert>}
             <p>
-                {cockpit.format(_("Restores the files of the backup of $0. Nothing on this host is replaced, started or stopped."), timeformat.dateTime(backup.time))}{" "}
-                {details && (details.paths.some(({ path, target }) => target && target != path)
-                    ? _("The container goes on with its current files. To use those of the backup, stop it and swap the directories.")
-                    : _("Start it when you have checked the files."))}
+                {cockpit.format(_("Restores the files from the backup of $0. Nothing on the host is replaced, started or stopped."), timeformat.dateTime(backup.time))}{" "}
+                {details && next}
             </p>
-            <p>{_("Files and settings are restored as they are, and can run programs as root. Only restore backups of hosts that you trust.")}</p>
+            {!details && !problem && <Reading />}
+            <p>{_("Restored files and settings can run programs as root. Only restore backups from hosts that you trust.")}</p>
             {details && <>
-                <Paths label={_("Back to its place")} paths={details.paths.filter(({ path, kind, target }) => target == path && kind != "settings").map(({ path }) => path)} />
-                <Paths label={_("Beside what is there")} paths={details.paths.flatMap(({ path, target }) => target && target != path ? [target] : [])} />
+                <Paths label={_("Original location")} paths={details.paths.filter(({ path, kind, target }) => target == path && kind != "settings").map(({ path }) => path)} />
+                <Paths label={_("New location")} paths={beside} />
                 <Paths label={_("Settings files")} paths={details.paths.filter(({ kind, target }) => target && kind == "settings").map(({ path }) => path)} />
                 <Paths label={_("Not in this backup")} paths={details.leftOut} />
             </>}

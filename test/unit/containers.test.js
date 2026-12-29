@@ -519,6 +519,7 @@ describe("parseStoreListing", () => {
             record("image/alpine", "[Exec]\nBoot=no\nParameters=/bin/sh\nEnvironment=PATH=/bin\n") +
             record("unit/web", "[Service]\nMemoryMax=1000\nRestart=always\n") +
             record("unit/gone", "[Service]\nMemoryMax=1\n") +
+            record("written/web", "1790000000\n") +
             record("source/alpine", "docker.io/library/alpine:latest\nno\n") +
             record("source/tar", "https://example.com/a.tar.xz\nsignature\n") +
             record("failed/", "systemd-nspawn@web.service loaded failed failed Container web\n" +
@@ -526,6 +527,7 @@ describe("parseStoreListing", () => {
 
         assert.equal(store.readable, true);
         assert.deepEqual(Object.keys(store.containers), ["web"]);
+        assert.equal(store.written.web, 1790000000);
         assert.equal(store.containers.web.image, "alpine");
         assert.deepEqual(store.containers.web.command, ["/bin/httpd"]);
         assert.equal(store.containers.web.memoryMax, 1000);
@@ -680,13 +682,13 @@ udp   UNCONN 0      0     [fe80::1]%eth0:546          [::]:*    users:(("Network
     test("a port that the host or another container has is refused, by name", () => {
         assert.deepEqual(portProblems([port("22"), port("9090"), port("8443"), port("8080"), port("18080"), port("18080"), port("0022")],
                                       listeners, others()), [
-            "Port 22/tcp is in use on the host, by sshd",
-            "Port 9090/tcp is in use on the host, by systemd",
-            "Port 8443/tcp is in use on the host",
-            "Port 8080/tcp is published by container web already",
+            "Port 22/tcp is in use on the host by sshd.",
+            "Port 9090/tcp is in use on the host by systemd.",
+            "Port 8443/tcp is in use on the host.",
+            "Port 8080/tcp is already published by container web.",
             null,
-            "Port 18080/tcp is listed twice",
-            "Port 22/tcp is in use on the host, by sshd",
+            "Port 18080/tcp is listed twice.",
+            "Port 22/tcp is in use on the host by sshd.",
         ]);
     });
 
@@ -694,7 +696,7 @@ udp   UNCONN 0      0     [fe80::1]%eth0:546          [::]:*    users:(("Network
         assert.deepEqual(portProblems([port("22", "udp"), port("5353", "udp"), port("5353"), port("631"), port("53", "udp"),
             port("8080", "udp"), port("7000")], listeners, others()), [
             null,
-            "Port 5353/udp is in use on the host, by avahi-daemon",
+            "Port 5353/udp is in use on the host by avahi-daemon.",
             null,
             null,
             null,
@@ -709,8 +711,8 @@ udp   UNCONN 0      0     [fe80::1]%eth0:546          [::]:*    users:(("Network
 
         stub.onSpawn(argv => argv[0] == "ss" ? (argv[1] == "-Htlnp" ? TCP : UDP) : undefined);
         assert.deepEqual(await checkPorts([port("22"), port("5353", "udp"), port("1234")], others()), [
-            "Port 22/tcp is in use on the host, by sshd",
-            "Port 5353/udp is in use on the host, by avahi-daemon",
+            "Port 22/tcp is in use on the host by sshd.",
+            "Port 5353/udp is in use on the host by avahi-daemon.",
             null,
         ]);
         assert.deepEqual(stub.spawns.map(s => s.argv), [["ss", "-Htlnp"], ["ss", "-Hulnp"]]);
@@ -774,7 +776,7 @@ Options:
         ]);
         assert.match(downloadFailure({ name: "base", source: "s", state: "refused", output: [] }), /base is no longer the image that was downloaded from s/);
         assert.equal(downloadFailure({ name: "bad", source: "x", state: "failed", output: ["a", "it failed"] }), "a\nit failed");
-        assert.match(downloadFailure({ name: "l", source: "z", state: "lost", output: [] }), /stopped without finishing/);
+        assert.match(downloadFailure({ name: "l", source: "z", state: "lost", output: [] }), /stopped before it was complete/);
         assert.equal(downloadFailure({ name: "g", source: "y", state: "cancelled", output: [] }), null);
         assert.equal(downloadFailure({ name: "o", source: "w", state: "done", output: [] }), null);
     });
@@ -936,7 +938,7 @@ describe("another network for a container", () => {
 
         for (const wrong of [{ address: "192.0.2.10" }, { address: "192.0.2.10/24\nDHCP=yes" }, { gateway: "2001:db8::1" }, { gateway: "x" }, { dns: "one.example" }])
             assert.throws(() => withNetwork(text, "veth", "br0", { ...fixed, ...wrong }), /address/i);
-        assert.throws(() => formatSettings({ ...program, command: [], bridge: "br0", fixed }, false), /boots an operating system/);
+        assert.throws(() => formatSettings({ ...program, command: [], bridge: "br0", fixed }, false), /that runs a command/);
     });
 
     test("only the name of a bridge, and only for a private network", () => {
@@ -1086,10 +1088,10 @@ describe("with files", () => {
         test("leaves settings of somebody else alone", async () => {
             write(nspawn("web.nspawn"), "[Exec]\nBoot=yes\n");
             stub.files[FILE] = "[Exec]\nBoot=yes\n";
-            await assert.rejects(containerSetNetwork(container, "veth", "br0"), /not written by this page/);
+            await assert.rejects(containerSetNetwork(container, "veth", "br0"), /not created on this page/);
             assert.equal(fs.readFileSync(nspawn("web.nspawn"), "utf8"), "[Exec]\nBoot=yes\n");
-            await assert.rejects(containerSetNetwork({ ...container, name: "other" }, "host", null), /no settings from this page/);
-            await assert.rejects(containerSetNetwork({ ...container, connectionName: "session" }, "host", null), /Only containers of the system/);
+            await assert.rejects(containerSetNetwork({ ...container, name: "other" }, "host", null), /not created on this page/);
+            await assert.rejects(containerSetNetwork({ ...container, connectionName: "session" }, "host", null), /only be changed for system containers/);
         });
     });
 
@@ -1213,7 +1215,7 @@ describe("with files", () => {
 
             // a copy of that name that machined is still making
             fs.mkdirSync(machines(".#copy0123456789abcdef"));
-            await assert.rejects(containerCreate(tree("alpine"), "copy", settings(WEB)), { message: "copy is still being copied" });
+            await assert.rejects(containerCreate(tree("alpine"), "copy", settings(WEB)), { message: "copy is still being copied." });
             assert.equal(fs.existsSync(nspawn("copy.nspawn")), false);
             fs.rmdirSync(machines(".#copy0123456789abcdef"));
         });
@@ -1328,7 +1330,7 @@ describe("with files", () => {
             stub.onSpawn(argv => argv[0] == "ss" ? (argv[1] == "-Htlnp" ? 'LISTEN 0 128 0.0.0.0:22 0.0.0.0:* users:(("sshd",pid=1,fd=3))\n' : "") : undefined);
             const ports = [{ protocol: "tcp", hostPort: "22", containerPort: "22" }];
 
-            await assert.rejects(containerCreate(tree("alpine"), "web", settings({ ports })), /Port 22\/tcp is in use on the host, by sshd/);
+            await assert.rejects(containerCreate(tree("alpine"), "web", settings({ ports })), /Port 22\/tcp is in use on the host by sshd/);
             assert.equal(fs.existsSync(nspawn("web.nspawn")), false);
             assert.equal(fs.existsSync(machines("web.mstack")), false);
 
@@ -1341,7 +1343,7 @@ describe("with files", () => {
             layered("alpine", ["aaa"]);
             const ports = [{ protocol: "udp", hostPort: "5000", containerPort: "5000" }];
             await containerCreate(tree("alpine"), "one", settings({ ports }));
-            await assert.rejects(containerCreate(tree("alpine"), "two", settings({ ports })), /Port 5000\/udp is published by container one already/);
+            await assert.rejects(containerCreate(tree("alpine"), "two", settings({ ports })), /Port 5000\/udp is already published by container one/);
             assert.equal(fs.existsSync(nspawn("two.nspawn")), false);
         });
 

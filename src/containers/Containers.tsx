@@ -23,10 +23,9 @@ import { Modal, ModalBody, ModalHeader } from '@patternfly/react-core/dist/esm/c
 import { Spinner } from "@patternfly/react-core/dist/esm/components/Spinner";
 import { Toolbar, ToolbarContent, ToolbarItem } from "@patternfly/react-core/dist/esm/components/Toolbar";
 import { Tooltip } from "@patternfly/react-core/dist/esm/components/Tooltip";
-import { Flex, FlexItem } from "@patternfly/react-core/dist/esm/layouts/Flex";
+import { Flex } from "@patternfly/react-core/dist/esm/layouts/Flex";
 import { cellWidth, SortByDirection } from '@patternfly/react-table';
 
-import { KebabDropdown } from "cockpit-components-dropdown.jsx";
 import { EmptyStatePanel } from "cockpit-components-empty-state.jsx";
 import { ListingPanel } from 'cockpit-components-listing-panel.jsx';
 import { ListingTable, type ListingTableRowProps } from "cockpit-components-table.jsx";
@@ -39,15 +38,16 @@ import { superuser } from "superuser.js";
 import type { Machine } from '../types';
 import { appState } from '../state';
 import { hasWebgl2, isActive } from '../helpers';
-import { machinePowerOff, machineReboot } from '../machinedApi/engine';
+import { machinePowerOff } from '../machinedApi/engine';
 import {
     type ContainerSettings,
     canUpdate, containerForceStop, containerLogsChannel, containerRestart, containerShellChannel, containerStart, containerStop,
     hasShell, hasUnit, quoteWords, unitOf,
 } from '../machinedApi/containers';
 import { TerminalKeys } from '../components/common/ConsoleKeys';
+import { ActionsMenu } from '../shared/menu.jsx';
 import { containerState } from './state';
-import { ContainerDeleteModal, ContainerNetworkModal, ContainerRenameModal, ContainerVersionModal, runAction } from './dialogs';
+import { ContainerDeleteModal, ContainerNetworkModal, ContainerRenameModal, ContainerVersionModal, restartContainer, runAction } from './dialogs';
 import { ImageRunModal } from './ImageRunModal';
 import { Owner, sortRows } from './util';
 
@@ -65,7 +65,7 @@ function stateOf(container: Machine): string {
 
 /* In the language of the page, which is only known once it shows something */
 const stateLabel = (state: string): string =>
-    ({ Running: _("Running"), Starting: _("Starting"), Stopping: _("Stopping"), Exited: _("Exited") })[state] ?? state;
+    ({ Running: _("Running"), Starting: _("Starting"), Stopping: _("Stopping"), Exited: _("Off") })[state] ?? state;
 
 const failedRun = (container: Machine) =>
     container.connectionName == "system" && !container.running &&
@@ -115,24 +115,23 @@ const ContainerActions = ({ container }: { container: Machine }) => {
     if (isRunning) {
         actions.push(
             <DropdownItem key="stop"
-                          onClick={() => runAction(_("Failed to stop container $0"), container,
+                          onClick={() => runAction(_("Container $0 could not be stopped"), container,
                                                    () => hasService ? containerStop(container) : machinePowerOff(container))}>
                 {_("Stop")}
             </DropdownItem>,
             <DropdownItem key="force-stop"
-                          onClick={() => runAction(_("Failed to stop container $0"), container, () => containerForceStop(container))}>
+                          onClick={() => runAction(_("Container $0 could not be stopped"), container, () => containerForceStop(container))}>
                 {_("Force stop")}
             </DropdownItem>,
             <DropdownItem key="restart"
-                          onClick={() => runAction(_("Failed to restart container $0"), container,
-                                                   () => hasService ? containerRestart(container, false) : machineReboot(container))}>
+                          onClick={() => restartContainer(container)}>
                 {_("Restart")}
             </DropdownItem>,
         );
         if (hasService) {
             actions.push(
                 <DropdownItem key="force-restart"
-                              onClick={() => runAction(_("Failed to restart container $0"), container,
+                              onClick={() => runAction(_("Container $0 could not be restarted"), container,
                                                        () => containerRestart(container, true))}>
                     {_("Force restart")}
                 </DropdownItem>
@@ -141,7 +140,7 @@ const ContainerActions = ({ container }: { container: Machine }) => {
     } else if (hasService) {
         actions.push(
             <DropdownItem key="start"
-                          onClick={() => runAction(_("Failed to start container $0"), container, () => containerStart(container))}>
+                          onClick={() => runAction(_("Container $0 could not be started"), container, () => containerStart(container))}>
                 {_("Start")}
             </DropdownItem>
         );
@@ -184,7 +183,13 @@ const ContainerActions = ({ container }: { container: Machine }) => {
         );
     }
 
-    return <KebabDropdown position="right" dropdownItems={actions} isDisabled={!allowed || busy || actions.length == 0} />;
+    return (
+        <ActionsMenu id={`container-menu-${container.connectionName}-${container.name}`}
+                     label={cockpit.format(_("Actions of $0"), container.name)}
+                     isDisabled={!allowed || busy || actions.length == 0}>
+            {actions}
+        </ActionsMenu>
+    );
 };
 
 const ContainerDetails = ({ container }: { container: Machine }) => {
@@ -195,97 +200,85 @@ const ContainerDetails = ({ container }: { container: Machine }) => {
     const system = container.connectionName == "system";
 
     return (
-        <Flex>
-            <FlexItem>
-                <DescriptionList className='container-details-basic'>
-                    {settings?.image &&
-                        <DescriptionListGroup>
-                            <DescriptionListTerm>{_("Image")}</DescriptionListTerm>
-                            <DescriptionListDescription>{settings.image}</DescriptionListDescription>
-                        </DescriptionListGroup>}
-                    {settings &&
-                        <DescriptionListGroup>
-                            <DescriptionListTerm>{_("Command")}</DescriptionListTerm>
-                            <DescriptionListDescription>
-                                {settings.command.length ? quoteWords(settings.command) : _("Boots its operating system")}
-                            </DescriptionListDescription>
-                        </DescriptionListGroup>}
-                    {unit &&
-                        <DescriptionListGroup>
-                            <DescriptionListTerm>{_("systemd service")}</DescriptionListTerm>
-                            <DescriptionListDescription>
-                                <Button variant="link" isInline
-                                        onClick={() => cockpit.jump(`/system/services#/${unit}${system ? "" : "?owner=user"}`)}>
-                                    {cockpit.format(_("View $0"), unit)}
-                                </Button>
-                            </DescriptionListDescription>
-                        </DescriptionListGroup>}
-                </DescriptionList>
-            </FlexItem>
-            <FlexItem>
-                <DescriptionList className='container-details-networking'>
-                    {settings &&
-                        <DescriptionListGroup>
-                            <DescriptionListTerm>{_("Network")}</DescriptionListTerm>
-                            <DescriptionListDescription className="container-network">
-                                {settings.network == "host"
-                                    ? _("Shared with the host")
-                                    : settings.bridge
-                                        ? cockpit.format(_("Private, with a link to bridge $0"), settings.bridge)
-                                        : _("Private, with a link to the host")}
-                                {" "}
-                                <Button variant="link" isInline id={"container-network-edit-" + container.name}
-                                        isDisabled={!superuser.allowed}
-                                        onClick={() => Dialogs.show(<ContainerNetworkModal container={container} settings={settings} />)}>
-                                    {_("edit")}
-                                </Button>
-                            </DescriptionListDescription>
-                        </DescriptionListGroup>}
-                    {settings && container.image?.type == "mstack" &&
-                        <DescriptionListGroup>
-                            <DescriptionListTerm>{_("Isolation")}</DescriptionListTerm>
-                            <DescriptionListDescription className="container-isolation">
-                                {_("Not isolated from the host by a user namespace")}
-                            </DescriptionListDescription>
-                        </DescriptionListGroup>}
-                    {!!running?.addresses.length &&
-                        <DescriptionListGroup>
-                            <DescriptionListTerm>{_("IP address")}</DescriptionListTerm>
-                            <DescriptionListDescription className="container-ip-address">
-                                <List isPlain>
-                                    {running.addresses.map(a => <ListItem key={a}>{a}</ListItem>)}
-                                </List>
-                            </DescriptionListDescription>
-                        </DescriptionListGroup>}
-                </DescriptionList>
-            </FlexItem>
-            <FlexItem>
-                <DescriptionList className='container-details-state'>
-                    {!!container.image?.created &&
-                        <DescriptionListGroup>
-                            <DescriptionListTerm>{_("Created")}</DescriptionListTerm>
-                            <DescriptionListDescription className="container-created">
-                                {distanceToNow(container.image.created / 1000)}
-                            </DescriptionListDescription>
-                        </DescriptionListGroup>}
-                    <DescriptionListGroup>
-                        <DescriptionListTerm>{_("State")}</DescriptionListTerm>
-                        <DescriptionListDescription>
-                            {running?.started
-                                ? cockpit.format(_("Up since $0"), distanceToNow(running.started / 1000))
-                                : failedRun(container) ? _("Exited, the last run failed") : stateLabel(stateOf(container))}
-                        </DescriptionListDescription>
-                    </DescriptionListGroup>
-                    {settings &&
-                        <DescriptionListGroup>
-                            <DescriptionListTerm>{_("Restart policy")}</DescriptionListTerm>
-                            <DescriptionListDescription className="container-restart-policy">
-                                {{ no: _("No"), "on-failure": _("On failure"), always: _("Always") }[settings.restart]}
-                            </DescriptionListDescription>
-                        </DescriptionListGroup>}
-                </DescriptionList>
-            </FlexItem>
-        </Flex>
+        <DescriptionList isAutoFit className='container-details-basic'>
+            <DescriptionListGroup>
+                <DescriptionListTerm>{_("State")}</DescriptionListTerm>
+                <DescriptionListDescription>
+                    {running?.started
+                        ? cockpit.format(_("Running, started $0"), distanceToNow(running.started / 1000))
+                        : failedRun(container) ? _("Off, the last run failed") : stateLabel(stateOf(container))}
+                </DescriptionListDescription>
+            </DescriptionListGroup>
+            {settings &&
+                <DescriptionListGroup>
+                    <DescriptionListTerm>{_("Network")}</DescriptionListTerm>
+                    <DescriptionListDescription className="container-network">
+                        {settings.network == "host"
+                            ? _("Shared with the host")
+                            : settings.bridge
+                                ? cockpit.format(_("Private, with a link to bridge $0"), settings.bridge)
+                                : _("Private, with a link to the host")}
+                        {" "}
+                        <Button variant="link" isInline id={"container-network-edit-" + container.name}
+                                isDisabled={!superuser.allowed}
+                                onClick={() => Dialogs.show(<ContainerNetworkModal container={container} settings={settings} />)}>
+                            {_("Edit")}
+                        </Button>
+                    </DescriptionListDescription>
+                </DescriptionListGroup>}
+            {!!running?.addresses.length &&
+                <DescriptionListGroup>
+                    <DescriptionListTerm>{_("IP address")}</DescriptionListTerm>
+                    <DescriptionListDescription className="container-ip-address">
+                        <List isPlain>
+                            {running.addresses.map(a => <ListItem key={a}>{a}</ListItem>)}
+                        </List>
+                    </DescriptionListDescription>
+                </DescriptionListGroup>}
+            {settings?.image &&
+                <DescriptionListGroup>
+                    <DescriptionListTerm>{_("Image")}</DescriptionListTerm>
+                    <DescriptionListDescription>{settings.image}</DescriptionListDescription>
+                </DescriptionListGroup>}
+            {settings &&
+                <DescriptionListGroup>
+                    <DescriptionListTerm>{_("Command")}</DescriptionListTerm>
+                    <DescriptionListDescription>
+                        {settings.command.length ? quoteWords(settings.command) : _("Boots its operating system")}
+                    </DescriptionListDescription>
+                </DescriptionListGroup>}
+            {settings &&
+                <DescriptionListGroup>
+                    <DescriptionListTerm>{_("Restart policy")}</DescriptionListTerm>
+                    <DescriptionListDescription className="container-restart-policy">
+                        {{ no: _("Never"), "on-failure": _("On failure"), always: _("Always") }[settings.restart]}
+                    </DescriptionListDescription>
+                </DescriptionListGroup>}
+            {!!container.image?.created &&
+                <DescriptionListGroup>
+                    <DescriptionListTerm>{_("Created")}</DescriptionListTerm>
+                    <DescriptionListDescription className="container-created">
+                        {distanceToNow(container.image.created / 1000)}
+                    </DescriptionListDescription>
+                </DescriptionListGroup>}
+            {settings && container.image?.type == "mstack" &&
+                <DescriptionListGroup>
+                    <DescriptionListTerm>{_("Isolation")}</DescriptionListTerm>
+                    <DescriptionListDescription className="container-isolation">
+                        {_("No user namespace: root in the container is root on the host")}
+                    </DescriptionListDescription>
+                </DescriptionListGroup>}
+            {unit &&
+                <DescriptionListGroup>
+                    <DescriptionListTerm>{_("systemd service")}</DescriptionListTerm>
+                    <DescriptionListDescription>
+                        <Button variant="link" isInline
+                                onClick={() => cockpit.jump(`/system/services#/${unit}${system ? "" : "?owner=user"}`)}>
+                            {cockpit.format(_("View $0"), unit)}
+                        </Button>
+                    </DescriptionListDescription>
+                </DescriptionListGroup>}
+        </DescriptionList>
     );
 };
 
@@ -295,7 +288,7 @@ const ContainerIntegration = ({ container }: { container: Machine }) => {
         return (
             <EmptyStatePanel title={container.connectionName == "system" && !containerState.store.readable
                 ? _("Administrative access is needed to see the settings of this container")
-                : _("This container was not created here, so its settings are not known")} />
+                : _("Settings are only known for containers created on this page")} />
         );
     }
 
@@ -370,7 +363,7 @@ const ContainerTerminal = ({ container, shell, inDialog = false }: { container: 
     if (shell && !up)
         return <EmptyStatePanel title={_("Container is not running")} />;
     if (shell && container.connectionName == "system" && !superuser.allowed)
-        return <EmptyStatePanel title={_("Administrative access is needed for a shell in this container")} />;
+        return <EmptyStatePanel title={_("Administrative access is needed to open the console")} />;
     if (!hasWebgl2())
         return <EmptyStatePanel title={_("Terminal not available")} paragraph={_("This browser does not support WebGL2.")} />;
 
@@ -418,7 +411,7 @@ function renderRow(container: Machine): ListingTableRowProps {
         <div className="container-block">
             <Flex alignItems={{ default: 'alignItemsCenter' }}>
                 <span className="container-name">{container.name}</span>
-                {hasUnit(container) && settings?.restart == "always" && <Badge className='ct-badge-service'>{_("service")}</Badge>}
+                {hasUnit(container) && settings?.restart == "always" && <Badge className='ct-badge-service'>{_("Autostart")}</Badge>}
             </Flex>
             <small>{container.guest?.description ?? settings?.image ?? running?.service}</small>
             <small>{settings?.command.length ? quoteWords(settings.command) : ""}</small>
@@ -454,6 +447,8 @@ function renderRow(container: Machine): ListingTableRowProps {
                             <Badge isRead className="ct-badge-container-unhealthy">{_("Failed")}</Badge>}
                         {canUpdate(container, containerState.store) && containerState.store.outdated.includes(container.name) &&
                             <Badge isRead className="ct-badge-container-outdated">{_("Update available")}</Badge>}
+                        {settings && !!running?.started && containerState.store.written[container.name] * 1e6 > running.started &&
+                            <Badge isRead className="ct-badge-container-restart">{_("Restart required")}</Badge>}
                     </LabelGroup>
                 ),
                 sortKey: String(STATES.indexOf(state)),
@@ -473,11 +468,13 @@ export const Containers = ({
     filter,
     onFilterChange,
     textFilter,
+    unread,
 }: {
     containers: Machine[],
     filter: string,
     onFilterChange: (value: string) => void,
     textFilter: string,
+    unread: boolean,
 }) => {
     const Dialogs = useDialogs();
 
@@ -502,9 +499,11 @@ export const Containers = ({
     if (!containerState.loaded)
         emptyCaption = _("Loading...");
     else if (textFilter.length > 0)
-        emptyCaption = _("No containers that match the current filter");
+        emptyCaption = _("No containers match the filter");
     else if (filter == "running")
         emptyCaption = _("No running containers");
+    else if (unread)
+        emptyCaption = _("Stopped system containers are not shown");
 
     const toolbar = (
         <Toolbar>
@@ -513,7 +512,8 @@ export const Containers = ({
                     {_("Show")}
                 </ToolbarItem>
                 <ToolbarItem>
-                    <FormSelect id="containers-containers-filter" value={filter} onChange={(_event, value) => onFilterChange(value)}>
+                    <FormSelect id="containers-containers-filter" aria-label={_("Show")}
+                                value={filter} onChange={(_event, value) => onFilterChange(value)}>
                         <FormSelectOption value='all' label={_("All")} />
                         <FormSelectOption value='running' label={_("Only running")} />
                     </FormSelect>

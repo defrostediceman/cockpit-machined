@@ -15,10 +15,10 @@ await steps(t, 'alp2', {
         await f.locator(K + '-shutdown-button[disabled]').waitFor({ timeout: 10000 });
         await f.locator(K + '-shutdown-button:not([disabled])').waitFor({ timeout: GUEST });
         await page.waitForTimeout(30000);
-        if (await f.getByText('failed to reboot').count()) throw new Error('it failed to reboot');
+        if (await f.getByText('could not be rebooted').count()) throw new Error('it could not be rebooted');
         await shot('alp-reboot');
     },
     'shut-down': async () => { await f.click(K + '-shutdown-button'); await f.click(K + '-off-confirm'); await f.locator(K + '-run:not([disabled])').waitFor({ timeout: GUEST }); await shot('alp-off') },
     // once the page has taken in that the machine is off
-    delete: async () => { await state(f, n, 'Shut off', 30000); await f.click(K + '-action-kebab'); await f.click(K + '-delete'); await f.click(K + '-delete-delete-confirm'); await f.locator('#import-existing-vm').waitFor({ timeout: 60000 }); await f.locator(K + '-state').waitFor({ state: 'detached', timeout: 30000 }) },
+    delete: async () => { await state(f, n, 'Off', 30000); await f.click(K + '-action-kebab'); await f.click(K + '-delete'); await f.click(K + '-delete-delete-confirm'); await f.locator('#import-existing-vm').waitFor({ timeout: 60000 }); await f.locator(K + '-state').waitFor({ state: 'detached', timeout: 30000 }) },
 });

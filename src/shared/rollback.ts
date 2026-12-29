@@ -257,8 +257,8 @@ export class RestoreError extends Error {
         super([
             errorMessage(failure),
             why ? cockpit.format(_("Restoring the previous state also failed: $0"), why) : _("Restoring the previous state also failed."),
-            cockpit.format(_("What was saved is kept on the host in $0."), kept),
-            _("The automatic undo is no longer active and will not be retried."),
+            cockpit.format(_("The previous state is saved on the host in $0."), kept),
+            _("There is no further automatic undo."),
         ].join(" "));
         this.name = "RestoreError";
         this.failure = failure;
@@ -295,7 +295,7 @@ async function changeWithRollback(rollback: Rollback, change: () => Promise<void
                             { ...root, environ: [`ROLLBACK_ID=${id}`] });
     } catch (ex) {
         if (exitStatus(ex) === BUSY)
-            throw new Error(_("An earlier change is still waiting to be confirmed or undone. Try again in 30 seconds."));
+            throw new Error(_("An earlier change is not finished yet. Try again in 30 seconds."));
         const status = exitStatus(ex);
         const saveError = typeof status == "number" && status >= 80 ? rollback.saveErrors?.[status] : undefined;
         throw saveError ? new Error(saveError) : ex;
@@ -336,7 +336,7 @@ async function changeWithRollback(rollback: Rollback, change: () => Promise<void
             if (exitStatus(ex) === RESTORE_FAILED)
                 throw restoreFailed(ex);
             if (exitStatus(ex) === UNKNOWN)
-                throw new Error(_("The host no longer has a record of this change. Check that the settings are correct."));
+                throw new Error(_("The host has no record of this change. Check the settings."));
             logDebug("host not reached", ex);
             if (Date.now() > deadline)
                 throw cut();

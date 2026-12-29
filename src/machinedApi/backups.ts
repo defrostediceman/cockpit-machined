@@ -110,32 +110,32 @@ export const guestName = (guest: string) => guest.replace(/^(vm|ct|podman)-/, ""
 
 export function problemText({ code, detail }: Problem, name: string = ""): string {
     const texts: Record<string, string> = {
-        NO_RESTIC: _("restic is not installed on this host."),
+        NO_RESTIC: _("restic is not installed on the host."),
         NOT_SET_UP: _("Backups are not set up."),
-        RUNNING: _("A backup is running already."),
+        RUNNING: _("A backup is already running."),
         SETTINGS: _("The settings are not valid."),
-        MISSING: _("There are no backups at this place. Is the disk connected, or the share mounted?"),
-        OTHER: _("The backups at this place are not the ones that were set up."),
-        PASSWORD: _("The password does not open the backups."),
+        MISSING: _("No backup repository was found. Check that the disk is connected or the share is mounted."),
+        OTHER: _("This is a different backup repository from the one that was set up."),
+        PASSWORD: _("The backup password is not correct."),
         LOCKED: _("Another program is using the backups. Try again later."),
-        RESTORING: _("Another backup is being restored. Try again when that is done."),
-        CLOCK: cockpit.format(_("Old backups of $0 were not deleted, as some have a date in the future. Check the clock of this host and delete those backups."), guestName(detail ?? "")),
-        OTHER_UNIT: cockpit.format(_("$0 was started by other software, which has to back it up."), name),
-        OTHER_IMAGE: cockpit.format(_("$0 does not start from its own image, so its backup would be of the wrong disk."), name),
-        BUSY: cockpit.format(_("A snapshot of $0 was being made. It is backed up again next time."), name),
-        RESTART_NEEDED: cockpit.format(_("Shut $0 down and start it once. After that it can be backed up while it runs."), name),
-        SANDBOX: cockpit.format(_("Settings of its unit, such as ProtectSystem=, keep $0 from being backed up while it runs. Shut it down to back it up."), name),
-        LOCAL_SPACE: cockpit.format(_("This host has too little free space to back up $0 while it runs."), name),
-        CHANGED: cockpit.format(_("$0 was started, stopped or changed during its backup, twice in a row."), name),
-        INCOMPLETE: _("Not everything could be read."),
-        FORMAT: _("This backup was made by another version, or is damaged."),
-        EXISTS: cockpit.format(_("A virtual machine or disks with the name $0 already exist."), name),
-        AUTOSTART: cockpit.format(_("$0 was restored, but could not be set to start at boot. Turn that on for the virtual machine itself."), name),
-        RESTORE_SPACE: _("This host has too little free space for this backup."),
-        PAUSED: cockpit.format(_("$0 is still paused. Restart it, or resume it with podman unpause."), guestName(detail ?? "")),
-        LINK: cockpit.format(_("$0 or a directory above it is a link on this host."), detail),
-        THERE: cockpit.format(_("$0 is there already. Move it away first."), detail),
-        USER: cockpit.format(_("The user $0 is missing on this host, or has another ID."), detail),
+        RESTORING: _("Another restore is running. Try again when it has finished."),
+        CLOCK: cockpit.format(_("Old backups of $0 were not deleted because some have a date in the future. Check the clock of the host, then delete the backups with a future date."), guestName(detail ?? "")),
+        OTHER_UNIT: cockpit.format(_("$0 was started by other software and cannot be backed up here."), name),
+        OTHER_IMAGE: cockpit.format(_("$0 cannot be backed up because it does not start from its own image."), name),
+        BUSY: cockpit.format(_("$0 was not backed up because a snapshot was in progress. Try again later."), name),
+        RESTART_NEEDED: cockpit.format(_("Power off $0 and start it again. It can then be backed up while it runs."), name),
+        SANDBOX: cockpit.format(_("Unit settings such as ProtectSystem= prevent a backup of $0 while it runs. Power it off to back it up."), name),
+        LOCAL_SPACE: cockpit.format(_("The host has too little free space to back up $0 while it runs."), name),
+        CHANGED: cockpit.format(_("$0 was started, stopped or changed during the backup. The second attempt also failed."), name),
+        INCOMPLETE: _("Some data could not be read."),
+        FORMAT: _("The backup is damaged or was made by an unsupported version."),
+        EXISTS: cockpit.format(_("A VM or disks with the name $0 already exist."), name),
+        AUTOSTART: cockpit.format(_("$0 was restored, but autostart could not be turned on. Turn it on in the settings of the VM."), name),
+        RESTORE_SPACE: _("The host has too little free space for this backup."),
+        PAUSED: cockpit.format(_("$0 is still paused. Restart it or run podman unpause."), guestName(detail ?? "")),
+        LINK: cockpit.format(_("$0 or a directory above it is a symbolic link on the host."), detail),
+        THERE: cockpit.format(_("$0 already exists. Move or rename it first."), detail),
+        USER: cockpit.format(_("The user $0 does not exist on the host or has a different ID."), detail),
     };
     // what restic, QEMU or podman says is in English, as in all programs
     return texts[code] ?? detail;
@@ -201,19 +201,19 @@ export const newPassword = (): string =>
 
 /* What to keep elsewhere: with it the backups can be read without this host */
 export const recoverySheet = (settings: Settings, password: string): string => [
-    "Backups of the virtual machines and containers of " + settings.host,
+    "Backups of the VMs and containers of " + settings.host,
     "",
     "Address:  " + settings.repository,
     "Password: " + password,
     "",
-    "They were made with restic, https://restic.net. To list them, and to get the files of one:",
+    "These backups were made with restic (https://restic.net). To list them and restore the files of one:",
     "",
     `    restic -r '${settings.repository.replaceAll("'", "'\\''")}' snapshots`,
     `    restic -r '${settings.repository.replaceAll("'", "'\\''")}' restore ID --target DIRECTORY --sparse`,
     "",
 ].join("\n");
 
-export type Health = "never" | "running" | "problem" | "failed" | "overdue" | "some" | "good";
+export type Health = "never" | "running" | "stopped" | "problem" | "failed" | "overdue" | "some" | "good";
 
 /* The one thing to say about all of them, worst first */
 export function backupHealth({ running, state, overdue, config, guests }: Status): Health {
@@ -226,7 +226,7 @@ export function backupHealth({ running, state, overdue, config, guests }: Status
     if (overdue)
         return "overdue";
     if (!state.ended)
-        return "never";
+        return state.started ? "stopped" : "never";
     return guests.every(guest => config?.exclude.includes(guest) || state.guests?.[guest]?.good) ? "good" : "some";
 }
 
@@ -359,16 +359,16 @@ export function restoredConfig(name: string, backup: BackupDetails, host: Host, 
     const note = (text: string, items: string[]) => items.length > 0 ? [cockpit.format(text, items.join(", "))] : [];
     const leftOut = [
         ...note(_("Not in this backup: $0"), backup.leftOut),
-        ...note(_("Network interfaces on bridges that virtual machines cannot join on this host: $0"), [...missing]),
-        ...note(_("MAC addresses, which are replaced with new ones: $0"), replaced),
-        ...note(_("Shared directories that this host does not have or cannot share: $0"), notShared),
-        ...note(_("USB devices, which you can add again on its page: $0"), parseUsb(backup.config["50-cockpit.conf"] ?? null).map(usb => usb.id)),
-        ...note(_("Start after virtual machines that are not on this host: $0"), after.filter(vm => !host.before.has(vm))),
-        ...note(_("Start after virtual machines that already start after this one: $0"),
+        ...note(_("Network interfaces on bridges that VMs cannot use on the host: $0"), [...missing]),
+        ...note(_("MAC addresses, replaced with new ones: $0"), replaced),
+        ...note(_("Shared directories that are missing or cannot be shared: $0"), notShared),
+        ...note(_("USB devices, to be added again on the page of the VM: $0"), parseUsb(backup.config["50-cockpit.conf"] ?? null).map(usb => usb.id)),
+        ...note(_("Start order after VMs that are not on the host: $0"), after.filter(vm => !host.before.has(vm))),
+        ...note(_("Start order after VMs that already start after this one: $0"),
                 after.filter(vm => host.before.get(vm)?.has(name))),
-        ...note(_("Settings of its unit that Cockpit did not write: $0"),
+        ...note(_("Unit settings not created by Cockpit: $0"),
                 Object.keys(backup.config).filter(file => !/^(50-cockpit\.conf|cockpit-authorized-keys|50-cockpit-vm-.*\.network)$/.test(file))),
-        ...note(_("Options of systemd-vmspawn that Cockpit does not set: $0"), backup.argv.slice(1).filter(arg => !KNOWN_OPTIONS.test(arg))),
+        ...note(_("systemd-vmspawn options not set by Cockpit: $0"), backup.argv.slice(1).filter(arg => !KNOWN_OPTIONS.test(arg))),
     ];
     return { config, disks, shares, leftOut };
 }
@@ -387,7 +387,7 @@ export const restoreContainer = (id: string) => runRestore(id, id);
  */
 export async function restoreBackup(backup: Backup, { config, disks, shares }: RestorePlan, name: string, autostart: boolean): Promise<void> {
     if (!validMachineName(name))
-        throw new Error(cockpit.format(_("$0 is not a valid name"), name));
+        throw new Error(cockpit.format(_("$0 is not a valid name."), name));
     const done = await vmConfigureAhead(name, config);
     try {
         for (const path of disks)

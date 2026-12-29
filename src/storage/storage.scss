@@ -15,3 +15,14 @@
 .storage-subtle {
     color: var(--pf-t--global--text--color--subtle);
 }
+
+// the longest columns, before the table gets wider than its card
+@container pf-v6-contain-table (min-width: 48rem) and (max-width: calc(62rem - 1px)) {
+    .storage-usage {
+        min-inline-size: 6rem;
+    }
+
+    #storage-list .pf-v6-c-label__text {
+        max-inline-size: 14ch;
+    }
+}

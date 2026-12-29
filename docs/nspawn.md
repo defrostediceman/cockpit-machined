@@ -16,8 +16,8 @@ writable layer. Containers from other images get a full copy.
 
 ## What it does
 
-- Pulls OCI images from a registry, and OS tarballs from a URL. Pulls keep
-  running if the page is closed.
+- Downloads OCI images from a registry, and OS tarballs from a URL. Downloads
+  keep running if the page is closed.
 - Creates containers with the cockpit-podman dialog: command, memory limit,
   CPU weight, restart policy, port mapping, volumes and environment. The image
   can be one that is here already, or an address to download it from first.
@@ -33,30 +33,31 @@ writable layer. Containers from other images get a full copy.
   and something has to hand out addresses: the DHCP server of the bridge's
   network, or the host's own `systemd-networkd` for a private link to the host.
 - Gives such a container a fixed address on a bridge instead, with a gateway and
-  DNS servers, when it is created or with **edit** next to its network. Nothing
+  DNS servers, when it is created or with **Edit** next to its network. Nothing
   checks that the address is free: choose one that DHCP does not hand out.
 - Starts, stops, restarts, renames and deletes containers. A program gets the
   stop signal of its image, or `SIGTERM`, and ten seconds to end. Containers
   that an earlier version made from an image without a stop signal are ended at
   once: add `KillSignal=SIGTERM` below `[Exec]` in
   `/etc/systemd/nspawn/NAME.nspawn`, or create them again.
-- Changes the network of a container, from its next start: a private link to
-  the host, a link to a bridge of the host, or the host's own network. Only
-  `[Network]` of its `.nspawn` file changes. Published ports stay on a
-  private network and go with the host's. A container and a VM on the same
-  bridge, such as one with a physical interface as its port, share that
+- Changes the network of a container: a private link to the host, a link to a
+  bridge of the host, or the host's own network. A running container gets it when
+  it is restarted: the page offers that after saving, and shows "Restart
+  required" until then. Only `[Network]` of its `.nspawn` file changes. Published
+  ports stay on a private network and go with the host's. A container and a VM on
+  the same bridge, such as one with a physical interface as its port, share that
   network.
-- Updates a container after its image was pulled again, and goes back to the
+- Updates a container after its image was downloaded again, and goes back to the
   version from before. See [Updates](#updates).
 - Shows CPU and memory, settings, the journal and a shell. The shell is on the
   Console tab of a container and in its menu, as **Open console**. On a touch
   screen it has the same row of keys as the consoles of VMs.
-- Pulls an image again from its source, and prunes images with no
+- Downloads an image again from its source, and deletes images with no
   containers.
 
 ## Updates
 
-Pull an image again on the Images card to get its latest version. Containers
+Download an image again on the Images card to get its latest version. Containers
 that were made from it then show "Update available". This is for containers from
 OCI images; other containers are full copies and are updated from the inside.
 

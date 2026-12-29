@@ -25,8 +25,8 @@ const KEEP = 200;
 type Row = Exclude<Logged, { busy: number }>;
 
 const columnsOf = (row: Row) => "missed" in row
-    ? ["", "", "", _("More packets than are listed"), ""]
-    : [row.links.join(" \u2192 "), row.from ?? "", row.to ?? "", row.what, row.prefix || cockpit.format(_("group $0"), row.group)];
+    ? ["", "", "", _("Some packets are not listed"), ""]
+    : [row.links.join(" \u2192 "), row.from ?? "", row.to ?? "", row.what, row.prefix || cockpit.format(_("Group $0"), row.group)];
 
 export const LoggedCard = ({ tables }: { tables: FirewallTable[] }) => {
     const [rows, setRows] = useState<Row[]>([]);
@@ -67,11 +67,12 @@ export const LoggedCard = ({ tables }: { tables: FirewallTable[] }) => {
                 <Stack hasGutter>
                     {error && <Alert variant="warning" isInline title={_("Logged packets cannot be read")}>{error}</Alert>}
                     {busy.length > 0 &&
-                        <Alert id="firewall-logged-busy" variant="info" isInline
-                               title={cockpit.format(_("Another program, or this page in another window, reads NFLOG group $0. Its packets are not listed here."), busy.join(", "))} />}
+                        <Alert id="firewall-logged-busy" variant="info" isInline title={_("Some packets are not listed")}>
+                            {cockpit.format(_("Another program or window reads the packets of NFLOG group $0."), busy.join(", "))}
+                        </Alert>}
                     <ListingTable variant="compact" aria-label={_("Logged packets")}
                                   emptyCaption={groups ? _("No packets yet") : _("No rule logs packets. Edit a rule or the policy of a chain to log them.")}
-                                  columns={[_("Time"), _("Interface"), _("From"), _("To"), _("What"), _("Rule")]}
+                                  columns={[_("Time"), _("Interface"), _("From"), _("To"), _("Traffic"), _("Rule")]}
                                   rows={rows.map(row => ({
                                       columns: [timeformat.timeSeconds(row.time * 1000), ...columnsOf(row)],
                                   }))} />

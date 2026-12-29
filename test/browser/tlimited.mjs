@@ -31,15 +31,17 @@ await steps(t, 'limited', {
         await limited();
         const f = await open('machined');
         // virtual machines of the user's own are allowed, those of the system not
-        await f.getByText('Administrative access is needed to manage the virtual machines of the system').waitFor({ timeout: 20000 });
+        await f.getByText('Administrative access is needed to manage system VMs').waitFor({ timeout: 20000 });
         await f.locator('#virtual-machines-listing').waitFor({ timeout: 20000 });
         await shot('limited-vms');
         return (await f.locator('#app').innerText()).slice(0, 400);
     },
     containers: async () => {
         const f = await open('machined/containers');
-        await f.getByText('Administrative access is needed to see the images and the stopped containers of the system')
+        await f.getByText('Administrative access is needed to see system images and stopped containers')
                 .waitFor({ timeout: 20000 });
+        // not that there are none
+        await f.getByText('System images are not shown').waitFor({ timeout: 5000 });
         await shot('limited-containers');
         return (await f.locator('#app').innerText()).slice(0, 400);
     },
@@ -71,9 +73,10 @@ await steps(t, 'limited', {
         await shot('limited-units');
         return (await f.locator('#app').innerText()).slice(0, 400);
     },
-    // the same as with it: what is on a disk comes from udev
+    // the same as with it, but for the health: what is on a disk comes from udev
     storage: async () => {
         const f = await open('storage');
+        await f.locator('#storage-limited').waitFor({ timeout: 20000 });
         const row = f.locator('#storage-list tr', { hasText: '/sysroot' }).first();
         await row.locator('[data-label="File system"]', { hasText: /\w/ }).waitFor({ timeout: 20000 });
         await row.locator('[data-label="Used"]', { hasText: /\d+%/ }).waitFor({ timeout: 5000 });

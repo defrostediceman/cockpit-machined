@@ -7,7 +7,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import cockpit from 'cockpit';
 
-import { Alert, AlertActionLink } from "@patternfly/react-core/dist/esm/components/Alert";
+import { Alert, AlertActionCloseButton, AlertActionLink } from "@patternfly/react-core/dist/esm/components/Alert";
 import { Button } from "@patternfly/react-core/dist/esm/components/Button";
 import { Card, CardBody, CardHeader, CardTitle } from "@patternfly/react-core/dist/esm/components/Card";
 import {
@@ -15,6 +15,7 @@ import {
 } from "@patternfly/react-core/dist/esm/components/DescriptionList";
 import { Label } from "@patternfly/react-core/dist/esm/components/Label";
 import { Page, PageSection } from "@patternfly/react-core/dist/esm/components/Page";
+import { Flex } from "@patternfly/react-core/dist/esm/layouts/Flex";
 import { Stack } from "@patternfly/react-core/dist/esm/layouts/Stack";
 import { PlusCircleIcon } from "@patternfly/react-icons";
 
@@ -30,7 +31,7 @@ import {
     type Backup, type Result, type Settings, type Status,
     DAYS, backupHealth, guestName, isVm, listBackups, problemText, readStatus, startBackup, stopBackup,
 } from '../machinedApi/backups';
-import { ContainerLabel, DeleteBackupDialog, RestoreContainerDialog, RestoreDialog, SettingsDialog, TurnOffDialog, bytes, dayNames } from './dialogs';
+import { type Message, ContainerLabel, DeleteBackupDialog, RestoreContainerDialog, RestoreDialog, SettingsDialog, TurnOffDialog, bytes, dayNames } from './dialogs';
 import { NotificationsCard } from './notifications';
 
 const _ = cockpit.gettext;
@@ -62,10 +63,14 @@ function useBackups() {
     return { status, backups, problem, listProblem, reload: () => { refresh(); if (repository) list(); } };
 }
 
-const HealthAlert = ({ status, onRun }: { status: Status, onRun: () => void }) => {
+const HealthAlert = ({ status, isStopping, onRun, onStop }: {
+    status: Status, isStopping: boolean, onRun: (guests: string[]) => void, onStop: () => void,
+}) => {
     const { state, progress } = status;
     const failed = Object.entries(state.guests ?? {}).filter(([, result]) => result.code);
-    const again = <AlertActionLink id="backups-again" onClick={onRun}>{_("Try again")}</AlertActionLink>;
+    // those that were deleted or excluded since cannot be tried again; none stands for all
+    const included = failed.map(([guest]) => guest).filter(guest => status.guests.includes(guest) && !status.config?.exclude.includes(guest));
+    const again = <AlertActionLink id="backups-again" onClick={() => onRun([])}>{_("Try again")}</AlertActionLink>;
     switch (backupHealth(status)) {
     case "running": {
         const isWaiting = (progress?.still ?? 0) >= 60;
@@ -74,8 +79,8 @@ const HealthAlert = ({ status, onRun }: { status: Status, onRun: () => void }) =
                    title={progress?.guest
                        ? cockpit.format(_("Backing up $0 ($1 of $2): $3%"), guestName(progress.guest), progress.index, progress.count, Math.round(progress.percent! * 100))
                        : _("Backing up")}
-                   actionLinks={<AlertActionLink id="backups-stop" onClick={() => stopBackup()}>{_("Stop")}</AlertActionLink>}>
-                {isWaiting && cockpit.format(_("Waiting: the last progress was $0. The disk or server with the backups may not answer. The backup goes on when it does."),
+                   actionLinks={<AlertActionLink id="backups-stop" isDisabled={isStopping} onClick={onStop}>{_("Stop")}</AlertActionLink>}>
+                {isWaiting && cockpit.format(_("The last progress was $0. The backup disk or server may not be responding. The backup continues when it responds."),
                                              timeformat.distanceToNow(Date.now() - progress!.still! * 1000))}
             </Alert>
         );
@@ -84,21 +89,28 @@ const HealthAlert = ({ status, onRun }: { status: Status, onRun: () => void }) =
         return <Alert id="backups-health" isInline variant="danger" title={_("The last backup failed")} actionLinks={again}>{problemText(state.problem!)}</Alert>;
     case "failed":
         return (
-            <Alert id="backups-health" isInline variant="danger" actionLinks={again}
+            <Alert id="backups-health" isInline variant="danger"
+                   actionLinks={<>
+                       <AlertActionLink id="backups-again" onClick={() => onRun(included)}>{_("Try again")}</AlertActionLink>
+                       {failed.some(([, result]) => result.code == "RESTART_NEEDED") &&
+                           <AlertActionLink onClick={() => cockpit.jump("/machined")}>{_("Open Virtual machines")}</AlertActionLink>}
+                   </>}
                    title={cockpit.format(cockpit.ngettext("$0 backup failed", "$0 backups failed", failed.length), failed.length)}>
                 {failed.map(([guest, result]) => <div key={guest}>{guestName(guest)}: {problemText(result as { code: string, detail: string }, guestName(guest))}</div>)}
             </Alert>
         );
     case "overdue":
-        return <Alert id="backups-health" isInline variant="warning" title={_("The last scheduled backup was not made")} actionLinks={again} />;
+        return <Alert id="backups-health" isInline variant="warning" title={_("The last scheduled backup did not complete")} actionLinks={again} />;
+    case "stopped":
+        return <Alert id="backups-health" isInline variant="warning" title={_("The last backup was stopped before it finished")} actionLinks={again} />;
     case "never":
         return <Alert id="backups-health" isInline variant="info" title={_("No backup has been made yet")} />;
     case "some":
-        return <Alert id="backups-health" isInline variant="info" title={_("Not all virtual machines and containers have a backup yet")} />;
+        return <Alert id="backups-health" isInline variant="info" title={_("Not all VMs and containers have a backup")} />;
     case "good": {
         const oldest = Math.min(state.ended!, ...Object.values(state.guests ?? {}).map(result => result.good!));
         const partial = Object.entries(state.guests ?? {}).filter(([, result]) => result.leftOut?.length);
-        const title = status.config?.containers ? _("All virtual machines and containers were backed up $0") : _("All virtual machines were backed up $0");
+        const title = status.config?.containers ? _("All VMs and containers were backed up $0") : _("All VMs were backed up $0");
         return (
             <Alert id="backups-health" isInline variant="success" title={cockpit.format(title, timeformat.distanceToNow(oldest * 1000))}>
                 {partial.map(([guest, result]) =>
@@ -111,19 +123,21 @@ const HealthAlert = ({ status, onRun }: { status: Status, onRun: () => void }) =
 
 const scheduleText = ({ schedule }: Settings) =>
     !schedule
-        ? _("On request only")
+        ? _("Manual backups only")
         : schedule.days.length == DAYS.length
             ? cockpit.format(_("Every day at $0"), schedule.time)
             : cockpit.format(_("$0 at $1"), schedule.days.map(day => dayNames()[day]).join(", "), schedule.time);
 
 const howTexts = (): Record<Backup["how"], string> => ({
-    off: _("Shut off"), running: _("While running"), paused: _("Paused"), live: _("While running, files from different moments"),
+    off: _("Off"), running: _("Running"), paused: _("Paused"), live: _("Running, files copied at different times"),
 });
 
-const GuestBackups = ({ backups, guests, onDone }: { backups: Backup[], guests: string[], onDone: () => void }) => {
+const GuestBackups = ({ backups, guests, emptyCaption, onDone, onRestored }: {
+    backups: Backup[], guests: string[], emptyCaption: string, onDone: () => void, onRestored: (message: Message) => void,
+}) => {
     const Dialogs = useDialogs();
     return (
-        <ListingTable variant="compact" aria-label={_("Backups")} emptyCaption={_("No backups")}
+        <ListingTable variant="compact" aria-label={_("Backups")} emptyCaption={emptyCaption}
                       columns={[_("Created"), _("State"), _("Size"), { title: "", props: { "aria-label": _("Actions") } }]}
                       rows={backups.map(backup => ({
                           columns: [
@@ -134,12 +148,12 @@ const GuestBackups = ({ backups, guests, onDone }: { backups: Backup[], guests: 
                                   title: <>
                                       <Button className="backups-restore-button" variant="secondary" size="sm"
                                               onClick={() => Dialogs.show(isVm(backup.guest)
-                                                  ? <RestoreDialog backup={backup} guests={guests} onDone={onDone} />
-                                                  : <RestoreContainerDialog backup={backup} onDone={onDone} />)}>{_("Restore")}</Button>
-                                      {" "}
-                                      <Button className="backups-delete-button" variant="secondary" size="sm"
+                                                  ? <RestoreDialog {...{ backup, guests, onDone, onRestored }} />
+                                                  : <RestoreContainerDialog {...{ backup, onDone, onRestored }} />)}>{_("Restore")}</Button>
+                                      <Button className="backups-delete-button" variant="secondary" size="sm" isDanger
                                               onClick={() => Dialogs.show(<DeleteBackupDialog backup={backup} onDone={onDone} />)}>{_("Delete")}</Button>
-                                  </>
+                                  </>,
+                                  props: { className: "pf-v6-c-table__action" },
                               },
                           ],
                           props: { key: backup.id },
@@ -149,25 +163,33 @@ const GuestBackups = ({ backups, guests, onDone }: { backups: Backup[], guests: 
 
 const ResultLabel = ({ guest, result, excluded }: { guest: string, result: Result | undefined, excluded: boolean }) => {
     if (excluded)
-        return <Label color="grey">{_("Left out")}</Label>;
+        return <Label color="grey">{_("Excluded")}</Label>;
     if (!result)
         return null;
     if (result.code)
         return <Label color="red">{_("Failed")}</Label>;
     return result.leftOut?.length
-        ? <Label color="orange">{isVm(guest) ? _("Without some disks") : _("Without some files")}</Label>
-        : <Label color="green">{_("Good")}</Label>;
+        ? <Label color="orange">{isVm(guest) ? _("Some disks not included") : _("Some files not included")}</Label>
+        : <Label color="green">{_("Successful")}</Label>;
 };
 
 const BackupsPage = ({ status, settings, backups, problem, listProblem, host, reload }: {
     status: Status, settings: Settings, backups: Backup[] | null, problem: string | null, listProblem: string | null, host: string, reload: () => void,
 }) => {
     const Dialogs = useDialogs();
-    const [failure, setFailure] = useState<string | null>(null);
+    const [failure, setFailure] = useState<Message | null>(null);
+    const [restored, setRestored] = useState<Message | null>(null);
+    const [isStopping, setStopping] = useState(false);
     const start = (guests: string[]) => {
         setFailure(null);
-        startBackup(guests).catch(ex => setFailure(errorMessage(ex)))
+        startBackup(guests).catch(ex => setFailure({ title: _("The backup could not be started"), detail: errorMessage(ex) }))
                 .finally(reload);
+    };
+    const stop = () => {
+        setFailure(null);
+        setStopping(true);
+        stopBackup().catch(ex => setFailure({ title: _("The backup could not be stopped"), detail: errorMessage(ex) }))
+                .finally(() => { setStopping(false); reload() });
     };
 
     // those of this host, then what only the backups know
@@ -186,13 +208,13 @@ const BackupsPage = ({ status, settings, backups, problem, listProblem, host, re
         return {
             columns: [
                 {
-                    title: <>
-                        {seen?.name ?? guestName(guest)}{" "}
-                        <ContainerLabel guest={guest} user={seen?.user} />{" "}
+                    title: <Flex gap={{ default: 'gapSm' }}>
+                        {seen?.name ?? guestName(guest)}
+                        <ContainerLabel guest={guest} user={seen?.user} />
                         {!isOurs
                             ? <Label color="grey">{cockpit.format(_("On $0"), from)}</Label>
-                            : !isThere && (isVm(guest) || settings.containers) && <Label color="grey">{_("No longer on this host")}</Label>}
-                    </>,
+                            : !isThere && (isVm(guest) || settings.containers) && <Label color="grey">{_("No longer on the host")}</Label>}
+                    </Flex>,
                     header: true
                 },
                 { title: found[0] ? timeformat.dateTime(found[0].time) : backups ? _("Never") : "" },
@@ -201,10 +223,12 @@ const BackupsPage = ({ status, settings, backups, problem, listProblem, host, re
                 {
                     title: isThere &&
                         <Button className="backups-run-button" variant="secondary" size="sm" isDisabled={status.running || settings.exclude.includes(guest)}
-                                onClick={() => start([guest])}>{_("Back up")}</Button>
+                                onClick={() => start([guest])}>{_("Back up")}</Button>,
+                    props: { className: "pf-v6-c-table__action" },
                 },
             ],
-            expandedContent: <GuestBackups backups={found} guests={status.guests} onDone={reload} />,
+            expandedContent: <GuestBackups backups={found} guests={status.guests} onDone={reload} onRestored={setRestored}
+                                           emptyCaption={backups ? _("No backups") : listProblem ? _("The backups could not be listed") : _("Loading...")} />,
             props: { key, ...({ "data-row-name": guestName(guest) } as object) },
         };
     });
@@ -215,26 +239,31 @@ const BackupsPage = ({ status, settings, backups, problem, listProblem, host, re
         <Page id="backups" className="pf-m-no-sidebar">
             <PageSection hasBodyWrapper={false}>
                 <Stack hasGutter>
-                    {problem && <Alert isInline variant="danger" title={_("The state of the backups could not be read. The information shown may be out of date.")}>{problem}</Alert>}
-                    {failure && <Alert isInline variant="danger" title={_("The backup could not be started")}>{failure}</Alert>}
-                    <HealthAlert status={status} onRun={() => start([])} />
+                    {problem && <Alert isInline variant="danger" title={_("The backup state could not be refreshed and may be out of date")}>{problem}</Alert>}
+                    {failure && <Alert isInline variant="danger" title={failure.title}>{failure.detail}</Alert>}
+                    {restored &&
+                        <Alert id="backups-restored" isInline variant="success" title={restored.title}
+                               actionClose={<AlertActionCloseButton onClose={() => setRestored(null)} />}>
+                            {restored.detail}
+                        </Alert>}
+                    <HealthAlert status={status} isStopping={isStopping} onRun={start} onStop={stop} />
                     {settings.sameDisk &&
-                        <Alert id="backups-same-disk" isInline variant="warning" title={_("The backups are on the same disk as the virtual machines and containers")}>
-                            {_("If that disk fails, the backups are lost as well.")}
+                        <Alert id="backups-same-disk" isInline variant="warning" title={_("Backups are on the same disk as the VMs and containers")}>
+                            {_("If the disk fails, the backups are also lost.")}
                         </Alert>}
                     {settings.containers === undefined &&
                         <Alert id="backups-no-containers" isInline variant="info" title={_("Containers are not backed up")}
-                               actionLinks={<AlertActionLink id="backups-add-containers" onClick={change}>{_("Settings")}</AlertActionLink>} />}
+                               actionLinks={<AlertActionLink id="backups-add-containers" onClick={change}>{_("Edit settings")}</AlertActionLink>} />}
                     <Card id="backups-list" className="ct-card">
                         <CardHeader actions={{
                             actions: <>
                                 <Button id="backups-run" variant="primary" isDisabled={status.running} onClick={() => start([])}>{_("Back up now")}</Button>
-                                <Button id="backups-change" variant="secondary" onClick={change}>{_("Settings")}</Button>
+                                <Button id="backups-change" variant="secondary" onClick={change}>{_("Edit settings")}</Button>
                                 <Button id="backups-turn-off" variant="secondary"
                                         onClick={() => Dialogs.show(<TurnOffDialog settings={settings} onDone={reload} />)}>{_("Turn off")}</Button>
                             </>
                         }}>
-                            <CardTitle component="h2">{_("Backups")}</CardTitle>
+                            <CardTitle component="h1">{_("Backups")}</CardTitle>
                         </CardHeader>
                         <CardBody>
                             <DescriptionList isHorizontal>
@@ -248,8 +277,8 @@ const BackupsPage = ({ status, settings, backups, problem, listProblem, host, re
                                 </DescriptionListGroup>
                             </DescriptionList>
                             {listProblem && <Alert isInline variant="warning" title={_("The backups could not be listed")}>{listProblem}</Alert>}
-                            <ListingTable variant="compact" aria-label={_("Virtual machines and containers")} emptyCaption={_("No virtual machines or containers")}
-                                          columns={[_("Name"), _("Last backup"), _("Result"), _("Added"), { title: "", props: { "aria-label": _("Actions") } }]}
+                            <ListingTable variant="compact" aria-label={_("VMs and containers")} emptyCaption={_("No VMs or containers")}
+                                          columns={[_("Name"), _("Last backup"), _("Result"), _("New data"), { title: "", props: { "aria-label": _("Actions") } }]}
                                           rows={rows} />
                         </CardBody>
                     </Card>
@@ -264,7 +293,7 @@ const SetUp = ({ status, host, reload }: { status: Status, host: string, reload:
     const Dialogs = useDialogs();
     return (
         <EmptyStatePanel icon={PlusCircleIcon} title={_("Backups are not set up")}
-                         paragraph={_("Back up the virtual machines and containers of this host, encrypted, to another disk or server.")}
+                         paragraph={_("Create encrypted backups of VMs and containers on another disk or server.")}
                          action={_("Set up backups")}
                          onAction={() => Dialogs.show(<SettingsDialog status={status} host={host} onDone={reload} />)} />
     );
@@ -286,11 +315,11 @@ export const BackupsApp = () => {
             <Page className="pf-m-no-sidebar">
                 <PageSection hasBodyWrapper={false}>
                     {superuser.allowed === false
-                        ? <EmptyStatePanel title={_("Administrative access is required for backups")} />
+                        ? <EmptyStatePanel title={_("Administrative access is needed for backups")} />
                         : !status
-                            ? problem ? <EmptyStatePanel title={_("The state of the backups could not be read")} paragraph={problem} /> : <EmptyStatePanel title={_("Loading...")} loading />
+                            ? problem ? <EmptyStatePanel title={_("The backup state could not be read")} paragraph={problem} /> : <EmptyStatePanel title={_("Loading...")} loading />
                             : !status.restic
-                                ? <EmptyStatePanel title={_("restic is not installed")} paragraph={_("Install the package, or add it to the image of this host.")} />
+                                ? <EmptyStatePanel title={_("restic is not installed")} paragraph={_("Install the restic package or add it to the system image.")} />
                                 : <SetUp {...{ status, host, reload }} />}
                     {status && <NotificationsCard />}
                 </PageSection>

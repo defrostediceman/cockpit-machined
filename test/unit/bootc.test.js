@@ -159,7 +159,7 @@ describe("checking for updates", () => {
     });
 
     test("needs an image", async () => {
-        await assert.rejects(check("", { booted: { image: null } }), /does not follow an image/);
+        await assert.rejects(check("", { booted: { image: null } }), /cannot be checked for updates/);
         assert.equal(stub.spawns.length, 0);
     });
 });

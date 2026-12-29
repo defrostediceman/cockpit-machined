@@ -7,10 +7,10 @@ const V = '#machine-cmtest-vm-system'; const C = '#machine-cmtest-ct-system';
 const state = (m, s, t = 90000) => f.locator(m + '-state', { hasText: s }).waitFor({ timeout: t });
 const kebab = async (m, i) => { await f.click(m + '-action-kebab'); await f.click(m + '-' + i) };
 await steps(t, 't4', {
-    'off-list': async () => { await state(V, 'Shut off'); await state(C, 'Shut off') },
+    'off-list': async () => { await state(V, 'Off'); await state(C, 'Off') },
     'run-vm': async () => { await f.click(V + '-run'); await state(V, 'Running'); await f.locator(V + '-shutdown-button:not([disabled])').waitFor({ timeout: 120000 }) },
     'run-ct': async () => { await f.click(C + '-run'); await state(C, 'Running'); await shot('list') },
-    filter: async () => { await f.fill('#text-search', 'zzz'); await f.getByText('No VM matches the filter').waitFor({ timeout: 5000 }); await f.fill('#text-search', '') },
+    filter: async () => { await f.fill('#text-search', 'zzz'); await f.getByText('No VMs match the filter').waitFor({ timeout: 5000 }); await f.fill('#text-search', '') },
     pause: async () => { await kebab(V, 'pause'); await state(V, 'Paused', 20000) },
     resume: async () => { await kebab(V, 'resume'); await state(V, 'Running', 20000) },
     'shutdown-dialog': async () => { await f.click(V + '-shutdown-button'); await f.locator(V + '-off-confirm').waitFor(); await shot('dialog'); await f.getByRole('button', { name: 'Cancel' }).click() },
@@ -25,9 +25,9 @@ await steps(t, 't4', {
     },
     // a guest takes its time to go down and to come up again, and the page shows it as running all along
     reboot: async () => { await kebab(V, 'reboot'); await f.click(V + '-reboot-confirm'); await page.waitForTimeout(20000); await state(V, 'Running') },
-    'shut-down-vm': async () => { await f.click(V + '-shutdown-button'); await f.click(V + '-off-confirm'); await state(V, 'Shut off', 60000); await shot('vm-off') },
+    'shut-down-vm': async () => { await f.click(V + '-shutdown-button'); await f.click(V + '-off-confirm'); await state(V, 'Off', 60000); await shot('vm-off') },
     'ct-shell': async () => { await f.click('.machines-listing-breadcrumb a'); await f.click(C + '-name'); await f.click(C + '-consoles-connect'); await f.locator('.xterm').waitFor(); await shot('ct') },
-    'force-off-ct': async () => { await kebab(C, 'forceOff'); await f.click(C + '-forceOff-confirm'); await state(C, 'Shut off') },
+    'force-off-ct': async () => { await kebab(C, 'forceOff'); await f.click(C + '-forceOff-confirm'); await state(C, 'Off') },
     'clone-delete-ct': async () => {
         await kebab(C, 'clone');
         await f.fill('#machine-clone-name', 'cmtest-copy');
@@ -35,7 +35,7 @@ await steps(t, 't4', {
         await f.locator('#machine-clone-dialog').waitFor({ state: 'detached', timeout: 300000 });
         await f.click('.machines-listing-breadcrumb a');
         const K = '#machine-cmtest-copy-system';
-        await state(K, 'Shut off');
+        await state(K, 'Off');
         await kebab(K, 'delete');
         await f.click(K + '-delete-delete-confirm');
         await f.locator(K + '-state').waitFor({ state: 'detached', timeout: 90000 });

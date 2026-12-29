@@ -191,7 +191,7 @@ export interface EtcState {
 export function compareEtc(output: string, transient = false): EtcState {
     const { booted, current, rollback, rollbackCurrent, staged } = parseTrees(output);
     if (!booted?.size || !current)
-        throw new Error(_("The /etc of the image was not found"));
+        throw new Error(_("/etc was not found in the image."));
     const files: EtcFile[] = [];
     for (const path of new Set([...booted.keys(), ...current.keys()])) {
         const image = booted.get(path);
@@ -265,7 +265,7 @@ export async function readEtcDifferences(sources: EtcSources, file: EtcFile): Pr
         }
     };
     return Promise.all([
-        ...booted && current ? [difference("host", booted, _("booted image"), current, _("this host"))] : [],
+        ...booted && current ? [difference("host", booted, _("booted image"), current, _("the host"))] : [],
         ...file.notApplied && rollback && booted ? [difference("update", rollback, _("rollback image"), booted, _("booted image"))] : [],
         ...file.notAppliedNext && staged && booted ? [difference("nextUpdate", booted, _("booted image"), staged, _("staged image"))] : [],
     ]);

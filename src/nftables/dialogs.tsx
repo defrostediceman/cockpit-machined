@@ -18,8 +18,9 @@ import { TextInput } from "@patternfly/react-core/dist/esm/components/TextInput"
 
 import { FormHelper } from 'cockpit-components-form-helper.jsx';
 
+import { useProblemInView } from '../shared/problem';
 import type { Persistence } from '../shared/rollback';
-import { KeepGroup, NftText, Problems, useApply } from './apply';
+import { FirewallKeepGroup, NftText, Problems, useApply } from './apply';
 import type { FirewallState, Interface } from './engine';
 import { PROTOCOLS, SERVICES } from './names';
 import { type Action, type Chain, type NamedSet, type Rule, type Ruleset, type SetType, HOOKS, formatRule, invalidRule, invalidRuleset, isHook } from './rules';
@@ -31,11 +32,11 @@ const _ = cockpit.gettext;
 /* What the kernel hands to the chains that have its names */
 export const hookText = (name: string): string => {
     switch (name) {
-    case "prerouting": return _("port forwarding, before all other rules");
-    case "input": return _("traffic to this host");
-    case "forward": return _("traffic through this host");
-    case "output": return _("traffic from this host");
-    case "postrouting": return _("masquerading of outgoing traffic");
+    case "prerouting": return _("Port forwarding, before all other rules");
+    case "input": return _("Traffic to the host");
+    case "forward": return _("Traffic through the host");
+    case "output": return _("Traffic from the host");
+    case "postrouting": return _("Masquerading of outgoing traffic");
     default: return "";
     }
 };
@@ -53,6 +54,7 @@ const EditDialog = ({
     const [wrong, setWrong] = useState<string | null>(null);
     const apply = useApply(state, onDone);
     const { forget } = apply;
+    useProblemInView(wrong);
     // eslint-disable-next-line react-hooks/exhaustive-deps
     useEffect(() => { forget(); setWrong(null) }, [forget, persistence, ...changed]);
 
@@ -72,7 +74,7 @@ const EditDialog = ({
                 {wrong && <Alert id={id + "-wrong"} variant="danger" isInline title={wrong} />}
                 <Form isHorizontal onSubmit={ev => { ev.preventDefault(); onApply() }}>
                     {children}
-                    <KeepGroup id={id + "-keep"} value={persistence} onChange={setPersistence} />
+                    <FirewallKeepGroup id={id + "-keep"} value={persistence} onChange={setPersistence} />
                 </Form>
             </ModalBody>
             <ModalFooter>
@@ -106,7 +108,7 @@ const Select = ({ id, label, value, onChange, options }: { id: string, label: st
 const LogField = ({ id, label, value, onChange }: { id: string, label: string, value: boolean, onChange: (value: boolean) => void }) => (
     <FormGroup label={_("Log")} fieldId={id} hasNoPaddingTop>
         <Checkbox id={id} label={label} isChecked={value} onChange={(_event, value) => onChange(value)}
-                  description={_("Up to about 10 packets per second, listed under \"Logged packets\" while this page is open")} />
+                  description={_("Lists up to about 10 packets per second under \"Logged packets\" while this page is open.")} />
     </FormGroup>
 );
 
@@ -164,7 +166,7 @@ export const RuleDialog = ({
         const rules = next.chains.find(c => c.name == name)?.rules;
         const last = chain.rules.length + (index === undefined ? 1 : 0);
         if (!rules || !/^\d+$/.test(place) || Number(place) < 1 || Number(place) > last)
-            return cockpit.format(_("The place is a number from 1 to $0"), last);
+            return cockpit.format(_("The position must be a number from 1 to $0"), last);
         const wrong = invalidRule(ruleset, name, rule());
         if (wrong)
             return wrong;
@@ -180,7 +182,7 @@ export const RuleDialog = ({
             ? []
             : [["reject", _("Reject: the sender is notified")], ["drop", _("Drop: no response is sent")]] as [string, string][]),
         ...(name == "prerouting" ? [["dnat", _("Forward to another address")]] as [string, string][] : []),
-        ...(name == "postrouting" ? [["masquerade", _("Masquerade: use the address of this host")]] as [string, string][] : []),
+        ...(name == "postrouting" ? [["masquerade", _("Masquerade: use the address of the host")]] as [string, string][] : []),
         ...(!isNat && own.length > 0 ? [["jump", _("Jump to another chain")]] as [string, string][] : []),
         ["return", _("Leave this chain")],
     ];
@@ -191,29 +193,29 @@ export const RuleDialog = ({
 
     return (
         <EditDialog id={id} state={state} onDone={onDone} make={make} label={old ? _("Save") : _("Add")}
-                    title={old ? cockpit.format(_("Rule $0 of chain $1"), (index ?? 0) + 1, name) : cockpit.format(_("Add rule to chain $0"), name)}
+                    title={old ? cockpit.format(_("Edit rule $0 of chain $1"), (index ?? 0) + 1, name) : cockpit.format(_("Add rule to chain $0"), name)}
                     changed={[iif, oif, from, to, services, ct, family, action, target, address, port, comment, log, place]}>
             <Select id={id + "-action"} label={_("Action")} value={action} onChange={setAction} options={actions} />
             {action == "jump" && <Select id={id + "-target"} label={_("Chain")} value={target} onChange={setTarget} options={own.map(c => [c, c])} />}
             {action == "dnat" && <>
                 <Field id={id + "-address"} label={_("Forward to")} value={address} onChange={setAddress} placeholder="10.0.20.15"
                        helper={forward?.policy == "drop" && !forward.rules.some(r => r.ct == "dnat")
-                           ? _("The forward chain drops what no rule accepts. Give it a rule that accepts forwarded ports as well.")
+                           ? _("The forward chain drops traffic that no rule accepts. Add a rule there that accepts forwarded ports.")
                            : ""} />
-                <Field id={id + "-port"} label={_("Destination port")} value={port} onChange={setPort} helper={_("Empty for the same port")} />
+                <Field id={id + "-port"} label={_("Destination port")} value={port} onChange={setPort} helper={_("Leave empty to keep the same port.")} />
             </>}
             <Field id={id + "-services"} label={_("Services and ports")} value={services} onChange={setServices} placeholder="ssh, 443/tcp, 5000-5010/udp"
-                   helper={cockpit.format(_("Empty for everything. Names: $0"), [sets("ports"), "icmp", ...Object.keys(SERVICES), ...Object.keys(PROTOCOLS)].filter(Boolean).join(", "))} />
+                   helper={cockpit.format(_("Leave empty for all traffic. Names: $0"), [sets("ports"), "icmp", ...Object.keys(SERVICES), ...Object.keys(PROTOCOLS)].filter(Boolean).join(", "))} />
             <Field id={id + "-from"} label={_("From")} value={from} onChange={setFrom} placeholder="10.0.20.0/24, fd00::/8"
                    helper={sets("addresses") && cockpit.format(_("Sets: $0"), sets("addresses"))} />
             {name != "output" && name != "postrouting" &&
-                <Field id={id + "-iif"} label={_("In through")} value={iif} onChange={setIif} placeholder="br0 eth*"
-                       helper={cockpit.format(_("The host has: $0"), [sets("interfaces"), ...arriving(links)].filter(Boolean).join(", "))}>
+                <Field id={id + "-iif"} label={_("Incoming interface")} value={iif} onChange={setIif} placeholder="br0 eth*"
+                       helper={cockpit.format(_("Available: $0"), [sets("interfaces"), ...arriving(links)].filter(Boolean).join(", "))}>
                     <PortWarning names={iif} links={links} />
                 </Field>}
             <Field id={id + "-to"} label={_("To")} value={to} onChange={setTo} />
             {name != "input" && name != "prerouting" &&
-                <Field id={id + "-oif"} label={_("Out through")} value={oif} onChange={setOif}>
+                <Field id={id + "-oif"} label={_("Outgoing interface")} value={oif} onChange={setOif}>
                     <PortWarning names={oif} links={links} />
                 </Field>}
             <Select id={id + "-ct"} label={_("Connections")} value={ct} onChange={setCt} options={[
@@ -222,12 +224,12 @@ export const RuleDialog = ({
                 ["invalid", _("Invalid packets")],
                 ["dnat", _("Forwarded ports")],
             ]} />
-            <Select id={id + "-family"} label={_("Protocol")} value={family} onChange={setFamily}
+            <Select id={id + "-family"} label={_("IP version")} value={family} onChange={setFamily}
                     options={[["", _("IPv4 and IPv6")], ["ip", _("IPv4 only")], ["ip6", _("IPv6 only")]]} />
             <Field id={id + "-comment"} label={_("Comment")} value={comment} onChange={setComment} />
             <LogField id={id + "-log"} label={_("Log matching packets")} value={log} onChange={setLog} />
-            <Field id={id + "-place"} label={_("Place")} value={place} onChange={setPlace}
-                   helper={_("The first rule that matches a packet decides, so the order matters.")} />
+            <Field id={id + "-place"} label={_("Position")} value={place} onChange={setPlace}
+                   helper={_("The first matching rule decides.")} />
             {preview && <FormGroup label="nft" fieldId={id + "-nft"}><NftText id={id + "-nft"} text={preview} /></FormGroup>}
         </EditDialog>
     );
@@ -262,7 +264,7 @@ export const ChainDialog = ({ state, chain, onDone }: { state: FirewallState, ch
             });
         } else {
             if (isHook(name))
-                return _("This is the name of a chain of the kernel. Choose it above.");
+                return _("This name is reserved for a built-in chain");
             next.chains.push({ name, rules: [] });
         }
         return next;
@@ -270,15 +272,15 @@ export const ChainDialog = ({ state, chain, onDone }: { state: FirewallState, ch
 
     return (
         <EditDialog id={id} state={state} onDone={onDone} make={make} changed={[kind, name, policy, log]}
-                    title={chain ? cockpit.format(_("Chain $0"), chain.name) : _("Add chain")} label={chain ? _("Save") : _("Add")}>
+                    title={chain ? cockpit.format(_("Edit policy of chain $0"), chain.name) : _("Add chain")} label={chain ? _("Save") : _("Add")}>
             {!chain &&
-                <Select id={id + "-kind"} label={_("For")} value={kind} onChange={setKind}
-                        options={[...free.map(h => [h, `${h}: ${hookText(h)}`] as [string, string]), ["", _("Rules to jump to from other chains")]]} />}
+                <Select id={id + "-kind"} label={_("Type")} value={kind} onChange={setKind}
+                        options={[...free.map(h => [h, `${h}: ${hookText(h)}`] as [string, string]), ["", _("Custom chain, used by jumps from other chains")]]} />}
             {!kind && <Field id={id + "-name"} label={_("Name")} value={name} onChange={setName} placeholder="web_rules" />}
             {filters &&
                 <Select id={id + "-policy"} label={_("Policy")} value={policy} onChange={setPolicy}
-                        options={[["accept", _("Accept traffic that matches no rule")], ["drop", _("Drop traffic that no rule accepts")]]} />}
-            {filters && policy == "drop" && <LogField id={id + "-log"} label={_("Log what the policy drops")} value={log} onChange={setLog} />}
+                        options={[["accept", _("Accept traffic that matches no rule")], ["drop", _("Drop traffic that matches no rule")]]} />}
+            {filters && policy == "drop" && <LogField id={id + "-log"} label={_("Log packets that the policy drops")} value={log} onChange={setLog} />}
         </EditDialog>
     );
 };
@@ -301,15 +303,15 @@ export const SetDialog = ({ state, set, onDone }: { state: FirewallState, set?: 
     const examples: Record<SetType, string> = { addresses: "10.0.20.0/24\nfd00::/8", ports: "https\n8080/tcp", interfaces: "br0\neth*" };
     return (
         <EditDialog id={id} state={state} onDone={onDone} make={make} changed={[name, type, elements]}
-                    title={set ? cockpit.format(_("Set $0"), set.name) : _("Add set")} label={set ? _("Save") : _("Add")}>
+                    title={set ? cockpit.format(_("Edit set $0"), set.name) : _("Add set")} label={set ? _("Save") : _("Add")}>
             <Field id={id + "-name"} label={_("Name")} value={name} onChange={setName} placeholder="trusted"
-                   helper={_("Lower case letters, digits and underscores. Rules use it as @name.")} />
+                   helper={_("Use lowercase letters, digits and underscores. Start with a letter. Rules use the set as @name.")} />
             {!set &&
-                <Select id={id + "-type"} label={_("Of")} value={type} onChange={value => setType(value as SetType)}
+                <Select id={id + "-type"} label={_("Type")} value={type} onChange={value => setType(value as SetType)}
                         options={[["addresses", _("Addresses and networks")], ["ports", _("Services and ports")], ["interfaces", _("Interfaces")]]} />}
             <FormGroup label={_("Elements")} fieldId={id + "-elements"}>
                 <TextArea id={id + "-elements"} value={elements} rows={5} placeholder={examples[type]} onChange={(_event, value) => setElements(value)} />
-                <FormHelper helperText={_("One on each line, or with commas between them")} />
+                <FormHelper helperText={_("Enter one per line, or separate them with commas.")} />
             </FormGroup>
         </EditDialog>
     );

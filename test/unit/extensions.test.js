@@ -310,12 +310,15 @@ test("a check for updates tells none from a failure", async () => {
         stub.reset();
         stub.onSpawn(argv => {
             const script = argv[2].replace(/\/usr\/lib\/systemd\/systemd-sysupdate "\$@" check-new --json=short/, body);
-            const { status, stdout } = spawnSync("sh", ["-c", script, "sh", "tools"], { encoding: "utf8" });
-            return status == 0 ? stdout : stub.fail({ exit_status: status });
+            const { status, stdout, stderr } = spawnSync("sh", ["-c", script, "sh", "tools"], { encoding: "utf8" });
+            return status == 0 ? stdout : stub.fail({ exit_status: status, message: stderr });
         });
         return await checkForUpdate(component);
     };
     assert.equal(await answers(`echo '{"available":"2"}'`), "2");
     assert.equal(await answers(`echo '{"available":null}'; exit 1`), null);
     await assert.rejects(answers("exit 1"));
+    // of all that it tells, the end
+    await assert.rejects(answers("printf 'Fetching\\nHTTP 404\\nPull failed\\nNo manifest\\nExiting.\\n' >&2; exit 1"),
+                         { message: "HTTP 404\nPull failed\nNo manifest" });
 });

@@ -11,7 +11,7 @@ import { createRoot } from 'react-dom/client';
 import { ExtensionsApp } from './app.jsx';
 
 import "./extensions.scss";
-import "../shared/narrow.scss";
+import "../shared/layout.scss";
 
 document.addEventListener("DOMContentLoaded", () => {
     createRoot(document.getElementById('app')!).render(<ExtensionsApp />);

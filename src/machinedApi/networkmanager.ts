@@ -216,7 +216,7 @@ export function routeToNm(route: Route): string {
 /* What there is no way to say for NetworkManager, or "" */
 export function nmRouteProblem(route: Route): string {
     if (route.table && !TABLES[route.table] && !/^\d+$/.test(route.table))
-        return cockpit.format(_("NetworkManager knows route tables only by number, not $0"), route.table);
+        return cockpit.format(_("NetworkManager needs a number for the route table, not $0."), route.table);
     return "";
 }
 
@@ -281,11 +281,11 @@ export function settingsFromNm(settings: NmSettings): NmFound {
 
     let unsupported = "";
     if (ipv4 == "shared" || ipv6 == "shared")
-        unsupported = _("This connection shares the network of the host with others. Change it with nmcli or the settings of the desktop.");
+        unsupported = _("Change this connection with nmcli or in the desktop settings, because it shares the network of the host with other devices");
     else if (ipv4 == "link-local")
-        unsupported = _("This connection has only an IPv4 link-local address. Change it with nmcli or the settings of the desktop.");
+        unsupported = _("Change this connection with nmcli or in the desktop settings, because it only has an IPv4 link-local address");
     else if (["bridge", "bond", "team"].includes(text(settings, "connection", "port-type") || text(settings, "connection", "slave-type")))
-        unsupported = _("This interface is a port of a bridge or bond, which has the addresses. Change them there.");
+        unsupported = _("Change the addresses of the bridge or bond instead, because this interface is one of its ports");
 
     return {
         settings: {
@@ -452,19 +452,19 @@ function checkSettings(settings: LinkSettings) {
 export function nmPortProblem(port: string, links: Link[]): string {
     const link = links.find(l => l.name == port);
     if (port.endsWith("*"))
-        return _("NetworkManager needs the full name of each port, without *");
+        return _("Enter the full name of each port, without *. NetworkManager does not support patterns.");
     if (!link)
-        return cockpit.format(_("There is no interface $0"), port);
+        return cockpit.format(_("The interface $0 does not exist."), port);
     // a virtual interface has a connection that makes it, and would need that changed
     if (link.type != "ether" || !["", "veth"].includes(link.kind))
-        return cockpit.format(_("$0 is not an Ethernet interface. Only those can be ports with NetworkManager here."), port);
+        return cockpit.format(_("$0 cannot be a port. With NetworkManager, only Ethernet interfaces can be ports here."), port);
     if (link.master)
-        return cockpit.format(_("$0 already belongs to another bridge or bond"), port);
+        return cockpit.format(_("$0 already belongs to another bridge or bond."), port);
     if (!link.managed && !link.nm?.managed)
-        return cockpit.format(_("NetworkManager is set up to leave $0 alone"), port);
+        return cockpit.format(_("NetworkManager is configured to ignore $0."), port);
     // the undo of NetworkManager brings back its addresses, but not its routes
     if (link.nm?.connection?.external)
-        return cockpit.format(_("$0 was set up by other software, not by NetworkManager. The change could not be undone."), port);
+        return cockpit.format(_("$0 cannot be a port. Other software configured it, and the change could not be undone."), port);
     return managerClash([port], links, "NetworkManager");
 }
 
@@ -547,17 +547,17 @@ async function removeConnections(uuids: string[], ports: string[]): Promise<void
 export async function addNmLink(name: string, settings: LinkSettings, persistence: Persistence, create: NewLink): Promise<void> {
     checkSettings(settings);
     if (!validLinkName(name))
-        throw new Error(_("Not a valid interface name"));
+        throw new Error(_("The interface name is not valid."));
     if ((create.kind == "bond" && !BOND_MODES.includes(create.mode)) ||
         (create.kind == "vlan" && !(Number.isInteger(create.id) && create.id >= 1 && create.id <= 4094)))
-        throw new Error(_("Not a valid interface setting"));
+        throw new Error(_("An interface setting is not valid."));
 
     const { links } = await readNetwork();
     if (links.some(l => l.name == name))
-        throw new Error(cockpit.format(_("The interface $0 already exists"), name));
+        throw new Error(cockpit.format(_("The interface $0 already exists."), name));
     const taken = (await listProfiles()).find(p => p.interface == name || p.id == connectionId(name));
     if (taken)
-        throw new Error(cockpit.format(_("NetworkManager already has the connection \"$0\" for $1"), taken.id, name));
+        throw new Error(cockpit.format(_("NetworkManager already has the connection \"$0\" for $1."), taken.id, name));
     const ports = [...new Set(settings.ports)];
     checkPorts(ports, links);
     const parent = create.kind == "vlan" ? [create.parent.name] : [];
@@ -567,7 +567,7 @@ export async function addNmLink(name: string, settings: LinkSettings, persistenc
     const below = links.find(l => l.name == parent[0]);
     if (persistence == "permanent" && below?.nm?.connection && madeWithNm(below) && isTemporary(below.nm.connection)) {
         throw new Error(cockpit.format(
-            _("The settings of $0 are kept until the next boot only. Keep them permanently first, or add the VLAN until the next boot."),
+            _("The settings of $0 are only kept until the next reboot. Save them permanently first, or add the VLAN until the next reboot."),
             below.name));
     }
 
@@ -583,11 +583,11 @@ export async function addNmLink(name: string, settings: LinkSettings, persistenc
 export async function removeNmLink(link: Link): Promise<void> {
     const connection = link.nm?.connection;
     if (!connection || !madeWithNm(link))
-        throw new Error(cockpit.format(_("$0 was not created here"), link.name));
+        throw new Error(cockpit.format(_("$0 was not created on this page."), link.name));
     const profiles = await listProfiles();
     const users = usersOf(profiles, link.name, connection.uuid);
     if (users.length > 0) {
-        throw new Error(cockpit.format(_("These connections of NetworkManager need $0: $1. Remove them first."), link.name,
+        throw new Error(cockpit.format(_("Other NetworkManager connections use $0: $1. Delete them first."), link.name,
                                        users.map(p => p.id).join(", ")));
     }
     const ports = portsMadeHere(profiles, link.name);
@@ -604,7 +604,7 @@ export async function saveNmLink(link: Link, settings: LinkSettings, persistence
     checkSettings(settings);
     const connection = link.nm?.connection;
     if (!link.nm || !connection)
-        throw new Error(cockpit.format(_("NetworkManager has no active connection on $0"), link.name));
+        throw new Error(cockpit.format(_("NetworkManager has no active connection on $0."), link.name));
     const found = await readNmSettings(link, connection);
     if (found.unsupported)
         throw new Error(found.unsupported);
@@ -616,7 +616,7 @@ export async function saveNmLink(link: Link, settings: LinkSettings, persistence
     const leaving = before.filter(b => !settings.ports.includes(b.interface));
     const leavingNames = leaving.map(p => p.interface);
     if (persistence == "transient" && leaving.some(p => !p.temporary))
-        throw new Error(_("Ports that were added permanently can only be removed permanently"));
+        throw new Error(_("Ports that were added permanently can only be removed permanently."));
     const { links } = await readNetwork();
     checkPorts(joining, links);
     const changesPorts = joining.length > 0 || leaving.length > 0;

@@ -61,7 +61,7 @@ await steps(t, 'guests', {
     // what was left behind by force would make this start fail
     'vm-again': async () => {
         await f.click(vm('cmtest-gvm') + '-run'); await up(vm('cmtest-gvm')); await wait(5000); await up(vm('cmtest-gvm'));
-        if (await f.getByText('failed to start').count()) throw new Error('it did not start at the first attempt');
+        if (await f.getByText('could not be started').count()) throw new Error('it did not start at the first attempt');
     },
     'vm-end': async () => { await kebab(vm('cmtest-gvm'), 'forceOff'); await off(vm('cmtest-gvm')) },
     // a guest with an operating system, in a unit that does not say how to shut it down
@@ -70,7 +70,7 @@ await steps(t, 'guests', {
         await f.click(vm('cmtest-galp') + '-name'); await up(vm('cmtest-galp')); await kebab(vm('cmtest-galp'), 'reboot');
         await f.locator(vm('cmtest-galp') + '-shutdown-button[disabled]').waitFor({ timeout: 10000 });
         await f.locator(vm('cmtest-galp') + '-shutdown-button:not([disabled])').waitFor({ timeout: 360000 }); await wait(45000);
-        if (await f.getByText('failed to reboot').count()) throw new Error('it failed to reboot');
+        if (await f.getByText('could not be rebooted').count()) throw new Error('it could not be rebooted');
     },
     // the page goes away right after this
     'alp-leave': async () => {
@@ -93,6 +93,6 @@ await steps(t, 'guests', {
         await up(vm('cmtest-gsc')); await kebab(vm('cmtest-gsc'), 'reboot');
         await f.locator(vm('cmtest-gsc') + '-shutdown-button[disabled]').waitFor({ timeout: 10000 }); await wait(4000);
         await kebab(vm('cmtest-gsc'), 'forceOff'); await off(vm('cmtest-gsc'));
-        if (await f.getByText('failed to reboot').count()) throw new Error('the reboot that was cancelled is reported');
+        if (await f.getByText('could not be rebooted').count()) throw new Error('the reboot that was cancelled is reported');
     },
 });

@@ -582,9 +582,9 @@ describe("what is typed into the dialog", () => {
         await assert.rejects(saveLink("v10", settings({ method: "none" }), "permanent", { kind: "vlan", id: 0, parent: link("e0") }, "vlan"));
         await assert.rejects(saveLink("a b", settings({ method: "none" }), "permanent", null, ""));
         await assert.rejects(applyChanges([{ path: "/etc/systemd/system/x.service", content: "" }]),
-                             /Not a file of systemd-networkd/);
-        await assert.rejects(applyChanges([{ path: ETC + "/../system/x.service", content: "" }]), /Not a file of systemd-networkd/);
-        await assert.rejects(applyChanges([], { created: ["a'b"] }), /Not a valid/);
+                             /cannot be changed here/);
+        await assert.rejects(applyChanges([{ path: ETC + "/../system/x.service", content: "" }]), /cannot be changed here/);
+        await assert.rejects(applyChanges([], { created: ["a'b"] }), /is not valid/);
         // none of this got as far as the host
         assert.deepEqual(stub.spawns, []);
         assert.deepEqual(stub.replaced, {});
@@ -743,7 +743,7 @@ describe("where a VLAN is asked for", () => {
         // the test host: 80-wired.network is for en*, and the VLAN ended up on the other card
         const parent = link("enp0s3", { networkFile: LIB + "/80-wired.network" });
         assert.throws(() => vlanParentChange("cmtest-v12", parent, "transient", wired),
-                      /80-wired\.network configures enp0s3, and other interfaces as well.*Give enp0s3 settings here first/);
+                      /80-wired\.network configures enp0s3 and other interfaces.*Edit the settings of enp0s3 here first/);
     });
 
     test("on a file of this page for the interface", () => {
@@ -757,16 +757,16 @@ describe("where a VLAN is asked for", () => {
         assert.equal(vlanParentChange("cmtest-v12", kept, "transient", own).path,
                      RUN + "/50-cockpit-enp0s3.network.d/50-cockpit-vlan-cmtest-v12.conf");
         // its name is not enough: what it matches counts, also after an edit of it as it is or by a drop-in
-        assert.throws(() => vlanParentChange("cmtest-v12", kept, "permanent", wired), /other interfaces as well/);
-        assert.throws(() => vlanParentChange("cmtest-v12", kept, "permanent", own + "\n[Match]\nName=enp0s2\n"), /other interfaces as well/);
+        assert.throws(() => vlanParentChange("cmtest-v12", kept, "permanent", wired), /and other interfaces, which/);
+        assert.throws(() => vlanParentChange("cmtest-v12", kept, "permanent", own + "\n[Match]\nName=enp0s2\n"), /and other interfaces, which/);
         assert.throws(() => vlanParentChange("cmtest-v12", kept, "permanent", own, [kept, link("enp0s2", { networkFile: kept.networkFile })]),
-                      /other interfaces as well/);
+                      /and other interfaces, which/);
         // other interfaces with other files do not matter
         assert.equal(vlanParentChange("cmtest-v12", kept, "permanent", own, [kept, link("enp0s2", { networkFile: LIB + "/80-wired.network" })]).path,
                      ETC + "/50-cockpit-enp0s3.network.d/50-cockpit-vlan-cmtest-v12.conf");
         // the file of this page for another interface is not one for this interface
         const port = link("enp0s3", { networkFile: ETC + "/50-cockpit-br0-port.network" });
-        assert.throws(() => vlanParentChange("cmtest-v12", port, "permanent", "[Match]\nName=enp0s3 vt-*\n"), /other interfaces as well/);
+        assert.throws(() => vlanParentChange("cmtest-v12", port, "permanent", "[Match]\nName=enp0s3 vt-*\n"), /and other interfaces, which/);
     });
 
     test("on a file of someone else that is for the interface alone", () => {
@@ -784,11 +784,11 @@ describe("where a VLAN is asked for", () => {
 
     test("not for good on settings that are gone with the next boot", () => {
         const parent = link("enp0s3", { networkFile: RUN + "/40-cockpit-enp0s3.network" });
-        assert.throws(() => vlanParentChange("cmtest-v12", parent, "permanent", "[Match]\nName=enp0s3\n"), /until the next boot only/);
+        assert.throws(() => vlanParentChange("cmtest-v12", parent, "permanent", "[Match]\nName=enp0s3\n"), /only kept until the next reboot/);
     });
 
     test("not on an interface that systemd-networkd does not set up", () => {
-        assert.throws(() => vlanParentChange("cmtest-v12", link("enp0s3"), "transient", ""), /is not set up by systemd-networkd/);
+        assert.throws(() => vlanParentChange("cmtest-v12", link("enp0s3"), "transient", ""), /systemd-networkd does not manage enp0s3/);
     });
 });
 
@@ -818,12 +818,12 @@ describe("the outcome of a change", () => {
 
     test("another file comes first", () => {
         const outcome = linkOutcome([bridge({ networkFile: ETC + "/10-br0.network" })], expected());
-        assert.equal(outcome.problem, `${ETC}/10-br0.network configures this interface and comes before the settings made here. Edit that file instead.`);
+        assert.equal(outcome.problem, `${ETC}/10-br0.network overrides the settings made here. Edit that file instead.`);
         assert.equal(outcome.wait, true);
         // also a file of this page that is for something else
         assert.match(linkOutcome([link("eth1", { networkFile: port })],
                                  expected({ name: "eth1", network: ETC + "/50-cockpit-eth1.network" })).problem,
-                     /50-cockpit-br0-port\.network configures this interface/);
+                     /50-cockpit-br0-port\.network overrides the settings made here/);
         assert.match(linkOutcome([bridge({ networkFile: RUN + "/10-netplan-br0.network" })], expected()).problem,
                      /netplan configures br0 with .*10-netplan-br0\.network.*\/etc\/netplan/);
         assert.match(linkOutcome([bridge({ networkFile: "" })], expected()).problem, /does not use .*50-cockpit-br0\.network for br0/);
@@ -839,7 +839,7 @@ describe("the outcome of a change", () => {
             link("vt-a", { networkFile: LIB + "/80-vm-vt.network" })];
         assert.deepEqual(linkOutcome(links, expected({ ports: ["enp1s0"] })), { problem: null, wait: false });
         const outcome = linkOutcome(links, expected({ ports: ["enp1s0", "enp2s0"] }));
-        assert.match(outcome.problem, /10-wan\.network configures enp2s0 and comes before the settings made here, so enp2s0 did not join br0/);
+        assert.match(outcome.problem, /enp2s0 did not join br0, because .*10-wan\.network overrides/);
         // a port that is not there cannot be looked at
         assert.deepEqual(linkOutcome(links, expected({ ports: ["enp9s0"] })), { problem: null, wait: false });
         // a failure counts before something that may still change
@@ -1038,7 +1038,7 @@ describe("changes on the host", () => {
         stub.files[LIB + "/80-wired.network"] = "[Match]\nName=en*\n\n[Network]\nDHCP=yes\n";
         const { error } = await settle(saveLink("cmtest-v12", settings({ method: "none" }), "transient",
                                                 { kind: "vlan", id: 12, parent }, "vlan"));
-        assert.match(error.message, /80-wired\.network configures enp0s3, and other interfaces as well/);
+        assert.match(error.message, /80-wired\.network configures enp0s3 and other interfaces/);
         assert.deepEqual(stub.replaced, {});
         assert.deepEqual(undoSteps(), []);
     });
@@ -1073,7 +1073,7 @@ describe("changes on the host", () => {
         assert.match(refused.error.message, /permanently/);
         assert.deepEqual(stub.replaced, {});
         assert.match((await settle(saveDropinRoutes(uplink, [{ destination: "10.0.0.0/8", gateway: "", scope: "nowhere" }], "permanent"))).error.message,
-                     /prefix length/);
+                     /^Enter routes such as/);
     });
 
     test("a drop-in that systemd-networkd does not take is undone", async () => {
@@ -1094,7 +1094,7 @@ describe("changes on the host", () => {
             stub.files[wired.networkFile] = `[Match]\n${match}\n`;
             assert.equal((await readDropinRoutes(wired, links)).shared, true, match);
             const { error } = await settle(saveDropinRoutes(wired, route, "permanent"));
-            assert.match(error.message, /other interfaces as well/, match);
+            assert.match(error.message, /and other interfaces, which/, match);
             assert.deepEqual(stub.replaced, {});
         }
         // more to match by than the name is still for the one
@@ -1242,7 +1242,7 @@ describe("changes on the host", () => {
         fakeHost([link("v10", { kind: "vlan", networkFile: RUN + "/40-cockpit-v10.network" })]);
         stub.files[RUN + "/40-cockpit-br1.network.d/50-cockpit-vlan-v10.conf"] = "VLAN=v10";
         const { error } = await settle(saveLink("v10", settings({ method: "none" }), "permanent", null, "vlan"));
-        assert.match(error.message, /until the next boot only/);
+        assert.match(error.message, /only kept until the next reboot/);
         assert.deepEqual(stub.replaced, {});
         assert.deepEqual(undoSteps(), []);
     });
@@ -1270,7 +1270,7 @@ describe("changes on the host", () => {
     test("the name of an interface that is there cannot be used again", async () => {
         fakeHost([link("enp0s3")]);
         const { error } = await settle(saveLink("enp0s3", settings({ addresses: ["10.0.0.1/24"] }), "permanent", { kind: "bridge" }, "bridge"));
-        assert.equal(error.message, "The interface enp0s3 already exists");
+        assert.equal(error.message, "The interface enp0s3 already exists.");
         assert.deepEqual(undoSteps(), []);
     });
 
@@ -1320,7 +1320,7 @@ describe("changes on the host", () => {
         host.reload = () => host.links.push(link("br0", { index: 7, kind: "bridge", networkFile: ETC + "/50-cockpit-br0.network" }));
         const bridge = settings({ addresses: ["10.0.0.1/24"], ports: ["enp1s0", "vt-*"] });
         const { error } = await settle(saveLink("br0", bridge, "permanent", { kind: "bridge" }, "bridge"));
-        assert.match(error.message, /\/etc\/systemd\/network\/10-wan\.network configures enp1s0 .* did not join br0/);
+        assert.match(error.message, /enp1s0 did not join br0, because \/etc\/systemd\/network\/10-wan\.network overrides/);
         assert.deepEqual(undoSteps(), ["prepare", "undo"]);
     });
 
@@ -1365,16 +1365,16 @@ describe("changes on the host", () => {
         stub.files[ETC + "/50-cockpit-v10.netdev"] = "x";
         stub.files[RUN + "/40-cockpit-v11.netdev"] = "x";
         const { error } = await settle(removeLink(bridge));
-        assert.equal(error.message, "The VLANs v10, v11 are on br1. Remove them first.");
+        assert.equal(error.message, "The VLANs v10, v11 use br1. Delete them first.");
         assert.deepEqual(undoSteps(), []);
 
         delete stub.files[RUN + "/40-cockpit-v11.netdev"];
-        assert.equal((await settle(removeLink(bridge))).error.message, "The VLAN v10 is on br1. Remove it first.");
+        assert.equal((await settle(removeLink(bridge))).error.message, "The VLAN v10 uses br1. Delete it first.");
 
         // also when the file of someone else configures the interface that goes away
         const other = link("br2", { kind: "bridge", networkFile: ETC + "/10-br2.network", files: [ETC + "/50-cockpit-br2.netdev"] });
         stub.files[ETC + "/10-br2.network.d/50-cockpit-vlan-v10.conf"] = `${MARK}\n[Network]\nVLAN=v10\n`;
-        assert.equal((await settle(removeLink(other))).error.message, "The VLAN v10 is on br2. Remove it first.");
+        assert.equal((await settle(removeLink(other))).error.message, "The VLAN v10 uses br2. Delete it first.");
         assert.deepEqual(undoSteps(), []);
     });
 
@@ -1563,7 +1563,7 @@ describe("changes on the host", () => {
         stub.files[target] = "[NetDev]\nName=wg0\nKind=wireguard\n";
         stub.onSpawn(argv => argv[0] == "sh" && argv[2] == SECRET_MODE_SCRIPT ? stub.fail({ exit_status: 1, message: "chgrp: Operation not permitted" }) : undefined);
         const { error } = await settle(saveFile(target, stub.files[target] + "\n[WireGuard]\nPrivateKey=dummy=\n"));
-        assert.match(error.message, /Access to .*60-wg0\.netdev could not be limited to root and systemd-network, so the secret was not written: chgrp: Operation not permitted/);
+        assert.match(error.message, /The secret was not saved, because access to .*60-wg0\.netdev could not be limited to root and systemd-network: chgrp: Operation not permitted/);
         assert.equal(stub.calls.some(c => c.op == "modify"), false);
         assert.deepEqual(undoSteps(), ["prepare", "undo"]);
 
@@ -1573,7 +1573,7 @@ describe("changes on the host", () => {
         stub.files[target] = "[NetDev]\nName=wg0\nKind=wireguard\n";
         stub.onSpawn(argv => argv[0] == "sh" && argv[2] == SECRET_MODE_SCRIPT ? stub.fail({ exit_status: SECRET_MODE_LINK, message: "" }) : undefined);
         const linked = await settle(saveFile(target, stub.files[target] + "\n[WireGuard]\nPrivateKey=dummy=\n"));
-        assert.match(linked.error.message, /so the secret was not written: .*\/60-wg0\.netdev is a symbolic link$/);
+        assert.match(linked.error.message, /The secret was not saved.*: .*\/60-wg0\.netdev is a symbolic link$/);
         assert.equal(stub.calls.some(c => c.op == "modify"), false);
     });
 
@@ -1638,7 +1638,7 @@ describe("changes on the host", () => {
         host.reload = () => host.links.push(link("v12", { index: 9, kind: "vlan", networkFile: RUN + "/40-cockpit-v12.network" }));
         const { error } = await settle(saveLink("v12", settings({ method: "none" }), "transient",
                                                 { kind: "vlan", id: 12, parent }, "vlan"));
-        assert.match(error?.message ?? "", /other interfaces as well/);
+        assert.match(error?.message ?? "", /and other interfaces, which/);
         assert.deepEqual(stub.replaced, {});
     });
 
@@ -1651,7 +1651,7 @@ describe("changes on the host", () => {
         stub.files[dropin] = "[Match]\nName=enp0s2\n";
         const { error } = await settle(saveLink("v12", settings({ method: "none" }), "transient",
                                                 { kind: "vlan", id: 12, parent }, "vlan"));
-        assert.match(error?.message ?? "", /other interfaces as well/);
+        assert.match(error?.message ?? "", /and other interfaces, which/);
         assert.deepEqual(stub.replaced, {});
         assert.deepEqual(undoSteps(), []);
     });

@@ -13,6 +13,17 @@
   overflow-wrap: anywhere;
 }
 
+// a chain is a part of the card of the firewall
+.firewall-chain.ct-card.pf-v6-c-card {
+  .pf-v6-c-card__title-text {
+    font-size: var(--pf-t--global--font--size--lg);
+  }
+
+  > .pf-v6-c-card__body {
+    padding: 0;
+  }
+}
+
 .firewall-nft {
   max-block-size: 24rem;
   overflow: auto;

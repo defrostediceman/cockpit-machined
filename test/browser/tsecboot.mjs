@@ -23,5 +23,5 @@ const set = async (on, text) => {
 await f.click(K + '-name');
 await steps(t, 'secboot', {
     on: () => set(true, 'Secure Boot'),
-    off: async () => { await page.waitForTimeout(3000); await shot('secboot-refused'); await set(false, /^UEFI\s*edit$/) },
+    off: async () => { await page.waitForTimeout(3000); await shot('secboot-refused'); await set(false, /^UEFI\s*Edit$/) },
 }, 'on off');

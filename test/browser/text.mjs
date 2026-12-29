@@ -44,14 +44,14 @@ const back = async path => {
 await steps(t, 'ext', {
     look: async () => {
         await state('cmtest-good', 'Merged');
-        await state('cmtest-old', 'Not for this host');
+        await state('cmtest-old', 'Not compatible');
         await row('cmtest-old').locator('.pf-v6-c-table__toggle button').click();
-        await f.getByText('It is for fedora 1, and this host is fedora').waitFor({ timeout: 20000 });
+        await f.getByText('It is for fedora 1, but the host is fedora').waitFor({ timeout: 20000 });
         await shot('look');
         return (await f.locator('#extensions-list tbody tr').first().innerText());
     },
     off: async () => { const c = await run('cmtest-good', 'Turn off permanently'); await state('cmtest-good', 'Off'); return c },
-    boot: async () => { const c = await run('cmtest-good', 'Turn off until the next boot'); await state('cmtest-good', 'Off'); return c },
+    boot: async () => { const c = await run('cmtest-good', 'Turn off until the next reboot'); await state('cmtest-good', 'Off'); return c },
     on: async () => { const c = await run('cmtest-good', 'Turn on'); await state('cmtest-good', 'Merged'); return c },
     // on a host without sudo, which is how this page got to be root already
     run0: async () => {
@@ -76,13 +76,14 @@ await steps(t, 'ext', {
         await shot('pending');
         await f.click('#extensions-merge');
         await gone(f.locator('#extensions-pending'));
+        await f.locator('#extensions-done', { hasText: 'The extensions were merged' }).waitFor({ timeout: 20000 });
         return await state('cmtest-late', 'Merged');
     },
     remove: async () => {
-        const command = await run('cmtest-late', 'Remove');
+        const command = await run('cmtest-late', 'Delete');
         await gone(row('cmtest-late'));
         // an update would bring this one back
-        if (await (await commands('cmtest-up'))('Remove').count())
+        if (await (await commands('cmtest-up'))('Delete').count())
             throw new Error('a command to remove what a component keeps');
         return command;
     },
@@ -96,6 +97,8 @@ await steps(t, 'ext', {
         await f.click('#extensions-sysext-cmtest-up-update');
         await row('cmtest-up').locator('td[data-label="Version"]', { hasText: '2' }).waitFor({ timeout: 30000 });
         await gone(f.locator('#extensions-sysext-cmtest-up-update'));
+        await row('cmtest-up').getByText('Up to date').waitFor({ timeout: 20000 });
+        await f.locator('#extensions-done', { hasText: 'was updated' }).waitFor({ timeout: 5000 });
         return await state('cmtest-up', 'Merged');
     },
     // as the page says, with an address and a name put in; the test server has no signature

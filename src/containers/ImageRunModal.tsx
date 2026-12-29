@@ -31,9 +31,10 @@ import { appState } from '../state';
 import { errorMessage } from '../helpers';
 import {
     type ContainerNetwork, type ContainerSettings, type RestartPolicy,
-    checkPorts, containerCreate, containerStart, defaultSettings, isUrl, listBridges, networkdActive, quoteWords, splitWords,
+    checkPorts, containerCreate, containerStart, defaultSettings, fixedProblem, isUrl, listBridges, networkdActive, quoteWords, splitWords,
     validEnvName, validPath, validPort, validateContainerName,
 } from '../machinedApi/containers';
+import { useProblemInView } from '../shared/problem';
 import { sourceProblem, verificationHint } from './dialogs';
 import { FixedAddressFields, NO_ADDRESS } from './FixedAddress';
 import { containerState } from './state';
@@ -165,7 +166,7 @@ const EnvVar = ({ id, item, onChange, idx, removeitem, validationFailed }: RowPr
 
 const HelpButton = ({ label, children }: { label: string, children: React.ReactNode }) => (
     <Popover aria-label={label} enableFlip bodyContent={children}>
-        <Button variant="plain" hasNoPadding aria-label={_("More info")} icon={<OutlinedQuestionCircleIcon />} />
+        <Button variant="plain" hasNoPadding aria-label={label} icon={<OutlinedQuestionCircleIcon />} />
     </Popover>
 );
 
@@ -214,6 +215,7 @@ export const ImageRunModal = ({ image }: { image?: Machine }) => {
     const [rowErrors, setRowErrors] = useState<{ publish?: RowErrors | undefined, volumes?: RowErrors | undefined, env?: RowErrors | undefined }>({});
     const [inProgress, setInProgress] = useState(false);
     const [dialogError, setDialogError] = useState<{ text: string, detail: string } | null>(null);
+    useProblemInView(dialogError, nameError, sourceError, rowErrors.publish, rowErrors.volumes, rowErrors.env);
 
     const selected = images.find(i => i.name == imageName);
     const ready = imageName ? !!selected : !!source.trim();
@@ -262,16 +264,16 @@ export const ImageRunModal = ({ image }: { image?: Machine }) => {
         const errors = {
             publish: network == "veth"
                 ? check(publish, {
-                    hostPort: item => validPort(item.hostPort) ? null : _("1 to 65535"),
-                    containerPort: item => validPort(item.containerPort) ? null : _("1 to 65535"),
+                    hostPort: item => validPort(item.hostPort) ? null : _("Enter a port from 1 to 65535."),
+                    containerPort: item => validPort(item.containerPort) ? null : _("Enter a port from 1 to 65535."),
                 })
                 : undefined,
             volumes: check(volumes, {
-                hostPath: item => validPath(item.hostPath) ? null : _("An absolute path without colons, backslashes and spaces"),
-                containerPath: item => validPath(item.containerPath) ? null : _("An absolute path without colons, backslashes and spaces"),
+                hostPath: item => validPath(item.hostPath) ? null : _("Enter an absolute path without colons, backslashes or spaces."),
+                containerPath: item => validPath(item.containerPath) ? null : _("Enter an absolute path without colons, backslashes or spaces."),
             }),
             env: check(env, {
-                envKey: item => validEnvName(item.envKey) ? null : _("Key must be a variable name"),
+                envKey: item => validEnvName(item.envKey) ? null : _("Use letters, digits and underscores. Do not start with a digit."),
             }),
         };
         const name = validateContainerName(containerName, appState.machines);
@@ -314,6 +316,13 @@ export const ImageRunModal = ({ image }: { image?: Machine }) => {
             restart: restartPolicy,
         };
 
+        // not only after a long download
+        const problem = settings.fixed && fixedProblem(settings.fixed);
+        if (problem) {
+            setDialogError({ text: _("The container could not be created"), detail: problem });
+            return;
+        }
+
         let origin: Machine;
         setInProgress(true);
         setDialogError(null);
@@ -340,7 +349,7 @@ export const ImageRunModal = ({ image }: { image?: Machine }) => {
             await containerCreate(from, containerName, settings);
             origin = from;
         } catch (ex) {
-            setDialogError({ text: _("Container failed to be created"), detail: errorMessage(ex) });
+            setDialogError({ text: _("The container could not be created"), detail: errorMessage(ex) });
             setFetching(null);
             setInProgress(false);
             return;
@@ -354,7 +363,7 @@ export const ImageRunModal = ({ image }: { image?: Machine }) => {
                 await containerStart({ ...origin, name: containerName, id: containerName });
             } catch (ex) {
                 appState.addNotification({
-                    text: cockpit.format(_("Failed to run container $0"), containerName),
+                    text: cockpit.format(_("Container $0 was created but could not be started"), containerName),
                     detail: errorMessage(ex),
                 });
             }
@@ -368,7 +377,6 @@ export const ImageRunModal = ({ image }: { image?: Machine }) => {
             <FormGroup id="image-name-group" fieldId='run-image-dialog-name' label={_("Name")} className="ct-m-horizontal">
                 <TextInput id='run-image-dialog-name'
                            className="image-name"
-                           placeholder={_("Container name")}
                            validated={nameError ? "error" : "default"}
                            value={containerName}
                            onChange={(_event, value) => { setContainerName(value); setNameError(null) }} />
@@ -387,7 +395,7 @@ export const ImageRunModal = ({ image }: { image?: Machine }) => {
                             </FormSelect>
                             {selected?.image?.type == "mstack" &&
                                 <FormHelper fieldId="create-image-image-select" variant="warning"
-                                            helperText={_("Containers of this image are not isolated from the host by a user namespace.")} />}
+                                            helperText={_("Containers of this image have no user namespace: root in the container is root on the host.")} />}
                         </FormGroup>
 
                         {!imageName &&
@@ -398,29 +406,29 @@ export const ImageRunModal = ({ image }: { image?: Machine }) => {
                                            validated={sourceError ? "error" : "default"}
                                            onChange={(_event, value) => onSourceChange(value)} />
                                 <FormHelper fieldId="run-image-dialog-source"
-                                            helperText={hint?.text ?? _("An image in a container registry, as host/name:tag, or the URL of a tar archive of an operating system tree.")}
+                                            helperText={hint?.text ?? _("A registry image as host/name:tag, or the URL of a tar archive with an operating system.")}
                                             helperTextInvalid={sourceError}
-                                            variant={hint?.warning ? "warning" : "default"} />
+                                            variant={sourceError ? "error" : hint?.warning ? "warning" : "default"} />
                             </FormGroup>}
 
                         <FormGroup fieldId='run-image-dialog-command' label={_("Command")}
                                labelHelp={
                                    <HelpButton label={_("Command help")}>
                                        {imageName || hint
-                                           ? _("The program to run in the container. Leave this empty to boot the operating system of the image.")
-                                           : _("The program to run in the container. Leave this empty for the one that the image names, or to boot its operating system if it names none.")}
+                                           ? _("The program to run. Leave empty to boot the operating system of the image.")
+                                           : _("The program to run. Leave empty to use the command of the image, or to boot its operating system if it has none.")}
                                    </HelpButton>
                                }>
                             <TextInput id='run-image-dialog-command'
                                    value={command}
-                                   placeholder={imageName || hint ? _("Boot the operating system") : _("The command of the image")}
+                                   placeholder={imageName || hint ? _("Boot the operating system") : _("Command of the image")}
                                    onChange={(_event, value) => setCommand(value)} />
                         </FormGroup>
 
                         <FormGroup fieldId='run-image-dialog-network' label={_("Network")}
                                labelHelp={
                                    <HelpButton label={_("Network help")}>
-                                       {_("A private network is a virtual Ethernet link to the host, or to a bridge of the host. The container asks for an address there by DHCP: its operating system does, as systemd does by itself, and the host does it for a container that only runs a program.")}
+                                       {_("A private network is a virtual link to the host or to one of its bridges. The container gets its address by DHCP.")}
                                    </HelpButton>
                                }>
                             <FormSelect id="run-image-dialog-network"
@@ -438,8 +446,8 @@ export const ImageRunModal = ({ image }: { image?: Machine }) => {
                             {network == "veth" && networkd === false &&
                                 <FormHelper fieldId="run-image-dialog-network" variant="warning"
                                             helperText={bridge
-                                                ? _("systemd-networkd does not run on this host: the container gets no address automatically, only from another DHCP server on the bridge.")
-                                                : _("systemd-networkd does not run on this host: the container gets no address automatically.")} />}
+                                                ? _("systemd-networkd is not running on the host. The container only gets an address from another DHCP server on the bridge.")
+                                                : _("systemd-networkd is not running on the host. The container gets no address automatically.")} />}
                         </FormGroup>
 
                         {bridge && runsProgram && <FixedAddressFields id="run-image-dialog" value={fixed} onChange={setFixed} />}
@@ -453,14 +461,15 @@ export const ImageRunModal = ({ image }: { image?: Machine }) => {
                                 <NumberInput
                                 value={memory}
                                 id="run-image-dialog-memory"
-                                min={0}
+                                min={1}
                                 isDisabled={!memoryConfigure}
                                 onClick={() => !memoryConfigure && setMemoryConfigure(true)}
                                 onPlus={() => setMemory(memory + 1)}
-                                onMinus={() => setMemory(Math.max(memory - 1, 0))}
+                                onMinus={() => setMemory(Math.max(memory - 1, 1))}
                                 minusBtnAriaLabel={_("Decrease memory")}
                                 plusBtnAriaLabel={_("Increase memory")}
-                                onChange={ev => setMemory(parseInt((ev.target as HTMLInputElement).value) || 0)} />
+                                onChange={ev => setMemory(parseInt((ev.target as HTMLInputElement).value) || 0)}
+                                onBlur={() => setMemory(value => Math.max(value, 1))} />
                                 <FormSelect id='memory-unit-select'
                                         aria-label={_("Memory unit")}
                                         value={memoryUnit}
@@ -477,7 +486,7 @@ export const ImageRunModal = ({ image }: { image?: Machine }) => {
                         <FormGroup fieldId='run-image-cpu-priority' label={_("CPU weight")}
                                labelHelp={
                                    <HelpButton label={_("CPU weight help")}>
-                                       {_("The CPU weight determines the priority of running containers. The default is 100. A container with twice the weight gets twice the CPU time when the host is busy.")}
+                                       {_("The default is 100. When the host is busy, a container with twice the weight gets twice the CPU time.")}
                                    </HelpButton>
                                }>
                             <Flex alignItems={{ default: 'alignItemsCenter' }} className="ct-input-group-spacer-sm modal-run-limiter" id="run-image-dialog-cpu-priority">
@@ -503,14 +512,14 @@ export const ImageRunModal = ({ image }: { image?: Machine }) => {
                         <FormGroup fieldId='run-image-dialog-restart-policy' label={_("Restart policy")}
                                labelHelp={
                                    <HelpButton label={_("Restart policy help")}>
-                                       {_("Restart policy to follow when the container exits. With \"Always\", the container also starts when the host boots.")}
+                                       {_("What happens when the container exits. With \"Always\", the container also starts when the host boots.")}
                                    </HelpButton>
                                }>
                             <FormSelect id="run-image-dialog-restart-policy"
                                     aria-label={_("Restart policy")}
                                     value={restartPolicy}
                                     onChange={(_event, value) => setRestartPolicy(value as RestartPolicy)}>
-                                <FormSelectOption value='no' key='no' label={_("No")} />
+                                <FormSelectOption value='no' key='no' label={_("Never")} />
                                 <FormSelectOption value='on-failure' key='on-failure' label={_("On failure")} />
                                 <FormSelectOption value='always' key='always' label={_("Always")} />
                             </FormSelect>
@@ -521,7 +530,7 @@ export const ImageRunModal = ({ image }: { image?: Machine }) => {
                     <FormSection>
                         {network == "veth"
                             ? <DynamicListForm id='run-image-dialog-publish'
-                                           emptyStateString={_("No ports exposed")}
+                                           emptyStateString={_("No ports mapped")}
                                            formclass='publish-port-form'
                                            label={_("Port mapping")}
                                            actionLabel={_("Add port mapping")}
@@ -530,10 +539,10 @@ export const ImageRunModal = ({ image }: { image?: Machine }) => {
                                            default={{ hostPort: null, containerPort: null, protocol: 'tcp' }}
                                            itemcomponent={PublishPort} />
                             : <FormGroup label={_("Port mapping")} id="run-image-dialog-publish-host">
-                                {_("The container shares the network of the host: the ports that its programs open are ports of the host.")}
+                                {_("Not needed: the container shares the network of the host, including its ports.")}
                             </FormGroup>}
                         <DynamicListForm id='run-image-dialog-volume'
-                                     emptyStateString={_("No volumes specified")}
+                                     emptyStateString={_("No volumes")}
                                      formclass='volume-form'
                                      label={_("Volumes")}
                                      actionLabel={_("Add volume")}
@@ -542,7 +551,7 @@ export const ImageRunModal = ({ image }: { image?: Machine }) => {
                                      default={{ hostPath: null, containerPath: null, mode: 'rw' }}
                                      itemcomponent={Volume} />
                         <DynamicListForm id='run-image-dialog-env'
-                                     emptyStateString={_("No environment variables specified")}
+                                     emptyStateString={_("No environment variables")}
                                      formclass='env-form'
                                      label={_("Environment variables")}
                                      actionLabel={_("Add variable")}
@@ -568,12 +577,12 @@ export const ImageRunModal = ({ image }: { image?: Machine }) => {
             <ModalFooter>
                 {fetching &&
                     <div id="run-image-dialog-progress" className="ct-grey-text">
-                        {cockpit.format(_("Downloading $0. The container is created afterwards, if this page stays open."), fetching)}
+                        {cockpit.format(_("Downloading $0. Keep this page open: the container is created after the download."), fetching)}
                         <div className="download-progress">{download?.progress}</div>
                     </div>}
                 <Button variant='primary' id="create-image-create-run-btn" onClick={() => onCreate(true)}
                         isDisabled={!ready || inProgress} isLoading={inProgress}>
-                    {_("Create and run")}
+                    {_("Create and start")}
                 </Button>
                 <Button variant='secondary' id="create-image-create-btn" onClick={() => onCreate(false)}
                         isDisabled={!ready || inProgress}>

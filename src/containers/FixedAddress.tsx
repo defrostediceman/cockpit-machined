@@ -32,10 +32,10 @@ export const FixedAddressFields = ({ id, value, onChange }: {
 
     return (
         <>
-            {field("address", _("IP address"), _("Automatic (DHCP)"), _("Leave this empty for DHCP, or enter a fixed address with prefix length, such as 192.0.2.10/24."))}
+            {field("address", _("IP address"), _("Automatic (DHCP)"), _("Leave empty for DHCP, or enter an address with prefix length, such as 192.0.2.10/24."))}
             {value.address.trim() && <>
                 {field("gateway", _("Gateway"), "", _("Without a gateway, the container only reaches its own network."))}
-                {field("dns", _("DNS servers"), "", _("Addresses, with spaces between them"))}
+                {field("dns", _("DNS servers"), "", _("Separate several addresses with spaces."))}
             </>}
         </>
     );
