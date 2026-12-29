@@ -127,13 +127,14 @@ CI runs on every pull request:
 2. `just check`
 3. `just dry-run`
 4. `just vm-ci`, which builds the test VM from the PR's RPMs, boots it under
-   KVM and runs every browser test group
+   KVM and runs every browser test group: `vms` in one job and the others in a
+   second one, as together they take longer than a job may
    (on GitHub's AMD runners, VMs inside the test VM are emulated)
 
-`just act` runs the same workflow locally with
-[act](https://nektosact.com/). `just act check` runs one job, `just act list`
-lists them. It runs as your user, so only run it on code you trust.
+`just act check` and `just act release` run those jobs locally with
+[act](https://nektosact.com/), `just act list` lists them. For the browser
+tests use `just vm-ci`: their two jobs need the same ports, so they can't run
+side by side on one host. It runs as your user, so only run it on code you trust.
 The recipe comes from
 [defrostediceman/actions](https://github.com/defrostediceman/actions), which
-it fetches on each run, so it needs the network. The browser job uses sudo
-and a few GB of `TMPDIR`: `TMPDIR=/var/tmp just act browser`.
+it fetches on each run, so it needs the network.
