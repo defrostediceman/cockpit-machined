@@ -10,17 +10,18 @@ its own.
 
 **Add rule** asks for what you want and works out the rest:
 
-1. **From and to**: anywhere, this host, an interface, an address, a network
+1. **From and to**: anywhere, the host, an interface, an address, a network
    or a set. Both directions is only for when either side may start a
    connection: replies come back without it.
-2. **What**: everything, or services and ports such as `ssh`, `443/tcp` and
+2. **Traffic**: everything, or services and ports such as `ssh`, `443/tcp` and
    `5000-5010/udp`. Then accept, reject or drop.
 3. **Review**: the exact lines for nftables, and where they go.
 
-The two ends decide the chain: `input` for what comes to this host, `output`
+The two ends decide the chain: `input` for what comes to the host, `output`
 for what it sends, `forward` for what passes through it. A rule that accepts
 goes in front of any rule that already decides all of its traffic. One that
-rejects or drops goes to the front, after the replies.
+rejects or drops goes to the front, after the replies if those come first.
+Connections that are already open are not closed then.
 
 ## Chains, rules and sets
 
@@ -40,7 +41,7 @@ rejects or drops goes to the front, after the replies.
 For the rules, the traffic of a bridge or bond port arrives on the bridge or
 bond. The page says so when a rule names a port.
 
-**Start with a typical host** makes a first firewall: replies, pings, ssh and
+**Use typical rules** makes a first firewall: replies, pings, ssh and
 Cockpit come in, and nothing else. It leaves traffic that passes through the
 host alone.
 
@@ -50,7 +51,7 @@ host alone.
   start again with every change to the firewall, and at boot. `prerouting` and
   `postrouting` only see the first packet of a connection.
 - A firewall of an earlier version counts from its next change on.
-- **Log matching packets** in a rule and **Log what the policy drops** in the
+- **Log matching packets** in a rule and **Log packets that the policy drops** in the
   policy of a chain send packets to NFLOG group 9090: about 10 a second for
   each nftables line. The counters count all.
 - **Logged packets** lists them while the page is open, with the chain and the
@@ -75,7 +76,7 @@ file.
 | Path | What |
 | --- | --- |
 | `/etc/nftables/cockpit-nftables.nft` | Permanent rules, as one nftables table `inet cockpit_nftables` |
-| `/run/cockpit-nftables` | Rules until the next boot |
+| `/run/cockpit-nftables` | Rules until the next reboot |
 | `cockpit-nftables.service` | Loads the permanent rules at boot with `nft -f` |
 | `nftables.service.d/50-cockpit-nftables.conf` | Loads them again after `nftables.service` starts or reloads |
 

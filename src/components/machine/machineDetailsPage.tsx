@@ -42,8 +42,9 @@ import type { StartOrder } from '../../machinedApi/vmorder';
 import { ownsImage } from '../../machinedApi/vmstorage';
 import { MachineStateLabel } from '../common/stateIcon.jsx';
 import {
-    AddDiskDialog, CdDialog, GrowDiskDialog, RemoveCardDialog, RemoveDiskDialog, SecureBootDialog, StartOrderDialog, VmNetworkDialog, bridgeLabel, networkLabels,
+    AddDiskDialog, AddVncDialog, CdDialog, EjectCdDialog, GrowDiskDialog, RemoveCardDialog, RemoveDiskDialog, SecureBootDialog, StartOrderDialog, VmNetworkDialog, bridgeLabel, networkLabels,
 } from './vmDeviceDialogs.jsx';
+import { VmRestartAlert, machineResourceId } from './restart.jsx';
 import { VmResourceDialog } from './vmResourceDialog.jsx';
 import { VncConsole } from './VncConsole.jsx';
 import { TerminalKeys } from '../common/ConsoleKeys';
@@ -51,7 +52,7 @@ import { SharesCard } from './vmShares.jsx';
 import { UsbCard } from './vmUsb.jsx';
 import { SnapshotsCard } from './vmSnapshots.jsx';
 import {
-    MachineActions, ProblemAlert, accessProblem, machineResourceId, startMachine, vmConfigProblem,
+    MachineActions, ProblemAlert, accessProblem, startMachine, vmConfigProblem,
 } from './machineActions.jsx';
 
 import './machineDetailsPage.scss';
@@ -89,7 +90,7 @@ const Autostart = ({ machine } : { machine: Machine }) => {
             await setAutostart(machine, runnerFor(machine), !autostart);
         } catch (ex) {
             appState.addNotification({
-                text: cockpit.format(_("Failed to change autostart of $0"), name),
+                text: cockpit.format(_("Autostart of $0 could not be changed"), name),
                 detail: errorMessage(ex),
                 resourceId: machineResourceId(machine),
             });
@@ -103,7 +104,7 @@ const Autostart = ({ machine } : { machine: Machine }) => {
                     isChecked={autostart}
                     isDisabled={accessProblem(connectionName) !== null}
                     onChange={onChange}
-                    label={_("Run when host boots")} />
+                    label={_("Start when the host boots")} />
         </Field>
     );
 };
@@ -129,7 +130,7 @@ const VmStartSettings = ({ machine } : { machine: Machine }) => {
             await vmConfigure(machine.name, { restart: !restart });
         } catch (ex) {
             appState.addNotification({
-                text: cockpit.format(_("Failed to change what $0 does after a crash"), machine.name),
+                text: cockpit.format(_("The restart setting of $0 could not be changed"), machine.name),
                 detail: errorMessage(ex),
                 resourceId: machineResourceId(machine),
             });
@@ -146,10 +147,10 @@ const VmStartSettings = ({ machine } : { machine: Machine }) => {
             <Field id={`${id}-start-order`} term={_("Start order")}>
                 <Flex spaceItems={{ default: 'spaceItemsSm' }}>
                     <FlexItem>{parts.join("; ") || _("None")}</FlexItem>
-                    <Button id={`${id}-start-order-edit`} variant="link" isInline
+                    <Button id={`${id}-start-order-edit`} variant="link" isInline aria-label={_("Edit start order")}
                             isDisabled={vmConfigProblem() !== null}
                             onClick={() => Dialogs.show(<StartOrderDialog machine={machine} current={order} onDone={load} />)}>
-                        {_("edit")}
+                        {_("Edit")}
                     </Button>
                 </Flex>
             </Field>
@@ -158,7 +159,7 @@ const VmStartSettings = ({ machine } : { machine: Machine }) => {
                         isChecked={restart}
                         isDisabled={vmConfigProblem() !== null}
                         onChange={onRestart}
-                        label={_("Start again")} />
+                        label={_("Restart automatically")} />
             </Field>
         </>
     );
@@ -194,13 +195,13 @@ const VmResources = ({ machine } : { machine: Machine }) => {
                 <Flex spaceItems={{ default: 'spaceItemsSm' }}>
                     <FlexItem>{format(value)}</FlexItem>
                     {running && next && next != value &&
-                        <FlexItem id={`${id}-${what}-pending`}>{cockpit.format(_("($0 after shutting down)"), format(next))}</FlexItem>}
+                        <FlexItem id={`${id}-${what}-pending`}>{cockpit.format(_("($0 after a reboot)"), format(next))}</FlexItem>}
                     {canEdit &&
-                        <Button id={`${id}-${what}-edit`} variant="link" isInline
+                        <Button id={`${id}-${what}-edit`} variant="link" isInline aria-label={what == "cpu" ? _("Edit vCPUs") : _("Edit memory")}
                                 isDisabled={vmConfigProblem() !== null}
                                 onClick={() => Dialogs.show(<VmResourceDialog machine={machine} what={what}
                                                                               current={next} onSaved={load} />)}>
-                            {_("edit")}
+                            {_("Edit")}
                         </Button>}
                 </Flex>
             </Field>
@@ -216,14 +217,14 @@ const VmResources = ({ machine } : { machine: Machine }) => {
             {settings && machine.image && (!running || running.unit == `systemd-vmspawn@${machine.name}.service`) &&
                 <Field id={`${id}-firmware`} term={_("Firmware")}>
                     <Flex spaceItems={{ default: 'spaceItemsSm' }}>
-                        <FlexItem>{settings.secureBoot ? _("UEFI with Secure Boot, Microsoft's keys") : _("UEFI")}</FlexItem>
+                        <FlexItem>{settings.secureBoot ? _("UEFI with Secure Boot (Microsoft keys)") : _("UEFI")}</FlexItem>
                         {running && canEditFirmware &&
-                            <FlexItem>{_("(can be changed while shut off)")}</FlexItem>}
+                            <FlexItem>{_("(can be changed while the VM is off)")}</FlexItem>}
                         {!running && canEditFirmware &&
-                            <Button id={`${id}-firmware-edit`} variant="link" isInline
+                            <Button id={`${id}-firmware-edit`} variant="link" isInline aria-label={_("Edit firmware")}
                                     isDisabled={vmConfigProblem() !== null}
                                     onClick={() => Dialogs.show(<SecureBootDialog machine={machine} current={settings.secureBoot} onDone={load} />)}>
-                                {_("edit")}
+                                {_("Edit")}
                             </Button>}
                     </Flex>
                 </Field>}
@@ -262,28 +263,28 @@ const OverviewCard = ({ machine } : { machine: Machine }) => {
             <CardBody>
                 <Flex className="overview-tab" direction={{ default: "column" }}>
                     <FlexItem>
+                        <Content component={ContentVariants.h3}>{_("General")}</Content>
                         <DescriptionList isHorizontal>
-                            <Content component={ContentVariants.h4}>{_("General")}</Content>
-                            <Field id={`${id}-connection`} term={_("Connection")}>
-                                {rephraseUI("connections", machine.connectionName)}
-                            </Field>
                             <Field id={`${id}-state-field`} term={_("State")}>
                                 <MachineStateLabel machine={machine} valueId={`${id}-state`} />
+                            </Field>
+                            <Field id={`${id}-connection`} term={_("Connection")}>
+                                {rephraseUI("connections", machine.connectionName)}
                             </Field>
                             {vm && <VmResources machine={machine} />}
                             {machine.image && <Autostart machine={machine} />}
                             {vm && machine.image && machine.connectionName == "system" && <VmStartSettings machine={machine} />}
                             {machine.guest &&
                                 <Field id={`${id}-autostart`} term={_("Autostart")}>
-                                    {machine.guest.enabled ? _("Runs when host boots") : _("Does not run when host boots")}
+                                    {machine.guest.enabled ? _("Starts when the host boots") : _("Does not start when the host boots")}
                                 </Field>}
                         </DescriptionList>
                     </FlexItem>
                     <FlexItem>
+                        <Content component={ContentVariants.h3}>
+                            {vm ? _("Details") : _("Container details")}
+                        </Content>
                         <DescriptionList isHorizontal>
-                            <Content component={ContentVariants.h4}>
-                                {vm ? _("Hypervisor details") : _("Container details")}
-                            </Content>
                             <Field id={`${id}-os`} term={_("Operating system")}>
                                 {running?.osRelease.PRETTY_NAME || running?.osRelease.NAME}
                             </Field>
@@ -293,7 +294,7 @@ const OverviewCard = ({ machine } : { machine: Machine }) => {
                             <Field id={`${id}-unit`} term={_("Unit")}>{unit}</Field>
                             {machine.guest && <>
                                 <Field id={`${id}-unit-description`} term={_("Description")}>{machine.guest.description}</Field>
-                                <Field id={`${id}-unit-file`} term={_("Set up in")}>
+                                <Field id={`${id}-unit-file`} term={_("Configured in")}>
                                     {[machine.guest.file, ...machine.guest.documentation.map(address => address.replace(/^file:\/\//, ""))].join(", ")}
                                 </Field>
                             </>}
@@ -402,13 +403,12 @@ const GraphicalConsole = ({ machine } : { machine: Machine }) => {
 
 const ConsoleCard = ({ machine } : { machine: Machine }) => {
     const [terminal, setTerminal] = useState<TerminalState | null>(null);
+    const Dialogs = useDialogs();
     const vm = isVm(machine);
     const isUp = ["running", "paused", "io-error"].includes(machine.state);
     const supported = vm ? machine.running?.service == "systemd-vmspawn" : true;
     const id = machineId(machine) + "-consoles";
     const [type, setType] = useState<"graphical" | "serial">("graphical");
-    const [adding, setAdding] = useState(false);
-    const [added, setAdded] = useState(false);
     const sockets = machine.running?.consoles;
     // Without administrative access, nobody gets at the sockets of these
     const root = vm && !!superuser.allowed;
@@ -420,21 +420,6 @@ const ConsoleCard = ({ machine } : { machine: Machine }) => {
 
     const connect = () => setTerminal(new TerminalState(
         serial ? vmSerialChannel(machine) : vm ? vmConsoleChannel(machine) : machineShellChannel(machine)));
-
-    async function onAdd() {
-        setAdding(true);
-        try {
-            await vmConfigure(machine.name, {});
-            setAdded(true);
-        } catch (ex) {
-            appState.addNotification({
-                text: cockpit.format(_("Failed to add VNC to VM $0"), machine.name),
-                detail: errorMessage(ex),
-                resourceId: machineResourceId(machine),
-            });
-        }
-        setAdding(false);
-    }
 
     // Close it when leaving the page, and when the machine stops
     useEffect(() => {
@@ -462,12 +447,14 @@ const ConsoleCard = ({ machine } : { machine: Machine }) => {
 
     let body;
     if (!isUp) {
+        const busy = appState.isOperationInProgress(machine);
         const runButton = (machine.image || machine.guest) && machine.state == "shut off" &&
-            <Button variant="secondary" onClick={() => startMachine(machine, runnerFor(machine))}>{_("Run")}</Button>;
-        body = empty(vm ? _("Start the virtual machine to access the console") : _("Start the container to open a shell in it"),
+            <Button variant="secondary" isLoading={busy} isDisabled={busy || accessProblem(machine.connectionName) !== null}
+                    onClick={() => startMachine(machine, runnerFor(machine))}>{_("Start")}</Button>;
+        body = empty(vm ? _("Start the VM to use the console") : _("Start the container to open a shell in it"),
                      runButton);
     } else if (!supported) {
-        body = empty(_("The console of this virtual machine is not available here"));
+        body = empty(_("The console of this VM is not available"));
     } else if (graphical) {
         body = <GraphicalConsole machine={machine} />;
     } else if (!terminal) {
@@ -490,13 +477,9 @@ const ConsoleCard = ({ machine } : { machine: Machine }) => {
                             <ToggleGroupItem buttonId={`${id}-serial`} text={_("Serial")} isSelected={!graphical}
                                              onChange={() => setType("serial")} />
                         </ToggleGroup>}
-                    {canAdd && (added
-                        ? _("Restart this virtual machine to access its graphical console")
-                        : (
-                            <Button id={`${id}-add-vnc`} variant="secondary" isLoading={adding}
-                                    isDisabled={adding || vmConfigProblem() !== null}
-                                    onClick={onAdd}>{_("Add VNC")}</Button>
-                        ))}
+                    {canAdd &&
+                        <Button id={`${id}-add-vnc`} variant="secondary" isDisabled={vmConfigProblem() !== null}
+                                onClick={() => Dialogs.show(<AddVncDialog machine={machine} />)}>{_("Add graphical console")}</Button>}
                     {terminal &&
                         <Button variant="secondary" onClick={() => setTerminal(null)}>{_("Disconnect")}</Button>}
                 </>
@@ -521,7 +504,6 @@ const DisksCard = ({ machine } : { machine: Machine }) => {
     const [cdrom, setCdrom] = useState<string | null>(null);
     const [disks, setDisks] = useState<ExtraDisk[]>([]);
     const [sizes, setSizes] = useState<Record<string, DiskSize>>({});
-    const [ejecting, setEjecting] = useState(false);
     // only for what "Run" starts, and as the system configuration
     const canEdit = vm && !!image && machine.connectionName == "system";
     const blocked = vmConfigProblem() !== null;
@@ -540,21 +522,6 @@ const DisksCard = ({ machine } : { machine: Machine }) => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
     useEffect(load, [machine.name, machine.connectionName, machine.state, vm]);
 
-    async function onEject() {
-        setEjecting(true);
-        try {
-            await vmConfigure(machine.name, { cdrom: null });
-        } catch (ex) {
-            appState.addNotification({
-                text: cockpit.format(_("Disk $0 failed to get ejected from VM $1"), cdrom, machine.name),
-                detail: errorMessage(ex),
-                resourceId: machineResourceId(machine),
-            });
-        }
-        setEjecting(false);
-        load();
-    }
-
     const growButton = (buttonId: string, path: string, size: number) =>
         <Button id={buttonId} variant="secondary" size="sm"
                 onClick={() => Dialogs.show(<GrowDiskDialog machine={machine} path={path} size={size} used={sizes[path]?.usage ?? 0} onDone={load} />)}>
@@ -562,9 +529,9 @@ const DisksCard = ({ machine } : { machine: Machine }) => {
         </Button>;
 
     const ejectButton = canEdit &&
-        <Button id={`${id}-eject`} variant="secondary" size="sm" isLoading={ejecting} isDisabled={ejecting || blocked}
-                onClick={onEject}>
-            {machine.running ? _("Eject after shutting down") : _("Eject")}
+        <Button id={`${id}-eject`} variant="secondary" size="sm" isDisabled={blocked}
+                onClick={() => Dialogs.show(<EjectCdDialog machine={machine} path={cdrom ?? ""} onDone={load} />)}>
+            {_("Eject")}
         </Button>;
 
     return (
@@ -584,7 +551,7 @@ const DisksCard = ({ machine } : { machine: Machine }) => {
                 <CardTitle component="h2">{vm ? _("Disks") : _("Storage")}</CardTitle>
             </CardHeader>
             <ListingTable variant="compact" aria-label={vm ? _("Disks") : _("Storage")}
-                          emptyCaption={_("systemd-machined does not know about storage of this machine")}
+                          emptyCaption={_("The disks of this VM are not known")}
                           columns={[_("Device"), _("Used"), _("Capacity"), _("Access"), _("Source"), { title: "", props: { "aria-label": _("Actions") } }]}
                           rows={[...(image
                               ? [{
@@ -592,11 +559,12 @@ const DisksCard = ({ machine } : { machine: Machine }) => {
                                       { title: rephraseUI("imageTypes", image.type) },
                                       { title: image.usage !== null ? cockpit.format_bytes(image.usage, { base2: true }) : "" },
                                       { title: imageSize !== null ? cockpit.format_bytes(imageSize, { base2: true }) : "" },
-                                      { title: <span id={`${id}-image-read-only`}>{image.readOnly ? _("Read-only") : _("Writeable")}</span> },
-                                      { title: <span id={`${id}-image-path`}>{image.fsPath ?? ""}</span> },
+                                      { title: <span id={`${id}-image-read-only`}>{image.readOnly ? _("Read-only") : _("Writable")}</span> },
+                                      { title: <span id={`${id}-image-path`}>{image.fsPath ?? ""}</span>, props: { modifier: "breakWord" as const } },
                                       {
                                           title: ownsImage(machine) && image.fsPath && imageSize !== null &&
-                                              growButton(`${id}-image-grow`, image.fsPath, imageSize)
+                                              growButton(`${id}-image-grow`, image.fsPath, imageSize),
+                                          props: { className: "pf-v6-c-table__action" },
                                       },
                                   ],
                                   props: { key: "image" },
@@ -605,12 +573,12 @@ const DisksCard = ({ machine } : { machine: Machine }) => {
                           ...(cdrom
                               ? [{
                                   columns: [
-                                      { title: _("CD/DVD disc") },
+                                      { title: _("CD or DVD") },
                                       { title: "" },
                                       { title: "" },
                                       { title: _("Read-only") },
-                                      { title: <span id={`${id}-cdrom-path`}>{cdrom}</span> },
-                                      { title: ejectButton },
+                                      { title: <span id={`${id}-cdrom-path`}>{cdrom}</span>, props: { modifier: "breakWord" as const } },
+                                      { title: ejectButton, props: { className: "pf-v6-c-table__action" } },
                                   ],
                                   props: { key: "cdrom" },
                               }]
@@ -625,19 +593,19 @@ const DisksCard = ({ machine } : { machine: Machine }) => {
                                           ? cockpit.format_bytes(sizes[disk.path].capacity, { base2: true })
                                           : ""
                                   },
-                                  { title: _("Writeable") },
-                                  { title: <span id={`${id}-disk-${index}-path`}>{disk.path}</span> },
+                                  { title: _("Writable") },
+                                  { title: <span id={`${id}-disk-${index}-path`}>{disk.path}</span>, props: { modifier: "breakWord" as const } },
                                   {
                                       title: canEdit && <>
                                           {ownsImage(machine) && disk.format == "raw" && vmOwnsDisk(machine.name, disk) && sizes[disk.path] &&
                                               growButton(`${id}-disk-${index}-grow`, disk.path, sizes[disk.path].capacity)}
-                                          {" "}
-                                          <Button id={`${id}-disk-${index}-remove`} variant="secondary" size="sm"
+                                          <Button id={`${id}-disk-${index}-remove`} variant="secondary" size="sm" isDanger
                                                   isDisabled={blocked}
                                                   onClick={() => Dialogs.show(<RemoveDiskDialog machine={machine} disk={disk} onDone={load} />)}>
                                               {_("Remove")}
                                           </Button>
-                                      </>
+                                      </>,
+                                      props: { className: "pf-v6-c-table__action" },
                                   },
                               ],
                               props: { key: disk.arg },
@@ -695,19 +663,19 @@ const NetworksCard = ({ machine } : { machine: Machine }) => {
         if (!isUp)
             return "";
         if (!vmspawn)
-            return _("The network interfaces of this machine are not known here");
+            return _("The network interfaces of this VM are not known");
         if (!links)
-            return _("Looking for the network interface");
+            return _("Loading");
         if (link?.dev)
             return networkd
                 ? _("No addresses found yet")
-                : _("No addresses found. systemd-networkd does not run on this host, so nothing gives this machine one.");
+                : _("No address, because systemd-networkd is not running on the host");
         if (network == "user")
-            return _("User mode networking: the address of this machine is not visible from the host.");
+            return _("Not visible from the host in user mode");
         // QEMU makes the interfaces after the first, and does not start without them
         if (card != 1)
-            return _("Available when the virtual machine is started again");
-        return _("The network interface of this machine was not found on the host");
+            return _("Available after a reboot");
+        return _("Not found on the host");
     };
 
     const vmRow = (card: number, network: VmNetwork | undefined, bridge: string | null, mac: string | null, vlan?: VmVlan) => {
@@ -734,11 +702,11 @@ const NetworksCard = ({ machine } : { machine: Machine }) => {
             columns: [
                 {
                     title: <span id={`${prefix}-type`}>{bridge ? bridgeLabel(bridge, vlan) : network ? networkLabels()[network] : "tap"}
-                        {noEffect && " " + _("(no effect: this bridge does not keep VLANs apart)")}</span>
+                        {noEffect && " " + _("(no effect: the bridge does not separate VLANs)")}</span>
                 },
                 {
                     title: <span id={`${prefix}-mac`}>{pending
-                        ? neighbors[0].mac + " " + cockpit.format(_("($0 after shutting down)"), mac)
+                        ? neighbors[0].mac + " " + cockpit.format(_("($0 after a reboot)"), mac)
                         : mac ?? neighbors[0]?.mac ?? (network == "tap" ? _("Automatic") : "")}</span>
                 },
                 {
@@ -747,7 +715,8 @@ const NetworksCard = ({ machine } : { machine: Machine }) => {
                         : explain(card, network, link)
                 },
                 { title: <span id={`${prefix}-source`}>{link?.dev}</span> },
-                { title: link?.state == "UP" ? _("Up") : link?.state == "DOWN" ? _("Down") : link?.state ?? "" },
+                // a tap interface that works does not know its state
+                { title: link?.state == "UP" || link?.state == "UNKNOWN" ? _("Up") : link?.state == "DOWN" ? _("Down") : link?.state ?? "" },
                 { title: edit, props: { className: "pf-v6-c-table__action" } },
             ],
             props: { key: card },
@@ -784,7 +753,7 @@ const NetworksCard = ({ machine } : { machine: Machine }) => {
                     <Button id={`${id}-network-add`} variant="secondary"
                             isDisabled={vmConfigProblem() !== null || (settings.network != "none" && freeCardId(settings.cards) === null)}
                             onClick={() => Dialogs.show(<VmNetworkDialog machine={machine} settings={settings.network == "none" ? { ...settings, network: "tap" } : settings}
-                                                                         id={settings.network == "none" ? 1 : null} onDone={loadSettings} />)}>
+                                                                         id={settings.network == "none" ? 1 : null} added onDone={loadSettings} />)}>
                         {_("Add network interface")}
                     </Button>
             }}>
@@ -792,8 +761,8 @@ const NetworksCard = ({ machine } : { machine: Machine }) => {
             </CardHeader>
             <ListingTable variant="compact" aria-label={_("Network interfaces")}
                           emptyCaption={settings?.network == "none"
-                              ? _("This machine has no network interface")
-                              : isUp ? _("No addresses found") : _("No network interfaces while shut off")}
+                              ? _("No network interfaces")
+                              : isUp ? _("No addresses found") : _("No network interfaces while the VM is off")}
                           columns={[
                               _("Type"), ...(vm ? [_("MAC address")] : []), _("IP address"), _("Source"), _("State"),
                               ...(vm ? [{ title: "", props: { screenReaderText: _("Actions") } }] : []),
@@ -816,14 +785,15 @@ export const MachineDetailsPage = ({ machine } : { machine: Machine }) => {
                     </PageBreadcrumb>
                     <PageSection hasBodyWrapper className="actions-pagesection" isWidthLimited>
                         <div className="vm-top-panel" data-vm-transient={!machine.image}>
-                            <h2 className="vm-name">{machine.name}</h2>
+                            <h1 className="vm-name">{machine.name}</h1>
                             <MachineActions machine={machine} isDetailsPage />
                         </div>
                         <ProblemAlert problem={machine.connectionName == "system" ? vmConfigProblem() : null} />
+                        <VmRestartAlert machine={machine} />
                         {machine.state == "io-error" &&
                             <Alert id="vm-disk-error" className="vm-problem" variant="danger" isInline
-                                   title={_("A disk error stopped this virtual machine")}>
-                                {_("The file system of the host that holds one of its disks, or the disk itself, is full or has failed. The virtual machine waits. Once there is space again, it goes on with Resume.")}
+                                   title={_("A disk error stopped the VM")}>
+                                {_("A disk of the VM, or the host file system that holds it, is full or has failed. Free up space, then select Resume. The VM keeps its state until then.")}
                             </Alert>}
                     </PageSection>
                 </PageGroup>
@@ -833,10 +803,10 @@ export const MachineDetailsPage = ({ machine } : { machine: Machine }) => {
                         <UsageCard machine={machine} />
                         <ConsoleCard machine={machine} />
                         <DisksCard machine={machine} />
+                        <NetworksCard machine={machine} />
                         <SharesCard machine={machine} />
                         <UsbCard machine={machine} />
                         <SnapshotsCard machine={machine} />
-                        <NetworksCard machine={machine} />
                     </Gallery>
                 </PageSection>
             </Page>

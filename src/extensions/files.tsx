@@ -37,15 +37,15 @@ const FileState = ({ file }: { file: ShippedFile }) => {
     case "used":
         return <Label color="green">{_("In use")}</Label>;
     case "changed":
-        return <Label color="orange">{_("Changed on this host")}</Label>;
+        return <Label color="orange">{_("Changed on the host")}</Label>;
     case "same":
-        return <Label color="orange">{_("Copied on this host, same content")}</Label>;
+        return <Label color="orange">{_("Copied on the host, same content")}</Label>;
     case "deleted":
-        return <Label color="orange">{file.by ? cockpit.format(_("Deleted on this host with $0"), "/" + file.by) : _("Deleted on this host")}</Label>;
+        return <Label color="orange">{file.by ? cockpit.format(_("Deleted on the host with $0"), "/" + file.by) : _("Deleted on the host")}</Label>;
     case "replaced":
-        return <Label color="orange">{file.by ? cockpit.format(_("Replaced on this host by $0"), "/" + file.by) : _("Replaced on this host")}</Label>;
+        return <Label color="orange">{file.by ? cockpit.format(_("Replaced on the host by $0"), "/" + file.by) : _("Replaced on the host")}</Label>;
     case "covered":
-        return <Label color="grey">{cockpit.format(_("$0 also has it and takes precedence"), file.by ?? "")}</Label>;
+        return <Label color="grey">{cockpit.format(_("Overridden by $0"), file.by ?? "")}</Label>;
     }
 };
 
@@ -54,24 +54,25 @@ export const RestoreDialog = ({ extension, layers, file, files }: {
 }) => {
     const Dialogs = useDialogs();
     const [difference, setDifference] = useState<string | null>(null);
+    const [problem, setProblem] = useState<string | null>(null);
     const wasDeleted = file.state == "deleted";
     // a directory comes back as a whole
     const back = files.filter(f => f.state == file.state && hiddenBy(f) == hiddenBy(file));
 
     useEffect(() => {
         if (file.state == "changed")
-            readDifference(extension, layers, file).then(setDifference, () => setDifference(""));
+            readDifference(extension, layers, file).then(setDifference, ex => { setProblem(errorMessage(ex)); setDifference("") });
     }, [extension, layers, file]);
 
     return (
         <Modal id="extensions-restore-dialog" isOpen position="top" variant="medium" onClose={Dialogs.close}>
-            <ModalHeader title={_("Restore the file of the extension")} />
+            <ModalHeader title={_("Restore from the extension")} />
             <ModalBody>
                 <Stack hasGutter>
                     <div>
                         {wasDeleted
-                            ? cockpit.format(_("These were deleted on this host. The command below restores them from $0. They then receive its updates."), extension.name)
-                            : cockpit.format(_("The command below moves the file of this host to /root, so that the one from $0 is used. It then receives the updates of $0."), extension.name)}
+                            ? cockpit.format(_("These files were deleted on the host. The command restores them from $0. They then receive updates again."), extension.name)
+                            : cockpit.format(_("The command moves the file of the host to /root and uses the file from $0. That file then receives updates."), extension.name)}
                     </div>
                     <List>
                         {back.slice(0, 10).map(f => <ListItem key={f.path} className="extensions-path">{"/" + f.path}</ListItem>)}
@@ -80,16 +81,18 @@ export const RestoreDialog = ({ extension, layers, file, files }: {
                     {file.state == "changed" && difference === null && <div className="extensions-subtle">{_("Comparing...")}</div>}
                     {difference &&
                         <div>
-                            {_("Changes on this host that will no longer apply:")}
+                            {_("Changes on the host that will no longer apply:")}
                             <pre id="extensions-restore-dialog-diff" className="extensions-diff">{difference}</pre>
                         </div>}
+                    {problem &&
+                        <Alert isInline isPlain variant="warning" title={_("The files could not be compared")}>{problem}</Alert>}
                     {(file.state != "changed" || difference !== null) &&
                         <div>
                             {_("Run this command on the host:")}
                             <Command id="extensions-restore-dialog-command">{restoreCommand(layers, file)}</Command>
                         </div>}
                     <div className="extensions-subtle">
-                        {_("All configuration extensions are merged again for this. A service that has read the file already goes on with what it read until it is reloaded.")}
+                        {_("This merges all configuration extensions again. Reload or restart the services that use the file.")}
                     </div>
                 </Stack>
             </ModalBody>
@@ -123,7 +126,7 @@ export const Files = ({ extension, layers, shipped }: {
     }, [key]);
 
     if (!superuser.allowed)
-        return <p>{_("Administrative access is needed to look into the image")}</p>;
+        return <p>{_("Administrative access is needed to read the image")}</p>;
     if (problem)
         return <Alert isInline isPlain variant="danger" title={_("The image could not be read")}>{problem}</Alert>;
     if (!paths)
@@ -139,7 +142,7 @@ export const Files = ({ extension, layers, shipped }: {
             {known && layers &&
                 <div className="extensions-subtle">
                     {layers.kept
-                        ? cockpit.format(_("Changes to /etc are kept in $0. A file that was changed or deleted there does not get the updates of the extension."), layers.local)
+                        ? cockpit.format(_("Changes to /etc are kept in $0. Changed or deleted files do not receive updates from the extension."), layers.local)
                         : layers.writable
                             ? _("Changes to /etc are lost when the extensions are merged again.")
                             : _("/etc is read-only while configuration extensions are merged.")}
@@ -149,7 +152,7 @@ export const Files = ({ extension, layers, shipped }: {
                              value={filter} onChange={(_event, value) => setFilter(value)} onClear={() => setFilter("")} />}
             <ListingTable variant="compact"
                           aria-label={cockpit.format(_("Files of $0"), extension.name)}
-                          emptyCaption={paths.length == 0 ? _("This extension has no files") : _("No files match")}
+                          emptyCaption={paths.length == 0 ? _("This extension has no files") : _("No files match the filter")}
                           columns={known ? [_("File"), _("State"), { title: "", props: { screenReaderText: _("Actions") } }] : [_("File")]}
                           rows={matching.slice(0, SHOWN).map(path => {
                               const file = known?.get(path);

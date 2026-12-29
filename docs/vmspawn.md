@@ -15,13 +15,14 @@ The "Virtual machines" page runs disk images with
   a first user with a password. That user can become root with `sudo` or
   `doas` if the image has one.
 - Shows VMs that a full disk of the host has [stopped](#disk-space), and resumes them.
-- Starts, shuts down, reboots and kills VMs. A reboot shuts the guest down and
-  starts the VM again.
+- Starts, powers off and reboots VMs. A reboot powers the guest off
+  and starts the VM again.
 - Edits vCPUs and memory.
+- Offers a [reboot](#changes-to-a-running-vm) when a change needs one.
 - Adds and removes disks: new empty disks, existing images or block devices.
   Refuses a disk that is [in use](#disks-in-use).
 - Makes raw disks [larger](#larger-disks), and takes and restores
-  [snapshots](#snapshots). Only restoring needs the VM to be shut off.
+  [snapshots](#snapshots). Only restoring needs the VM to be off.
 - Switches networking between a tap interface on the host, a bridge of the
   host, QEMU user networking, and none. Sets the MAC address, and adds more
   [interfaces](#networks).
@@ -30,7 +31,7 @@ The "Virtual machines" page runs disk images with
 - Turns on [Secure Boot](#secure-boot) with the keys of Microsoft.
 - Shares [directories of the host](#shared-directories) with VMs.
 - Passes [USB devices of the host](#usb-devices) to VMs.
-- Inserts, changes and ejects a CD image, from the next start on.
+- Inserts, changes and ejects a CD image.
 - Opens VNC and serial consoles. On a touch screen they have a row of keys that
   a phone's keyboard lacks: Esc, Tab, Ctrl, Up and Down.
 - Opens the consoles of VMs that
@@ -72,7 +73,7 @@ page finds the services of the system that have `systemd-vmspawn` and
 - They are listed when they do not run as well, with their unit, its
   description, and the files in `Documentation=`. Those from a template or a
   generator are only listed while they run.
-- Run, shut down and force shut down act on the unit, so `Restart=` does not
+- Start, power off and force power off act on the unit, so `Restart=` does not
   start the VM again.
 - Nothing about them is changed here: not the settings, the disks or the
   autostart. Change the unit, or use the tool that wrote it.
@@ -83,9 +84,22 @@ power: `systemd-vmspawn` only shuts down guests with systemd that it can
 reach. So the page presses the VM's power button instead, and stops the unit
 once the guest is off.
 
-## Shutdown and reboot
+## Changes to a running VM
 
-A shutdown with the power button, and a reboot, are carried out on the host by
+vCPUs, memory, disks, CDs, shared directories, USB devices, and the type, number
+and MAC addresses of network interfaces change with the next start of the VM.
+After such a change the page offers to reboot the VM now or later. Until then
+the page of the VM shows **Reboot required**.
+
+- A reboot from inside the guest is not enough: it does not start QEMU again.
+- The bridge, the VLAN, the size of a disk, the start order and the restart after
+  a crash need no reboot.
+- The page compares what `systemd-vmspawn` was started with to its unit. It shows
+  nothing without administrative access, and for VMs in other units.
+
+## Power off and reboot
+
+A power-off with the power button, and a reboot, are carried out on the host by
 a temporary unit, `cockpit-machined-power-NAME.service`. It finishes the
 request even if the page is closed.
 
@@ -93,9 +107,10 @@ request even if the page is closed.
   that is still booting ignores it. If the guest has not shut down by then,
   the page reports an error, and the VM is not started again if the guest
   shuts down later.
-- Force shut down cancels a pending shutdown or reboot.
+- Force power off cancels a pending power-off or reboot. Data that is not saved in
+  the guest is lost.
 
-When the host shuts down or restarts, or something else stops the unit of a VM,
+When the host powers off or reboots, or something else stops the unit of a VM,
 its power button is pressed as well, for up to three minutes. After that the
 power is cut. `systemd-vmspawn` alone would cut it at once for every guest whose
 systemd it cannot reach. The package does this with a drop-in for
@@ -110,12 +125,12 @@ logged-in user or in other units.
 
 ## Crashes
 
-With **Start again** at "After a crash", systemd starts a VM again 10 seconds
+With **Restart automatically** at "After a crash", systemd starts a VM again 10 seconds
 after QEMU has crashed or was killed, such as when the host ran out of memory.
 After five starts in ten minutes it gives up, and the VM shows **Failed**. This
 also holds for a VM that cannot start.
 
-- A guest that shuts down, and a VM that you shut down or force off, stay off.
+- A guest that shuts down, and a VM that you power off, stay off.
 - A guest that hangs or whose kernel panics still runs for the host. On Linux,
   `kernel.panic=10` in the guest makes it reboot.
 - It is `Restart=on-failure` in the drop-in of the VM. A clone does not get it.
@@ -125,7 +140,7 @@ also holds for a VM that cannot start.
 A snapshot is a copy of the image of a VM, its EFI variables, the state of its
 TPM, and the disks that this page made for it. Restoring puts all of them back.
 
-- **Shut off**, the VM cannot be started until the copy is complete.
+- **Powered off**, the VM cannot be started until the copy is complete.
 - **While it runs**, the snapshot has what is on the disks, not what is in
   memory, as after a power cut: there is no agent in the guest that would
   prepare its file systems or databases. All disks, the EFI variables and the
@@ -206,7 +221,7 @@ Microsoft: the 2011 and 2023 certificates for Windows and for other systems.
 
 - Most distributions have a shim that is signed for them. Images without one,
   such as those of Alpine, do not start.
-- The setting can be changed while the VM is shut off. That makes new EFI
+- The setting can be changed while the VM is off. That makes new EFI
   variables for the VM: its own boot entries and keys are lost, and disks that
   its TPM unlocks can ask for their recovery key.
 - A snapshot has the EFI variables of then, so it is only restored while the
@@ -262,7 +277,7 @@ can be unplugged and plugged in at any time, and may be missing when the VM
 starts. A device is only for one VM.
 
 - The host loses the device whenever the VM starts, with autostart at each boot.
-  It gets it back when the VM shuts down, but after **Force shut down** only when
+  It gets it back when the VM shuts down, but after **Force power off** only when
   it is plugged in again.
 - The VM gets any device with the same vendor and product number, in any port,
   also one that the host uses. If two of a kind are plugged in when you add one,

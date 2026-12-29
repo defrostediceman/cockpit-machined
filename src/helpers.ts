@@ -23,8 +23,8 @@ const transform = (): Record<string, Record<string, string>> => ({
         paused: _("Paused"),
         'io-error': _("Stopped by disk error"),
         opening: _("Starting"),
-        closing: _("Shutting down"),
-        'shut off': _("Shut off"),
+        closing: _("Powering off"),
+        'shut off': _("Off"),
     },
     imageTypes: {
         directory: _("Directory"),

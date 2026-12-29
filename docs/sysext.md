@@ -7,12 +7,12 @@ into `/etc`. On image-based hosts they add software without a new image.
 ## What it does
 
 - Lists every extension with its version and state: merged, off, waiting to
-  be merged, or not for this host, with the reason.
+  be merged, or not compatible, with the reason.
 - Merges what was added or changed by hand.
 - Checks for updates and installs them, for extensions that a
   `systemd-sysupdate` component keeps.
-- Lists the files of each, and which of those in `/etc` this host has changed.
-- Shows the commands to add, remove, turn off and turn on an extension, and to
+- Lists the files of each, and which of those in `/etc` the host has changed.
+- Shows the commands to add, delete, turn off and turn on an extension, and to
   go back to a file of it. Run them in a terminal on the host. They start with
   `run0` where the host has no `sudo`.
 
@@ -21,14 +21,14 @@ into `/etc`. On image-based hosts they add software without a new image.
 systemd has no switch for a single extension. An empty directory of the same
 name, where systemd looks first, hides the image:
 
-| | Permanently | Until the next boot |
+| | Permanently | Until the next reboot |
 | --- | --- | --- |
 | System extension | `/etc/extensions/NAME` | `/run/extensions/NAME` |
 | Configuration extension | not possible | `/run/confexts/NAME` |
 
 `/etc` is read-only while a configuration extension is merged, unless it has
 a [writable layer](#changed-files-in-etc). Without one, a system extension can
-only be turned off until the next boot then.
+only be turned off until the next reboot then.
 
 The page can be part of an extension itself, `cockpit-image`. If you turn that
 one off, the page goes away. To get it back:
@@ -78,8 +78,11 @@ The page shows an extension as updatable if its image belongs to a component
 in `sysupdate.NAME.d`. [Install](install.md) has an example. "Check for
 updates" asks the server; nothing is downloaded until you update.
 
+Services that are already running keep the old version until you restart them.
+The page reminds you of that after an update or a merge.
+
 An update covers the whole component, so images that are released together
-stay together. The page shows no command to remove them, because the next
+stay together. The page shows no command to delete them, because the next
 update would bring them back: turn them off instead. An extension that is only a
 link to an image elsewhere can come back as well, when a tool on the host
 manages it. The page points that out.

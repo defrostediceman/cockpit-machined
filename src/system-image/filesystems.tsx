@@ -33,11 +33,13 @@ const stateText = ({ path, state }: Directory): string => {
 function explain({ path, state, extensions }: Directory, { usrOverlay }: HostImage): string {
     const parts = [];
     if (path == "/usr" && usrOverlay?.writable && usrOverlay.persistent)
-        parts.push(_("Made writable for a hotfix. Changes are lost with the next update."));
+        parts.push(_("Writable for a hotfix. Changes are lost with the next update."));
     else if (state == "transient")
-        parts.push(_("Changes are lost with the next restart."));
+        parts.push(_("Changes are lost with the next reboot."));
+    else if (state != USUAL[path])
+        parts.push(USUAL[path] == "read-only" ? _("Usually read-only.") : _("Usually persistent."));
     if (extensions)
-        parts.push(_("Extensions are merged into it."));
+        parts.push(_("Contains merged extensions."));
     return parts.join(" ");
 }
 

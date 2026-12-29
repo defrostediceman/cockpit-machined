@@ -38,17 +38,15 @@ let changes = 0;
 const TableRules = ({ table }: { table: FirewallTable }) =>
     <Loaded load={() => readTable(table)} deps={table.family + table.name + table.rules + ":" + changes} />;
 
-const TablesCard = ({ tables, problem }: { tables: FirewallTable[] | null | undefined, problem: string | null }) => (
+const TablesCard = ({ tables, problem }: { tables: FirewallTable[] | undefined, problem: string | null }) => (
     <Card id="firewall-tables" className="ct-card">
         <CardHeader>
-            <CardTitle component="h2">{_("All tables of nftables")}</CardTitle>
+            <CardTitle component="h2">{_("All nftables tables")}</CardTitle>
         </CardHeader>
         <CardBody>
             <ListingTable variant="compact"
                           aria-label={_("Firewall tables")}
-                          emptyCaption={problem ?? (tables === undefined || (tables === null && superuser.allowed === null)
-                              ? _("Loading...")
-                              : tables === null ? _("Administrative access is needed to see the firewall") : _("No tables"))}
+                          emptyCaption={problem ?? (tables === undefined ? _("Loading...") : _("No tables"))}
                           columns={[_("Table"), _("Family"), _("Hooks"), _("Chains"), _("Rules")]}
                           rows={(tables ?? []).map(t => ({
                               columns: [
@@ -88,10 +86,10 @@ const LegacyFirewall = ({ tables, onChange }: { tables: FirewallTable[] | null |
     };
     return (
         <Alert id="firewall-legacy" isInline variant="warning"
-               title={_("The firewall of an earlier version of this page is still on the host")}
-               actionLinks={!busy && <AlertActionLink onClick={remove}>{_("Remove it")}</AlertActionLink>}>
+               title={_("A firewall from an earlier version is still on the host")}
+               actionLinks={!busy && <AlertActionLink onClick={remove}>{_("Delete")}</AlertActionLink>}>
             <p>
-                {_("Table inet cockpit_machined, /etc/nftables/cockpit-machined.nft and cockpit-machined-firewall.service are no longer used. Removing them also removes the filtering of that table. Set up the rules here first.")}
+                {_("This deletes table inet cockpit_machined, /etc/nftables/cockpit-machined.nft and cockpit-machined-firewall.service. Their filtering stops. Add the rules here first.")}
             </p>
             {error && <p>{error}</p>}
         </Alert>
@@ -138,7 +136,7 @@ export const FirewallApp = () => {
                                        polls={polls} tables={tables}
                                        onChange={() => { changes++; setGeneration(g => g + 1) }} />
                         {tables && !problem && <LoggedCard tables={tables} />}
-                        <TablesCard tables={tables} problem={problem} />
+                        {tables !== null && <TablesCard tables={tables} problem={problem} />}
                     </Stack>
                 </PageSection>
             </Page>

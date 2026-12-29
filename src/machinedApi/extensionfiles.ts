@@ -113,7 +113,7 @@ const contents = new Map<string, Promise<ImageFile[]>>();
 export function readImageFiles(extension: Extension): Promise<ImageFile[]> {
     const { path } = extension;
     if (!path)
-        return Promise.reject(new Error(_("The image of this extension no longer exists")));
+        return Promise.reject(new Error(_("The image of the extension no longer exists.")));
     const key = [extension.class, extension.target, extension.changed].join("\0");
     let files = contents.get(key);
     if (!files) {
@@ -263,7 +263,7 @@ systemd-dissect --copy-from "$1" "/$2" "$dir/shipped" >/dev/null || exit 1
 diff -u --label "$3" --label "$4" -- "$dir/shipped" "$5" > "$dir/diff"
 [ $? -le 1 ] || exit 1
 head -c 20000 "$dir/diff"
-`, "sh", extension.path!, file.path, extension.name, _("this host"), `${layers.local}/${file.path.replace(/^etc\//, "")}`], root);
+`, "sh", extension.path!, file.path, extension.name, _("the host"), `${layers.local}/${file.path.replace(/^etc\//, "")}`], root);
 }
 
 /* What has to go for the file of the extension to be back: the file, or the

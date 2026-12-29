@@ -11,7 +11,7 @@ import { createRoot } from 'react-dom/client';
 import { NetworkApp } from './network/app.jsx';
 
 import "./network/network.scss";
-import "./shared/narrow.scss";
+import "./shared/layout.scss";
 
 document.addEventListener("DOMContentLoaded", () => {
     createRoot(document.getElementById('app')!).render(<NetworkApp />);

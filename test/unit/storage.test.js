@@ -66,7 +66,7 @@ const only = (devices, name) => devices.find(d => d.name == name);
 describe("the tree of lsblk", () => {
     test("of an image-based host, without the loop devices that nothing here uses", () => {
         const devices = parseDevices(json(IMAGE));
-        assert.deepEqual(tree(devices), ["sr0", "nvme0n1", "  nvme0n1p1", "  nvme0n1p2", "  nvme0n1p3"]);
+        assert.deepEqual(tree(devices), ["nvme0n1", "  nvme0n1p1", "  nvme0n1p2", "  nvme0n1p3", "sr0"]);
         const root = only(devices, "nvme0n1p3");
         assert.deepEqual(root.mountpoints, ["/etc", "/sysroot", "/var", "/var/lib/containers/storage/overlay"]);
         assert.deepEqual([root.size, root.fstype, root.label, root.fssize], [1022059610112, "ext4", "root", 1005880381440]);
@@ -90,6 +90,12 @@ describe("the tree of lsblk", () => {
         const [first, second] = IMAGE[1].children;
         const partitioned = { ...IMAGE[1], children: [first, { ...second, mountpoints: ["/mnt"] }] };
         assert.deepEqual(tree(parseDevices(json([partitioned]))), ["loop2", "  loop2p1", "  loop2p2"]);
+    });
+
+    test("with the disks first, and loop devices and optical drives last", () => {
+        const names = [["loop0", "loop"], ["md1", "raid1"], ["sda", "disk"], ["sr0", "rom"], ["vda", "disk"]];
+        const devices = names.map(([name, type]) => ({ name, type, size: 1, mountpoints: ["/mnt"] }));
+        assert.deepEqual(tree(parseDevices(json(devices))), ["sda", "vda", "md1", "loop0", "sr0"]);
     });
 
     test("without any device", () => assert.deepEqual(parseDevices(json([])), []));

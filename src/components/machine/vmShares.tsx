@@ -23,7 +23,7 @@ import type { Machine } from '../../types';
 import { errorMessage, isVm, machineId } from '../../helpers';
 import { type Share, canShare, getVmSettings, validMountPoint, vmAddShare, vmConfigure } from '../../machinedApi/engine';
 import { vmConfigProblem } from './machineActions.jsx';
-import { ActionDialog, AfterShutdown } from './vmDeviceDialogs.jsx';
+import { ActionDialog } from './vmDeviceDialogs.jsx';
 
 const _ = cockpit.gettext;
 
@@ -38,33 +38,32 @@ const AddShareDialog = ({ machine, onDone } : { machine: Machine, onDone: () => 
     // the field for files ends a directory with a slash
     const path = source.replace(/(.)\/+$/, "$1");
     const mountPoint = target.trim() || path;
-    const targetProblem = !path || validMountPoint(mountPoint) ? null : _("Enter an absolute path other than /");
+    const targetProblem = !path || validMountPoint(mountPoint) ? null : _("Enter an absolute path other than /.");
 
     return (
         <ActionDialog id="vm-add-share-dialog" title={cockpit.format(_("Share a directory with $0"), machine.name)}
-                      failure={_("The directory could not be shared")} actionLabel={_("Share")} onDone={onDone}
+                      failure={_("The directory could not be shared")} actionLabel={_("Share")} restart={machine} onDone={onDone}
                       problem={!possible || !path.startsWith("/") || targetProblem}
                       action={() => vmAddShare(machine, { source: path, target: mountPoint, readOnly })}>
-            <AfterShutdown machine={machine} />
             {!possible &&
-                <Alert id="vm-share-missing" variant="warning" isInline title={_("virtiofsd is not installed on this host")}>
-                    {_("systemd-vmspawn needs it to share directories.")}
+                <Alert id="vm-share-missing" variant="warning" isInline title={_("virtiofsd is not installed on the host")}>
+                    {_("Install virtiofsd to share directories.")}
                 </Alert>}
             <FormGroup label={_("Directory on the host")} fieldId="vm-share-source">
                 <FileAutoComplete id="vm-share-source" superuser="try" onlyDirectories
                                   onChange={value => setSource(value ?? "")} />
             </FormGroup>
             <FormGroup label={_("Mount point")} fieldId="vm-share-target">
-                <TextInput id="vm-share-target" value={target} placeholder={path || _("The same path")}
+                <TextInput id="vm-share-target" value={target} placeholder={path || _("Same path as on the host")}
                            validated={targetProblem ? "error" : "default"} onChange={(_ev, value) => setTarget(value)} />
                 <HelperText>
                     <HelperTextItem variant={targetProblem ? "error" : "default"}>
-                        {targetProblem ?? _("Guests with systemd mount the directory there when they start. In others, mount it by its tag.")}
+                        {targetProblem ?? _("VMs with systemd mount the directory there when they start. In other VMs, mount it by its tag.")}
                     </HelperTextItem>
                 </HelperText>
             </FormGroup>
             <Checkbox id="vm-share-read-only" label={_("Read-only")} isChecked={readOnly}
-                      description={_("Otherwise root in the virtual machine can change everything in the directory, with any owner.")}
+                      description={_("Otherwise root in the VM can change every file in the directory, whoever owns it.")}
                       onChange={(_ev, checked) => setReadOnly(checked)} />
         </ActionDialog>
     );
@@ -97,25 +96,24 @@ export const SharesCard = ({ machine } : { machine: Machine }) => {
                 <CardTitle component="h2">{_("Shared directories")}</CardTitle>
             </CardHeader>
             <ListingTable variant="compact" aria-label={_("Shared directories")}
-                          emptyCaption={_("No directories of the host are shared with this virtual machine")}
+                          emptyCaption={_("No shared directories")}
                           columns={[_("Directory on the host"), _("Mount point"), _("Access"), _("Tag"), { title: "", props: { screenReaderText: _("Actions") } }]}
                           rows={shares.map((share, index) => ({
                               columns: [
                                   { title: <span id={`${id}-share-${index}-source`}>{share.source}</span> },
                                   { title: share.target },
-                                  { title: share.readOnly ? _("Read-only") : _("Writeable") },
+                                  { title: share.readOnly ? _("Read-only") : _("Writable") },
                                   // systemd-vmspawn counts them
                                   { title: `mnt${index}` },
                                   {
                                       title: canEdit &&
                                           <Button id={`${id}-share-${index}-remove`} variant="secondary" size="sm" isDanger isDisabled={vmConfigProblem() !== null}
                                                   onClick={() => Dialogs.show(
-                                                      <ActionDialog id="vm-remove-share-dialog" title={cockpit.format(_("Stop sharing with $0?"), machine.name)}
-                                                                    failure={_("The setting could not be saved")} actionLabel={_("Stop sharing")} danger onDone={load}
+                                                      <ActionDialog id="vm-remove-share-dialog" title={cockpit.format(_("Remove shared directory from $0?"), machine.name)}
+                                                                    failure={_("The shared directory could not be removed")} actionLabel={_("Remove")} danger restart={machine} onDone={load}
                                                                     action={() => vmConfigure(machine.name, { removeArg: share.arg })}>
-                                                          <AfterShutdown machine={machine} />
                                                           <FormGroup label={_("Directory on the host")} hasNoPaddingTop>{share.source}</FormGroup>
-                                                          {_("The files in it are kept.")}
+                                                          {_("The files on the host are kept.")}
                                                       </ActionDialog>)}>
                                               {_("Remove")}
                                           </Button>,

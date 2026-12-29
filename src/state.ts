@@ -86,6 +86,11 @@ export class AppState extends EventEmitter<AppStateEvents> {
 
     // Operations in progress, so that buttons can show a spinner
 
+    /* The machine as it is now, as a dialog keeps the one that it was opened with */
+    current(machine: Machine): Machine | undefined {
+        return this.machines.find(m => m.connectionName == machine.connectionName && m.name == machine.name);
+    }
+
     #operations = new Set<string>();
 
     isOperationInProgress(machine: Machine): boolean {
@@ -127,7 +132,7 @@ export class AppState extends EventEmitter<AppStateEvents> {
                     // complain once, not every few seconds
                     if (!this.#refreshFailed[connectionName]) {
                         this.addNotification({
-                            text: _("Failed to list machines"),
+                            text: _("The VMs and containers could not be listed"),
                             detail: errorMessage(ex),
                         });
                     }

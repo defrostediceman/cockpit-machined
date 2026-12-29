@@ -168,9 +168,9 @@ export function invalidRule(ruleset: Ruleset, chain: string, rule: Rule): string
         for (const name of sets) {
             const set = ruleset.sets.find(s => s.name == name);
             if (!set)
-                return cockpit.format(_("There is no set with the name $0"), name);
+                return cockpit.format(_("Set $0 does not exist"), name);
             if (set.type != FIELDS[field])
-                return cockpit.format(_("The set $0 cannot be used here because of its contents"), name);
+                return cockpit.format(_("Set $0 has the wrong type for this field"), name);
         }
         const bad = plain.find(value => !valid[FIELDS[field]](value));
         if (bad !== undefined)
@@ -178,13 +178,13 @@ export function invalidRule(ruleset: Ruleset, chain: string, rule: Rule): string
     }
 
     if (rule.iif && (chain == "output" || chain == "postrouting"))
-        return _("Traffic from this host has no incoming interface here");
+        return _("This chain cannot match an incoming interface");
     if (rule.oif && (chain == "input" || chain == "prerouting"))
-        return _("The outgoing interface is not known yet here");
+        return _("This chain cannot match an outgoing interface");
     if (rule.comment !== undefined && !validComment(rule.comment))
-        return _("A comment can have up to 120 characters, without quotes and backslashes");
+        return _("A comment can have up to 120 characters, without quotes or backslashes");
     if (familiesOf(rule).length == 0)
-        return _("IPv4 and IPv6 addresses cannot be in the same connection");
+        return _("All addresses and the IP version of a rule must match");
 
     const { action } = rule;
     if (action.type == "masquerade" && chain != "postrouting")
@@ -198,15 +198,15 @@ export function invalidRule(ruleset: Ruleset, chain: string, rule: Rule): string
             return _("A port forward needs at least one port");
         const { sets, plain } = split(rule.services);
         if (sets.length > 0 || resolveServices(plain).protocols.length > 0)
-            return _("A port forward needs ports, and not sets or whole protocols");
+            return _("A port forward needs ports, not sets or protocols");
         if (action.port !== undefined && !(Number.isInteger(action.port) && action.port >= 1 && action.port <= 65535))
             return _("A port is a number from 1 to 65535");
     }
     if (isNat(chain) && ["reject", "drop", "jump"].includes(action.type))
-        return _("The chains for address translation do not filter");
+        return _("This chain cannot reject, drop or jump");
     if (action.type == "jump") {
         if (isHook(action.chain) || !ruleset.chains.some(c => c.name == action.chain))
-            return cockpit.format(_("There is no chain with the name $0 to jump to"), action.chain);
+            return cockpit.format(_("There is no chain $0 to jump to"), action.chain);
     }
     return null;
 }
@@ -245,28 +245,28 @@ export function invalidRuleset(ruleset: Ruleset): string | null {
     const sets = new Set<string>();
     for (const { name, type, elements } of ruleset.sets) {
         if (!validName(name))
-            return cockpit.format(_("\"$0\" cannot be the name of a set"), name);
+            return cockpit.format(_("\"$0\" is not a valid set name"), name);
         if (writtenAs(type, name).some(n => sets.has(n)))
-            return cockpit.format(_("There are two sets with the name $0"), name);
+            return cockpit.format(_("The set name $0 is already in use"), name);
         writtenAs(type, name).forEach(n => sets.add(n));
         if (!has(valid, type))
             return cockpit.format(_("Set $0: \"$1\" is not a valid set type"), name, type);
         const bad = elements.find(e => !valid[type](e) || (type == "ports" && resolveServices([e]).protocols.length > 0));
         if (bad !== undefined)
-            return cockpit.format(_("Set $0: \"$1\" cannot be in it"), name, bad);
+            return cockpit.format(_("Set $0: \"$1\" is not a valid element"), name, bad);
     }
 
     const chains = new Set<string>();
     for (const { name, policy, log, rules } of ruleset.chains) {
         if (!validName(name))
-            return cockpit.format(_("\"$0\" cannot be the name of a chain"), name);
+            return cockpit.format(_("\"$0\" is not a valid chain name"), name);
         if (chains.has(name))
-            return cockpit.format(_("There are two chains with the name $0"), name);
+            return cockpit.format(_("The chain name $0 is already in use"), name);
         chains.add(name);
         if (policy !== undefined && (!isHook(name) || !["accept", "drop"].includes(policy) || (isNat(name) && policy != "accept")))
             return cockpit.format(_("Chain $0 cannot have the policy \"$1\""), name, policy);
         if (log && policy != "drop")
-            return cockpit.format(_("Chain $0 can only log what its policy drops"), name);
+            return cockpit.format(_("Chain $0 can only log packets when its policy is drop"), name);
         for (const [index, rule] of rules.entries()) {
             const wrong = invalidRule(ruleset, name, rule);
             if (wrong)

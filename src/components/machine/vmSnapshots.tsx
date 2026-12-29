@@ -10,6 +10,7 @@ import { Button } from "@patternfly/react-core/dist/esm/components/Button";
 import { Card, CardHeader, CardTitle } from '@patternfly/react-core/dist/esm/components/Card';
 import { FormGroup } from "@patternfly/react-core/dist/esm/components/Form";
 import { TextInput } from "@patternfly/react-core/dist/esm/components/TextInput";
+import { Tooltip } from "@patternfly/react-core/dist/esm/components/Tooltip";
 import { ListingTable } from "cockpit-components-table.jsx";
 import { useDialogs } from 'dialogs.jsx';
 import * as timeformat from 'timeformat';
@@ -28,7 +29,7 @@ const fileName = (path: string) => path.slice(path.lastIndexOf("/") + 1);
 
 /* The disks that are not in a snapshot, as they do not belong to the VM */
 const OtherDisks = ({ disks } : { disks: ExtraDisk[] }) => disks.length > 0 &&
-    <Alert id="vm-snapshot-other-disks" variant="warning" isInline title={_("These disks are not part of snapshots")}>
+    <Alert id="vm-snapshot-other-disks" variant="warning" isInline title={_("Disks not included in the snapshot")}>
         {disks.map(disk => <div key={disk.arg}>{disk.path}</div>)}
     </Alert>;
 
@@ -48,18 +49,18 @@ const CreateSnapshotDialog = ({ machine, onDone } : { machine: Machine, onDone: 
                       failure={_("Snapshot could not be created")} actionLabel={_("Create")}
                       problem={problem ?? (disks ? null : _("Loading"))} onDone={onDone}
                       action={() => vmSnapshotCreate(machine.name, description, owned.map(disk => fileName(disk.path)))}>
-            {problem && <Alert variant="danger" isInline title={_("The disks of this virtual machine could not be read")}>{problem}</Alert>}
+            {problem && <Alert variant="danger" isInline title={_("The disks of the VM could not be read")}>{problem}</Alert>}
             <OtherDisks disks={(disks ?? []).filter(disk => !owned.includes(disk))} />
             <FormGroup label={_("Description")} fieldId="vm-snapshot-description">
                 <TextInput id="vm-snapshot-description" value={description} maxLength={200}
                            onChange={(_ev, value) => setDescription(value)} />
             </FormGroup>
             {machine.running
-                ? <Alert variant="info" isInline title={_("The snapshot has what is on the disks, not what is in memory")}>
-                    {_("Starting from it is like starting after a power cut: file systems and most databases recover, but work that was not saved is lost. For a clean snapshot, shut the virtual machine down first. Taking the snapshot pauses the virtual machine for a moment, longer if the disks of this host are busy.")}
+                ? <Alert variant="info" isInline title={_("The snapshot contains the disks, not the memory")}>
+                    {_("Restoring it is like starting after a power cut: unsaved work is lost. For a clean snapshot, power off the VM first. The VM pauses for a moment, or longer if the disks of the host are busy.")}
                 </Alert>
-                : <p>{_("The virtual machine cannot be started until the snapshot is complete.")}</p>}
-            <p>{_("On file systems that cannot share data between files, such as ext4, this copies the disks in full.")}</p>
+                : <p>{_("The VM cannot be started until the snapshot is complete.")}</p>}
+            <p>{_("On some file systems, such as ext4, this makes a full copy of the disks.")}</p>
         </ActionDialog>
     );
 };
@@ -72,14 +73,14 @@ const RestoreSnapshotDialog = ({ machine, snapshot, onDone } : SnapshotDialogPro
                   action={() => vmSnapshotRestore(machine.name, snapshot.id)}>
         <p>{cockpit.format(_("All changes on the disks since $0 are lost. Create a snapshot first to keep them."),
                            timeformat.dateTime(snapshot.created))}</p>
-        <p>{_("CPU, memory and network settings, and disks that were added later, stay as they are.")}</p>
+        <p>{_("CPU, memory and network settings and disks added later do not change.")}</p>
     </ActionDialog>;
 
 const DeleteSnapshotDialog = ({ machine, snapshot, onDone } : SnapshotDialogProps) =>
     <ActionDialog id="vm-snapshot-delete-dialog" title={_("Delete snapshot?")}
                   failure={_("Snapshot could not be deleted")} actionLabel={_("Delete")} danger onDone={onDone}
                   action={() => vmSnapshotDelete(machine.name, snapshot.id)}>
-        <p>{cockpit.format(_("The snapshot of $0 is deleted. The virtual machine itself does not change."),
+        <p>{cockpit.format(_("The snapshot of $0 is deleted. The VM does not change."),
                            timeformat.dateTime(snapshot.created))}</p>
     </ActionDialog>;
 
@@ -99,7 +100,16 @@ export const SnapshotsCard = ({ machine } : { machine: Machine }) => {
     if (!shown)
         return null;
 
-    const off = !machine.running;
+    const restoreButton = (snapshot: VmSnapshot, index: number) => {
+        const button = (
+            <Button id={`${id}-snapshot-${index}-restore`} variant="secondary" size="sm" isAriaDisabled={!!machine.running}
+                    onClick={() => Dialogs.show(<RestoreSnapshotDialog machine={machine} snapshot={snapshot} onDone={load} />)}>
+                {_("Restore")}
+            </Button>
+        );
+        return machine.running ? <Tooltip content={_("Power off the VM to restore a snapshot")}>{button}</Tooltip> : button;
+    };
+
     return (
         <Card id={`${id}-snapshots`} className="snapshots-card">
             <CardHeader actions={{
@@ -121,16 +131,13 @@ export const SnapshotsCard = ({ machine } : { machine: Machine }) => {
                                   { title: cockpit.format_bytes(snapshot.size, { base2: true }) },
                                   {
                                       title: <>
-                                          <Button id={`${id}-snapshot-${index}-restore`} variant="secondary" size="sm" isDisabled={!off}
-                                                  onClick={() => Dialogs.show(<RestoreSnapshotDialog machine={machine} snapshot={snapshot} onDone={load} />)}>
-                                              {_("Restore")}
-                                          </Button>
-                                          {" "}
-                                          <Button id={`${id}-snapshot-${index}-delete`} variant="secondary" size="sm"
+                                          {restoreButton(snapshot, index)}
+                                          <Button id={`${id}-snapshot-${index}-delete`} variant="secondary" size="sm" isDanger
                                                   onClick={() => Dialogs.show(<DeleteSnapshotDialog machine={machine} snapshot={snapshot} onDone={load} />)}>
                                               {_("Delete")}
                                           </Button>
-                                      </>
+                                      </>,
+                                      props: { className: "pf-v6-c-table__action" },
                                   },
                               ],
                               props: { key: snapshot.id },

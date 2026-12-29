@@ -11,7 +11,7 @@ import { createRoot } from 'react-dom/client';
 import { ContainersApp } from './containers/app.jsx';
 
 import "./containers/containers.scss";
-import "./shared/narrow.scss";
+import "./shared/layout.scss";
 
 document.addEventListener("DOMContentLoaded", () => {
     createRoot(document.getElementById('app')!).render(<ContainersApp />);

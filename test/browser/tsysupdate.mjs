@@ -11,7 +11,7 @@ const check = async text => { await f.click('#sysupdate-check'); await f.locator
 const update = async version => { await check(`Version ${version} is available`); await shot('found'); return await runShown(f, f.locator('#sysupdate-found')) };
 const installed = async version => {
     await is(version, 'installed');
-    await f.locator('#sysupdate-next', { hasText: `Version ${version} is installed` }).waitFor({ timeout: 5000 });
+    await f.locator('#sysupdate-next', { hasText: `to use version ${version}` }).waitFor({ timeout: 5000 });
     await f.locator('#sysupdate-restart').waitFor({ timeout: 5000 });
 };
 await steps(t, 'sysupdate', {
@@ -23,7 +23,7 @@ await steps(t, 'sysupdate', {
             throw new Error('nothing waits for a restart');
         await shot('look');
     },
-    current: () => check('There is no newer version'),
+    current: () => check('No newer version is available'),
     error: async () => {
         await f.locator('#sysupdate-check:enabled').click();
         await f.locator('#sysupdate-error', { hasText: 'The check for updates failed' }).waitFor({ timeout: 60000 });
@@ -33,7 +33,7 @@ await steps(t, 'sysupdate', {
     update: async () => {
         const command = await update(2);
         await installed(2);
-        await check('There is no newer version');
+        await check('No newer version is available');
         await shot('installed');
         return command;
     },
@@ -60,7 +60,7 @@ await steps(t, 'sysupdate', {
             throw new Error('versions of bootc on a host without it');
         await shot('only');
     },
-    limited: () => f.getByText('Administrative access is required').waitFor({ timeout: 20000 }),
+    limited: () => f.getByText('Administrative access is needed to see the system image').waitFor({ timeout: 20000 }),
     // neither bootc nor definitions
-    none: () => f.getByText('This host has no system image').waitFor({ timeout: 20000 }),
+    none: () => f.getByText('The host has no system image').waitFor({ timeout: 20000 }),
 }, 'look');

@@ -22,7 +22,7 @@ import { errorMessage, isVm, machineId } from '../../helpers';
 import { canUsb, getVmSettings, listHostUsb, vmAddUsb, vmConfigure } from '../../machinedApi/engine';
 import { type HostUsbDevice, type UsbDevice, usbOverlap } from '../../machinedApi/vmusb';
 import { vmConfigProblem } from './machineActions.jsx';
-import { ActionDialog, AfterShutdown } from './vmDeviceDialogs.jsx';
+import { ActionDialog } from './vmDeviceDialogs.jsx';
 
 const _ = cockpit.gettext;
 
@@ -42,16 +42,15 @@ const AddUsbDialog = ({ machine, onDone } : { machine: Machine, onDone: () => vo
 
     return (
         <ActionDialog id="vm-add-usb-dialog" title={cockpit.format(_("Add USB device to $0"), machine.name)}
-                      failure={_("The USB device could not be added")} actionLabel={_("Add")} onDone={onDone}
+                      failure={_("The USB device could not be added")} actionLabel={_("Add")} restart={machine} onDone={onDone}
                       problem={!possible || !device}
                       action={async () => { if (device) await vmAddUsb(machine.name, { id: device.id, port: equal ? device.port : undefined }); }}>
-            <AfterShutdown machine={machine} />
             {!possible &&
-                <Alert id="vm-usb-missing" variant="warning" isInline title={_("QEMU on this host cannot pass on USB devices")}>
-                    {_("Install the package qemu-device-usb-host.")}
+                <Alert id="vm-usb-missing" variant="warning" isInline title={_("QEMU on the host does not support USB devices")}>
+                    {_("Install qemu-device-usb-host to add USB devices.")}
                 </Alert>}
-            <Alert variant="warning" isInline title={_("The host loses the device whenever this virtual machine starts")}>
-                {_("Do not choose what the host needs, such as its network adapter or a disk that is mounted.")}
+            <Alert variant="warning" isInline title={_("The host loses the device when the VM starts")}>
+                {_("Do not choose a device that the host needs, such as a network adapter or a mounted disk.")}
             </Alert>
             <FormGroup label={_("Device")} fieldId="vm-usb-device">
                 <FormSelect id="vm-usb-device" value={selected} onChange={(_ev, value) => setSelected(value)}>
@@ -64,8 +63,8 @@ const AddUsbDialog = ({ machine, onDone } : { machine: Machine, onDone: () => vo
                     <HelperText>
                         <HelperTextItem id="vm-usb-help">
                             {equal
-                                ? _("Another device of this kind is plugged in, so the virtual machine only gets the one in this port. Keep it there.")
-                                : _("The virtual machine gets any device of this kind, in any port, also when it is plugged in later.")}
+                                ? _("The host has another device of this kind, so the VM only gets the one in this port. Keep it in this port.")
+                                : _("The VM gets any device of this kind, in any port, also if plugged in later.")}
                         </HelperTextItem>
                     </HelperText>}
             </FormGroup>
@@ -104,7 +103,7 @@ export const UsbCard = ({ machine } : { machine: Machine }) => {
                 <CardTitle component="h2">{_("USB devices")}</CardTitle>
             </CardHeader>
             <ListingTable variant="compact" aria-label={_("USB devices")}
-                          emptyCaption={_("No USB devices of the host are passed to this virtual machine")}
+                          emptyCaption={_("No USB devices")}
                           columns={[_("Device"), _("ID"), _("Port"), { title: "", props: { screenReaderText: _("Actions") } }]}
                           rows={usb.map((device, index) => ({
                               columns: [
@@ -116,9 +115,8 @@ export const UsbCard = ({ machine } : { machine: Machine }) => {
                                           <Button id={`${id}-usb-${index}-remove`} variant="secondary" size="sm" isDanger isDisabled={vmConfigProblem() !== null}
                                                   onClick={() => Dialogs.show(
                                                       <ActionDialog id="vm-remove-usb-dialog" title={cockpit.format(_("Remove USB device from $0?"), machine.name)}
-                                                                    failure={_("The USB device could not be removed")} actionLabel={_("Remove")} danger onDone={load}
+                                                                    failure={_("The USB device could not be removed")} actionLabel={_("Remove")} danger restart={machine} onDone={load}
                                                                     action={async () => vmConfigure(machine.name, { usb: (await getVmSettings(machine)).usb.filter(other => !usbOverlap(other, device)) })}>
-                                                          <AfterShutdown machine={machine} />
                                                           <FormGroup label={_("Device")} hasNoPaddingTop>{name(device) ?? device.id}</FormGroup>
                                                       </ActionDialog>)}>
                                               {_("Remove")}

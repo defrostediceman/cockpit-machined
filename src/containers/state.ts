@@ -257,7 +257,7 @@ class ContainerState extends EventEmitter<ContainerStateEvents> {
     async #start(source: string, name: string, verify: ImageVerification, again: boolean) {
         try {
             if (again && !await this.#stillTheSame(name, source))
-                throw new Error(cockpit.format(_("$0 is no longer the image that was downloaded from $1"), name, source));
+                throw new Error(cockpit.format(_("$0 is no longer the image that was downloaded from $1."), name, source));
             await startDownload(source, name, verify, again);
         } catch (ex) {
             this.#failed(name, source, errorMessage(ex));
@@ -270,7 +270,7 @@ class ContainerState extends EventEmitter<ContainerStateEvents> {
         if (tell)
             tell(detail);
         else
-            appState.addNotification({ text: cockpit.format(_("Failed to download image $0"), source), detail });
+            appState.addNotification({ text: cockpit.format(_("Image $0 could not be downloaded"), source), detail });
     }
 
     /* The image of a source: the one that was downloaded from there already,
@@ -309,7 +309,7 @@ class ContainerState extends EventEmitter<ContainerStateEvents> {
         await this.refreshAll();
         const image = find();
         if (!image)
-            throw new Error(_("The image was not downloaded"));
+            throw new Error(_("The image was not downloaded."));
         return image;
     }
 
@@ -324,7 +324,7 @@ class ContainerState extends EventEmitter<ContainerStateEvents> {
             for (const d of [download, ...this.downloads.filter(d => d.name == download.name)])
                 d.cancelled = false;
             appState.addNotification({
-                text: cockpit.format(_("Failed to cancel the download of $0"), download.name),
+                text: cockpit.format(_("The download of $0 could not be cancelled"), download.name),
                 detail: errorMessage(ex),
             });
         }

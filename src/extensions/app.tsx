@@ -90,7 +90,7 @@ function useExtensions() {
 
 const State = ({ extension, store, files }: { extension: Extension, store: ExtensionStore, files: ShippedFile[] | null | undefined }) => {
     if (!extension.path)
-        return <Label color="orange">{_("Removed, still merged")}</Label>;
+        return <Label color="orange">{_("Deleted, still merged")}</Label>;
     if (extension.masks.length > 0)
         return extension.merged ? <Label color="orange">{_("Off, still merged")}</Label> : <Label color="grey">{_("Off")}</Label>;
     if (extension.merged) {
@@ -100,13 +100,13 @@ const State = ({ extension, store, files }: { extension: Extension, store: Exten
                 <Label color="green">{_("Merged")}</Label>
                 {hidden > 0 &&
                     <Label color="orange" className="extensions-hidden">
-                        {cockpit.format(cockpit.ngettext("$0 file changed on this host", "$0 files changed on this host", hidden), hidden)}
+                        {cockpit.format(cockpit.ngettext("$0 file changed on the host", "$0 files changed on the host", hidden), hidden)}
                     </Label>}
             </Flex>
         );
     }
     if (mismatch(extension, store.host))
-        return <Label color="red">{_("Not for this host")}</Label>;
+        return <Label color="red">{_("Not compatible")}</Label>;
     return <Label color="orange">{_("Not merged")}</Label>;
 };
 
@@ -124,21 +124,21 @@ const Details = ({ extension, store, component }: { extension: Extension, store:
     const level = release?.[extension.class == "sysext" ? "SYSEXT_LEVEL" : "CONFEXT_LEVEL"];
     return (
         <DescriptionList isAutoFit>
-            {reason && <Detail label={_("Not merged because")}>{reason}</Detail>}
+            {reason && <Detail label={_("Not compatible")}>{reason}</Detail>}
             {extension.path && <Detail label={_("Path")}>{extension.path}</Detail>}
             {extension.target && extension.target != extension.path && <Detail label={_("Image")}>{extension.target}</Detail>}
             {extension.size !== null && <Detail label={_("Size")}>{cockpit.format_bytes(extension.size)}</Detail>}
             {extension.changed > 0 && <Detail label={_("Added")}>{distanceToNow(extension.changed * 1000)}</Detail>}
             {release?.ID &&
-                <Detail label={_("Made for")}>
-                    {release.ID == "_any" ? _("any system") : [release.ID, level ?? release.VERSION_ID, release.ARCHITECTURE].filter(Boolean).join(" ")}
+                <Detail label={_("Compatible with")}>
+                    {release.ID == "_any" ? _("Any system") : [release.ID, level ?? release.VERSION_ID, release.ARCHITECTURE].filter(Boolean).join(" ")}
                 </Detail>}
-            {units && <Detail label={_("Restarts")}>{units}</Detail>}
+            {units && <Detail label={_("Restarted services")}>{units}</Detail>}
             {component && <Detail label={_("Updated by")}>{cockpit.format(_("systemd-sysupdate, component $0"), component.name)}</Detail>}
             {extension.masks.length > 0 && <Detail label={_("Turned off by")}>{extension.masks.join(", ")}</Detail>}
             {extension.path && !release &&
-                <Detail label={_("Made for")}>
-                    {superuser.allowed ? _("The image could not be read") : _("Administrative access is needed to look into the image")}
+                <Detail label={_("Compatible with")}>
+                    {superuser.allowed ? _("The image could not be read") : _("Administrative access is needed to read the image")}
                 </Detail>}
         </DescriptionList>
     );
@@ -153,23 +153,23 @@ const Commands = ({ extension, component }: { extension: Extension, component?: 
     return (
         <Stack hasGutter className="extensions-commands">
             {off || durations.length > 0 || removable
-                ? _("Run these commands on the host. Services that run from the extension may stop working without it.")
-                : _("This extension can be neither turned off nor removed.")}
+                ? _("Run these commands on the host. Without the extension, its services may stop working.")
+                : _("This extension cannot be turned off or deleted.")}
             {own && !off &&
-                <Alert isInline variant="warning" id="extensions-own-warning" title={_("This page is part of this extension and is removed with it")} />}
+                <Alert isInline variant="warning" id="extensions-own-warning" title={_("This page is part of the extension and is not available without it")} />}
             <DescriptionList>
                 {off && <Detail label={_("Turn on")}><Command>{turnOnCommand(extension)}</Command></Detail>}
                 {durations.map(duration => (
-                    <Detail key={duration} label={duration == "permanent" ? _("Turn off permanently") : _("Turn off until the next boot")}>
+                    <Detail key={duration} label={duration == "permanent" ? _("Turn off permanently") : _("Turn off until the next reboot")}>
                         <Command>{turnOffCommand(extension, duration)}</Command>
-                        {own && <>{_("To get this page back:")}<Command>{turnOnCommand({ ...extension, masks: [maskOf(extension, duration)] })}</Command></>}
+                        {own && <>{_("To restore this page:")}<Command>{turnOnCommand({ ...extension, masks: [maskOf(extension, duration)] })}</Command></>}
                     </Detail>
                 ))}
-                {removable && <Detail label={_("Remove")}><Command>{removeCommand(extension)}</Command></Detail>}
+                {removable && <Detail label={_("Delete")}><Command>{removeCommand(extension)}</Command></Detail>}
             </DescriptionList>
             {removable && extension.target != extension.path && !filesOf(extension).includes(extension.target!) &&
-                cockpit.format(_("Its image is kept elsewhere, in $0. What put it there may add this extension again if it was removed. Turn it off or change that configuration instead."), extension.target!)}
-            {component && durations.length > 0 && _("An update would install this extension again if it was removed. Turn it off instead.")}
+                cockpit.format(_("The image is stored in $0. The tool that manages it may add a deleted extension again. Turn the extension off or change that tool instead."), extension.target!)}
+            {component && durations.length > 0 && _("An update installs a deleted extension again. Turn it off instead.")}
         </Stack>
     );
 };
@@ -183,6 +183,7 @@ const ExtensionsPage = ({ known, problem, refresh }: { known: Known, problem: st
     const [failure, setFailure] = useState<{ title: string, detail: string } | null>(null);
     const [updates, setUpdates] = useState<Updates>({});
     const [reload, setReload] = useState(false);
+    const [done, setDone] = useState<string | null>(null);
 
     const pending = store.extensions.filter(e => isPending(e, store));
     const changeable = !!superuser.allowed && !busy;
@@ -190,6 +191,7 @@ const ExtensionsPage = ({ known, problem, refresh }: { known: Known, problem: st
     async function run(what: string, title: string, action: () => Promise<void>) {
         setBusy(what);
         setFailure(null);
+        setDone(null);
         try {
             await action();
         } catch (ex) {
@@ -204,25 +206,30 @@ const ExtensionsPage = ({ known, problem, refresh }: { known: Known, problem: st
             if (pending.some(e => e.class == extensionClass))
                 await refreshExtensions(extensionClass);
         }
+        setDone(_("The extensions were merged"));
     });
 
     const onCheck = () => run("check", _("The check for updates failed"), async () => {
-        const found = await Promise.all(components.map(async component => {
+        const found: Updates = Object.fromEntries(await Promise.all(components.map(async component => {
             try {
                 return [component.name, { version: await checkForUpdate(component) }];
             } catch (ex) {
                 return [component.name, { error: errorMessage(ex) }];
             }
-        }));
-        setUpdates(Object.fromEntries(found));
+        })));
+        setUpdates(found);
+        const failed = Object.entries(found).flatMap(([name, result]) => "error" in result ? [`${name}: ${result.error}`] : []);
+        if (failed.length > 0)
+            setFailure({ title: _("The check for updates failed"), detail: failed.join("\n") });
     });
 
     const onUpdate = (component: Component) => run("update-" + component.name, cockpit.format(_("The update of $0 failed"), component.name), async () => {
         const members = store.extensions.filter(e => componentOf(e, components) == component);
         await updateComponent(component, [...new Set(members.map(e => e.class))]);
-        setUpdates(({ [component.name]: _done, ...others }) => others);
+        setUpdates(others => ({ ...others, [component.name]: { version: null } }));
         if (members.some(e => e.class == "sysext" && e.name == OWN_NAME && e.masks.length == 0))
             setReload(true);
+        setDone(cockpit.format(_("$0 was updated"), component.name));
     });
 
     const rows: ListingTableRowProps[] = store.extensions.map(extension => {
@@ -242,7 +249,7 @@ const ExtensionsPage = ({ known, problem, refresh }: { known: Known, problem: st
         } else if (update && "version" in update) {
             updateText = _("Up to date");
         } else if (update) {
-            updateText = <span title={update.error}>{_("Check failed")}</span>;
+            updateText = _("Check failed");
         } else if (component) {
             updateText = <span className="extensions-subtle">{_("Not checked")}</span>;
         }
@@ -275,24 +282,29 @@ const ExtensionsPage = ({ known, problem, refresh }: { known: Known, problem: st
                 <Stack hasGutter>
                     {problem &&
                         <Alert isInline variant="danger" id="extensions-problem"
-                               title={_("The extensions could not be read. The information shown may be out of date.")}>
+                               title={_("The list of extensions could not be refreshed and may be out of date")}>
                             {problem}
                         </Alert>}
                     {superuser.allowed === false &&
                         <Alert isInline variant="info" id="extensions-limited"
-                               title={_("Administrative access is needed to change extensions.")} />}
+                               title={_("Administrative access is needed to change extensions")} />}
                     {failure &&
                         <Alert isInline variant="danger" id="extensions-failure" title={failure.title}
                                actionClose={<AlertActionCloseButton onClose={() => setFailure(null)} />}>
-                            {failure.detail}
+                            <span className="extensions-log">{failure.detail}</span>
+                        </Alert>}
+                    {done &&
+                        <Alert isInline variant="success" id="extensions-done" title={done}
+                               actionClose={<AlertActionCloseButton onClose={() => setDone(null)} />}>
+                            {_("Services that are already running keep the old files until you restart them.")}
                         </Alert>}
                     {reload &&
-                        <Alert isInline variant="success" id="extensions-reload" title={_("These pages were updated")}
+                        <Alert isInline variant="success" id="extensions-reload" title={_("This page was updated")}
                                actionLinks={<AlertActionLink onClick={() => window.location.reload()}>{_("Reload")}</AlertActionLink>}>
-                            {_("The previous version is still shown.")}
+                            {_("Reload to show the new version.")}
                         </Alert>}
                     {pending.length > 0 && !busy &&
-                        <Alert isInline variant="warning" id="extensions-pending" title={_("Not all changes are merged yet")}
+                        <Alert isInline variant="warning" id="extensions-pending" title={_("Changed extensions are not merged yet")}
                                actionLinks={
                                    <AlertActionLink id="extensions-merge" isDisabled={!changeable} onClick={onMerge}>
                                        {_("Merge now")}
@@ -301,7 +313,7 @@ const ExtensionsPage = ({ known, problem, refresh }: { known: Known, problem: st
                         </Alert>}
                     <Card id="extensions-list" className="ct-card">
                         <CardHeader actions={{ actions }}>
-                            <CardTitle component="h2">{_("Extensions")}</CardTitle>
+                            <CardTitle component="h1">{_("Extensions")}</CardTitle>
                         </CardHeader>
                         <CardBody>
                             <ListingTable variant="compact"
@@ -310,7 +322,7 @@ const ExtensionsPage = ({ known, problem, refresh }: { known: Known, problem: st
                                           columns={[_("Name"), _("Type"), _("Version"), _("State"), _("Updates")]}
                                           rows={rows} />
                             <div id="extensions-add">
-                                {_("To add a system extension, run this command on the host with the address of its image and its name. A signed SHA256SUMS file has to be next to the image.")}
+                                {_("To add a system extension, replace URL and NAME and run this command on the host. A signed SHA256SUMS file must be next to the image.")}
                                 <Command>{ADD_COMMAND}</Command>
                             </div>
                         </CardBody>
@@ -330,7 +342,7 @@ export const ExtensionsApp = () => {
             <Page className="pf-m-no-sidebar">
                 <PageSection hasBodyWrapper={false}>
                     {problem
-                        ? <EmptyStatePanel title={_("The extensions of this host could not be read")} paragraph={problem} />
+                        ? <EmptyStatePanel title={_("The extensions could not be read")} paragraph={problem} />
                         : <EmptyStatePanel title={_("Loading...")} loading />}
                 </PageSection>
             </Page>

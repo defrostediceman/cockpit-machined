@@ -88,14 +88,14 @@ const MachinesCard = ({
     return (
         <Card isPlain id={id} className="machines-listing">
             <CardHeader {...toolBar ? { actions: { actions: toolBar } } : {}}>
-                <CardTitle component="h2">{title}</CardTitle>
+                <CardTitle component="h1">{title}</CardTitle>
             </CardHeader>
             <ListingTable aria-label={title}
                 variant="compact"
                 columns={[
                     { title: _("Name"), header: true, props: { width: 20 } },
-                    { title: _("Connection"), props: { width: 20 } },
                     { title: _("State"), props: { width: 15 } },
+                    { title: _("Connection"), props: { width: 20 } },
                     // a container has no CPUs of its own to be a percentage of
                     { title: _("CPU"), props: { width: 15 } },
                     { title: _("Memory"), props: { width: 15 } },
@@ -114,11 +114,11 @@ const MachinesCard = ({
                                                href={machineHref(machine)}
                                                className="vm-list-item-name">{machine.name}</Button>
                             },
-                            { title: rephraseUI("connections", machine.connectionName) },
                             { title: <MachineStateLabel machine={machine} valueId={`${mid}-state`} /> },
+                            { title: rephraseUI("connections", machine.connectionName) },
                             { title: vms ? <UsageCpu machine={machine} /> : formatCpu(machine) },
                             { title: <UsageMemory machine={machine} /> },
-                            { title: <MachineActions machine={machine} /> },
+                            { title: <MachineActions machine={machine} />, props: { className: "pf-v6-c-table__action" } },
                         ],
                         props: {
                             key: mid + "-row",
@@ -204,8 +204,8 @@ export const MachinesList = ({ machines } : { machines: Machine[] }) => {
                                       title={_("Virtual machines")}
                                       machines={filtered.filter(isVm)}
                                       emptyCaption={machines.some(isVm)
-                                          ? _("No VM matches the filter")
-                                          : _("No VM is running or defined on this host")}
+                                          ? _("No VMs match the filter")
+                                          : _("No VMs")}
                                       toolBar={toolBar} />
                     </Gallery>
                 </PageSection>

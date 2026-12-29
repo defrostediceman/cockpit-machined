@@ -29,7 +29,7 @@ const refused = async (source, text) => {
 await steps(t, 'fedora', {
     hint: async () => {
         await fill(url('Generic'));
-        await f.locator('#vm-verify-help', { hasText: 'Checked with the key' }).waitFor({ timeout: 5000 });
+        await f.locator('#vm-verify-help', { hasText: 'Checked with the host\'s key' }).waitFor({ timeout: 5000 });
         await f.selectOption('#vm-verify', 'checksum');
         await f.locator('#vm-verify-help', { hasText: 'Choose "Signature"' }).waitFor({ timeout: 5000 });
         await cancel();

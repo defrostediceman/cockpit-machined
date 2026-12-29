@@ -80,6 +80,7 @@ describe("backupHealth", () => {
         const failed = { ended: 1, guests: { "vm-a": { code: null }, "vm-b": { code: "CHANGED" } } };
         assert.equal(backupHealth(status()), "good");
         assert.equal(backupHealth(status({ state: {} })), "never");
+        assert.equal(backupHealth(status({ state: { started: 1, guests: { "vm-a": { code: null, good: 1 } } } })), "stopped");
         assert.equal(backupHealth(status({ guests: ["vm-a", "vm-b"] })), "some");
         assert.equal(backupHealth(status({ guests: ["vm-a", "vm-b"], config: { exclude: ["vm-b"] } })), "good");
         // a container that was added to the others
@@ -101,7 +102,7 @@ describe("problems", () => {
                 assert.notEqual(problemText({ code, detail: "" }, "web"), "", code);
         }
         assert.equal(problemText({ code: "RESTIC", detail: "Fatal: x" }), "Fatal: x");
-        assert.equal(problemText({ code: "THERE", detail: "/srv/app.restored-abc12345" }), "/srv/app.restored-abc12345 is there already. Move it away first.");
+        assert.equal(problemText({ code: "THERE", detail: "/srv/app.restored-abc12345" }), "/srv/app.restored-abc12345 already exists. Move or rename it first.");
         // as the problem of a whole run it has no name but the one in its detail
         assert.match(problemText({ code: "PAUSED", detail: "podman-app@alice" }), /^app@alice is still paused/);
         assert.match(problemText({ code: "CLOCK", detail: "ct-web" }), /^Old backups of web were not deleted/);
@@ -109,7 +110,7 @@ describe("problems", () => {
 
     test("an answer of the program with a problem is an error with that sentence", async () => {
         cockpitStub.onSpawn(() => cockpitStub.fail({ exit_status: 1, output: '{"code": "MISSING", "detail": ""}' }));
-        await assert.rejects(listBackups(), /There are no backups at this place/);
+        await assert.rejects(listBackups(), /No backup repository was found/);
         cockpitStub.onSpawn(() => cockpitStub.fail({ exit_status: 127, message: "not found" }));
         await assert.rejects(listBackups(), /not found/);
     });
@@ -161,7 +162,7 @@ describe("containers", () => {
         assert.equal(restoreProgress("abc12345"), "/run/cockpit-machined/backup/restore-abc12345.json");
 
         cockpitStub.onSpawn(() => cockpitStub.fail({ exit_status: 1, output: '{"code": "USER", "detail": "alice"}' }));
-        await assert.rejects(restoreContainer("abc12345"), /The user alice is missing/);
+        await assert.rejects(restoreContainer("abc12345"), /The user alice does not exist/);
     });
 });
 
@@ -175,9 +176,9 @@ describe("a restored VM", () => {
         assert.deepEqual(shares.map(({ source, target, readOnly }) => [source, target, readOnly]), [["/srv/files", "/mnt", false], ["/srv/iso", "/iso", true]]);
         assert.deepEqual(leftOut, [
             "Not in this backup: /srv/a.iso",
-            "MAC addresses, which are replaced with new ones: 52:54:00:aa:00:01, 52:54:00:aa:00:02",
-            "USB devices, which you can add again on its page: 46f4:0001",
-            "Options of systemd-vmspawn that Cockpit does not set: --evil=/etc/shadow",
+            "MAC addresses, replaced with new ones: 52:54:00:aa:00:01, 52:54:00:aa:00:02",
+            "USB devices, to be added again on the page of the VM: 46f4:0001",
+            "systemd-vmspawn options not set by Cockpit: --evil=/etc/shadow",
         ]);
         assert.equal(config.cards.length, 1);
         assert.doesNotMatch(JSON.stringify([config, disks]), /evil|\/web\/|a\.iso|srv|aa:00:0/);
@@ -210,7 +211,7 @@ describe("a restored VM", () => {
         assert.equal(set("SYSTEMD_VMSPAWN_NETWORK_MAC=52:54:00:aa:00:07", "90-mac.conf", DETAILS).config.mac, "52:54:00:aa:00:07");
         const { config, leftOut } = set("SYSTEMD_VMSPAWN_NETWORK_MAC=5254.00aa.0007");
         assert.match(config.mac, /^52:54:00:.*:/);
-        assert.ok(leftOut.includes("MAC addresses, which are replaced with new ones: 5254.00aa.0007"));
+        assert.ok(leftOut.includes("MAC addresses, replaced with new ones: 5254.00aa.0007"));
     });
 
     test("names the options that it gets in another form", () => {
@@ -218,7 +219,7 @@ describe("a restored VM", () => {
             "--load-credential=ssh.authorized_keys.root:/etc/systemd/system/systemd-vmspawn@web.service.d/cockpit-authorized-keys"];
         const others = ["--ram=4G:16G", "--ram=1.5G", "--console=gui", "--extra-drive=raw:nvme:/var/lib/cockpit-machined/disks/web/d.raw", "--load-credential=ssh.authorized_keys.root:/root/k"];
         const { leftOut } = restoredConfig("web", { ...DETAILS, argv: ["systemd-vmspawn", ...known, ...others] }, HOST, true);
-        assert.equal(leftOut.at(-1), "Options of systemd-vmspawn that Cockpit does not set: " + others.join(", "));
+        assert.equal(leftOut.at(-1), "systemd-vmspawn options not set by Cockpit: " + others.join(", "));
     });
 
     test("gets another address than one that a VM of this host has", () => {
@@ -228,7 +229,7 @@ describe("a restored VM", () => {
         assert.notEqual(config.mac, "52:54:00:aa:00:01");
         // that is what an earlier one of its name has left, which goes
         assert.equal(config.cards[0].mac, "52:54:00:aa:00:02");
-        assert.ok(leftOut.includes("MAC addresses, which are replaced with new ones: 52:54:00:aa:00:01"));
+        assert.ok(leftOut.includes("MAC addresses, replaced with new ones: 52:54:00:aa:00:01"));
     });
 
     test("does without what this host lacks, which is named", () => {
@@ -237,12 +238,12 @@ describe("a restored VM", () => {
                                                            { ...HOST, bridges: [], directories: new Map(), before }, true);
         assert.deepEqual([config.network, config.mac, config.cards, config.order, shares], ["none", undefined, [], { after: [], delay: 30 }, []]);
         assert.deepEqual(leftOut.slice(1, -1), [
-            "Network interfaces on bridges that virtual machines cannot join on this host: br0, br1",
-            "Shared directories that this host does not have or cannot share: /srv/files, /srv/iso",
-            "USB devices, which you can add again on its page: 46f4:0001",
-            "Start after virtual machines that are not on this host: router",
-            "Start after virtual machines that already start after this one: db",
-            "Settings of its unit that Cockpit did not write: override.conf",
+            "Network interfaces on bridges that VMs cannot use on the host: br0, br1",
+            "Shared directories that are missing or cannot be shared: /srv/files, /srv/iso",
+            "USB devices, to be added again on the page of the VM: 46f4:0001",
+            "Start order after VMs that are not on the host: router",
+            "Start order after VMs that already start after this one: db",
+            "Unit settings not created by Cockpit: override.conf",
         ]);
     });
 
@@ -251,7 +252,7 @@ describe("a restored VM", () => {
         const config = { "50-cockpit.conf": "After=systemd-vmspawn@constructor.service\nAfter=systemd-vmspawn@../x.service\n" };
         const plan = restoredConfig("web", { ...DETAILS, argv, config }, { ...HOST, directories: new Map([["/srv/files", "/srv/files"], ["/var", "/var"]]) }, true);
         assert.deepEqual([plan.shares, plan.config.order], [[], { after: [], delay: 0 }]);
-        assert.ok(plan.leftOut.includes("Start after virtual machines that are not on this host: constructor, ../x"));
+        assert.ok(plan.leftOut.includes("Start order after VMs that are not on the host: constructor, ../x"));
     });
 
     test("cannot get two directories in one place, or one directory with two kinds of access", () => {
@@ -259,7 +260,7 @@ describe("a restored VM", () => {
         const directories = new Map([...HOST.directories, ["/srv/link", "/srv/files"]]);
         const { shares, leftOut } = restoredConfig("web", { ...DETAILS, argv }, { ...HOST, directories }, true);
         assert.deepEqual(shares, [{ source: "/srv/files", target: "/x", readOnly: false }, { source: "/srv/files", target: "/z", readOnly: false }]);
-        assert.ok(leftOut.includes("Shared directories that this host does not have or cannot share: /srv/link, /srv/iso"));
+        assert.ok(leftOut.includes("Shared directories that are missing or cannot be shared: /srv/link, /srv/iso"));
     });
 
     test("this host is asked for what the backup needs", async () => {

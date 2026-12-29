@@ -2,7 +2,7 @@
 // just vm-check looks into the guest for them.
 // Steps (CMTEST_STEPS): bad first add restart look vlan trunk untagged remove
 import { start, steps } from './lib.mjs';
-import { id, restart, GUEST } from './vmlib.mjs';
+import { id, later, restart, GUEST } from './vmlib.mjs';
 const t = await start();
 const { page, f, shot } = t;
 const n = 'cmtest-fu'; const K = id(n); const D = '#vm-network-dialog';
@@ -30,6 +30,7 @@ await steps(t, 'cards', {
         await f.fill('#vm-network-mac', '52-54-00-AA-00-01');
         await f.click(D + '-apply');
         await gone(D);
+        await later(f);
         await mac('', '52:54:00:aa:00:01');
     },
     add: async () => {
@@ -45,6 +46,7 @@ await steps(t, 'cards', {
             await shot('cards-add');
             await f.click(D + '-apply');
             await gone(D);
+            await later(f);
             await mac('-' + card, '52:54:00:aa:00:0' + card);
         }
     },
@@ -52,6 +54,8 @@ await steps(t, 'cards', {
     look: async () => {
         await f.locator(K + '-network-3-source', { hasText: 'vt-cmtest-fu+3' }).waitFor({ timeout: 30000 });
         await f.locator(K + '-addresses').waitFor({ timeout: GUEST });
+        if (await f.locator('#vm-restart-pending').count())
+            throw new Error('a restart is asked for right after one');
         await f.locator(K + '-networks').scrollIntoViewIfNeeded();
         await shot('cards');
         return await f.locator(K + '-networks').innerText();
@@ -77,6 +81,7 @@ await steps(t, 'cards', {
     remove: async () => {
         await f.click(K + '-network-2-remove'); await f.click('#vm-remove-network-dialog-apply');
         await gone('#vm-remove-network-dialog');
+        await later(f);
         await gone(K + '-network-2-type');
     },
 }, 'bad first add restart look remove');

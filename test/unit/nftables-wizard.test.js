@@ -129,9 +129,12 @@ describe("the place of a rule", () => {
     });
 
     test("a rule that changes nothing says so", () => {
-        assert.match(make(EMPTY, { services: "ssh" }).notes[0], /Chain input accepts all traffic/);
+        assert.match(make(EMPTY, { services: "ssh" }).notes[0], /policy of chain input is accept/);
         assert.deepEqual(make(typicalHost(), { services: "http" }).notes, []);
-        assert.deepEqual(make(EMPTY, { services: "ssh", action: "drop" }).notes, []);
+        assert.deepEqual(make(EMPTY, { services: "ssh", action: "drop" }).notes, ["Open connections are not closed"]);
+        // in front of the rule for replies, it stops those as well
+        const before = { sets: [], chains: [{ name: "input", rules: [{ services: ["ssh"], action: { type: "accept" } }, { ct: "replies", action: { type: "accept" } }] }] };
+        assert.deepEqual(make(before, { from: any, services: "", action: "drop" }).notes, []);
     });
 });
 

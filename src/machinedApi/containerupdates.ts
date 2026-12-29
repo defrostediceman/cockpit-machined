@@ -123,13 +123,13 @@ export async function runContainerUpdate(
     } catch (ex) {
         switch ((ex as cockpit.ProcessError).exit_status) {
         case MISSING:
-            throw new Error(_("The image or the previous version of this container was not found"));
+            throw new Error(_("The image or the previous version of this container was not found."));
         case NOT_STARTED:
-            throw new Error(_("The container did not keep running. It is back on the version it had before; its log shows what happened."));
+            throw new Error(_("The container did not keep running, so its earlier version was restored. See the Logs tab for the reason."));
         default:
             // the name of the unit is taken, for the seconds in which a new version has to keep running as well
             if (/already loaded/.test((ex as Error).message))
-                throw new Error(_("The last update of this container has not finished yet. Try again in a few seconds."));
+                throw new Error(_("The last update of this container is still running. Try again in a few seconds."));
             throw ex;
         }
     }

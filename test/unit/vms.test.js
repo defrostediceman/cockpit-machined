@@ -17,7 +17,7 @@ import {
     canConfigureVms, cloudUserData, downloadWarning, getSpawnahConsoles, getVmSettings, listVlanBridges, listVmBridges, parseVmBridge, parseVmVlan, vmNetworkFileContent, hashPassword, vmAddFirstLogin, vmConfigureAhead, findVmTap, getVmDiskFiles, getVmLinks, imageClone, imageRemove,
     imageSetReadOnly, initConnection, listMachines, machineStart, machineTerminate, ownsControlSocket,
     parseSystemdVersion, parseVmConfig, quoteArg, setAutostart, siphash24, startFailure, vmAddDisk,
-    shareArg, validMountPoint, vmAddShare, vmCommandLine, vmAddUsb, vmConfigure, vmControlAddress, vmCreateDisk, vmDefaultMac, vmDropin, vmImageInstall, vmInsertCd, vmPause, vmRemoveDisk, vmTapName,
+    shareArg, validMountPoint, vmAddShare, vmCommandLine, vmAddUsb, vmConfigure, vmControlAddress, vmCreateDisk, vmDefaultMac, vmDropin, vmImageInstall, vmInsertCd, vmPause, vmRemoveDisk, vmRestartPending, vmTapName,
 } from '../../src/machinedApi/engine.ts';
 import { freeCardId, normalizeMac, parseCards, randomMac, validMac } from '../../src/machinedApi/vmcards.ts';
 
@@ -536,7 +536,7 @@ describe("disks", () => {
 
         // also when it is taken away from the VM with its file
         const disk = { arg: `--extra-drive=raw:${DISKS}/disk1.raw`, path: DISKS + "/disk1.raw", format: "raw" };
-        await assert.rejects(vmRemoveDisk("web", disk, true), /another unit uses it/);
+        await assert.rejects(vmRemoveDisk("web", disk, true), /Another unit may use it/);
         assert.equal(exists(DISKS + "/disk1.raw"), true);
     });
 
@@ -655,9 +655,9 @@ describe("what the page for containers manages", () => {
 
     test("is not deleted, cloned or changed here", async () => {
         for (const ct of [tree, container]) {
-            await assert.rejects(imageRemove(ct), /not a virtual machine/);
-            await assert.rejects(imageClone(ct, "copy"), /not a virtual machine/);
-            await assert.rejects(imageSetReadOnly(ct, true), /not a virtual machine/);
+            await assert.rejects(imageRemove(ct), /not a VM/);
+            await assert.rejects(imageClone(ct, "copy"), /not a VM/);
+            await assert.rejects(imageSetReadOnly(ct, true), /not a VM/);
         }
         assert.deepEqual(busCalls, []);
         assert.deepEqual(stub.spawns, []);
@@ -893,7 +893,7 @@ describe("the network cards of a VM", () => {
         const other = "/etc/systemd/system/systemd-vmspawn@db.1.service.d/50-cockpit.conf";
         write(other, vmDropin("db.1", TEMPLATE, { mac: null, cards: [SECOND] }));
         write(DROPIN, vmDropin("web", TEMPLATE, { mac: THIRD.mac, cards: [] }));
-        await assert.rejects(vmConfigure("web", { mac: SECOND.mac }), /virtual machine db\.1 already has the MAC address 52:54:00:00:00:02/);
+        await assert.rejects(vmConfigure("web", { mac: SECOND.mac }), /VM db\.1 already has the MAC address 52:54:00:00:00:02/);
         // that it has itself is fine
         await vmConfigure("web", { mac: THIRD.mac });
     });
@@ -1011,7 +1011,7 @@ describe("Secure Boot", () => {
 
     test("a VM that runs keeps its variables and its settings", async () => {
         fs.writeFileSync(`${tmp}/bin/systemctl`, "#!/bin/sh\necho active\n");
-        await assert.rejects(vmConfigure("web", { secureBoot: true }), /Shut it down first/);
+        await assert.rejects(vmConfigure("web", { secureBoot: true }), /Power it off first/);
         assert.equal(exists(NVRAM), true);
         assert.deepEqual(stub.replaced, {});
         stub.onSpawn(() => stub.fail({ exit_status: 94 }));
@@ -1561,7 +1561,7 @@ describe("the version of systemd", () => {
         assert.deepEqual(info, { available: true, problem: null, runners: { nspawn: true, vmspawn: true }, systemdVersion: 257 });
         assert.equal(busCalls.filter(c => c.args[1] == "Version").length, 1);
 
-        await assert.rejects(vmConfigure("web", { cpus: 2 }), /needs systemd 261 or later; this host has systemd 257/);
+        await assert.rejects(vmConfigure("web", { cpus: 2 }), /needs systemd 261 or later; the host has systemd 257/);
         await assert.rejects(vmAddDisk("web", { path: "/srv/a.raw" }), /needs systemd 261/);
         assert.deepEqual(stub.replaced, {});
         // a clone is a copy of the image and no more
@@ -1667,6 +1667,76 @@ describe("starting again after a crash", () => {
     });
 });
 
+describe("a change that waits for a restart", () => {
+    const CARDS = { mac: null, cards: [{ id: 2, mac: "52:54:00:00:00:02" }] };
+    const USB = [{ id: "46f4:0001" }, { id: "46f4:0002", port: "2-2" }];
+    let saved;
+
+    const zeros = words => new TextEncoder().encode(words.map(word => word + "\0").join(""));
+    const environment = dropin => [...dropin.matchAll(/^Environment="?(.*?)"?$/gm)].map(([, setting]) => setting);
+    // what the VM was started with, and what its unit has now
+    const start = (argv, ...rest) => {
+        stub.files["/proc/42/cmdline"] = zeros(argv);
+        stub.files["/proc/42/environ"] = zeros(["LANG=C.UTF-8", ...environment(vmDropin("web", argv, ...rest))]);
+    };
+    const save = (argv, ...rest) => { unitArgv = argv; saved = environment(vmDropin("web", argv, ...rest)) };
+    const pending = extra => vmRestartPending(machine({ state: "running", running: running(), ...extra }));
+
+    beforeEach(() => {
+        onBusCall = call => call.method != "Get" || call.args[1] == "ExecStart"
+            ? unitBus(call)
+            : [{ v: call.args[1] == "MainPID" ? 42 : call.args[1] == "Environment" ? saved : undefined }];
+    });
+
+    test("is one of the command line, the MAC address, the network cards or the USB devices", async () => {
+        const argv = [...TEMPLATE, "--console=headless", "--cpus=2"];
+        start(argv, CARDS, undefined, false, USB);
+        for (const [now, ...rest] of [
+            [vmCommandLine(argv, { cpus: 4 }, KEYS), CARDS, undefined, false, USB],
+            [vmCommandLine(argv, { cdrom: "/srv/a b.iso" }, KEYS), CARDS, undefined, false, USB],
+            [argv, { ...CARDS, mac: "52:54:00:00:00:01" }, undefined, false, USB],
+            [argv, { mac: null, cards: [] }, undefined, false, USB],
+            [argv, CARDS, undefined, false, USB.slice(1)],
+        ]) {
+            save(now, ...rest);
+            assert.equal(await pending(), true);
+        }
+        // a MAC address that was taken back
+        start(argv, { ...CARDS, mac: "52:54:00:00:00:01" });
+        save(argv, CARDS);
+        assert.equal(await pending(), true);
+    });
+
+    test("is none that only moves an option, or that systemd uses without a restart", async () => {
+        const argv = [...TEMPLATE, "--console=headless", "--notify-ready=no", "--ram=1024M"];
+        start(argv, CARDS, undefined, false, USB);
+        save(vmCommandLine(argv, {}, KEYS), CARDS, { after: ["db"], delay: 30 }, true, [...USB].reverse());
+        assert.notDeepEqual(unitArgv, argv);
+        assert.equal(await pending(), false);
+    });
+
+    test("is not known when that is not certain", async () => {
+        start(TEMPLATE);
+        save([...TEMPLATE, "--cpus=4"]);
+        assert.equal(await pending(), true);
+        assert.equal(await pending({ running: null }), null);
+        assert.equal(await pending({ connectionName: "session" }), null);
+        assert.equal(await pending({ running: running({ unit: "other.service" }) }), null);
+        assert.equal(await pending({ guest: { unit: UNIT } }), null);
+        // systemd puts something else there
+        unitArgv = [...TEMPLATE, "--cpus=$CPUS"];
+        assert.equal(await pending(), null);
+        // a unit that this page has not written
+        unitArgv = [...TEMPLATE, "--cpus=4"];
+        saved = [];
+        assert.equal(await pending(), null);
+        // without administrative access
+        save([...TEMPLATE, "--cpus=4"]);
+        stub.onRead(file => file.endsWith("/environ") ? stub.fail({ problem: "access-denied" }) : undefined);
+        assert.equal(await pending(), null);
+    });
+});
+
 describe("an existing disk that is in use", () => {
     const other = argv => write("/etc/systemd/system/systemd-vmspawn@db.service.d/50-cockpit.conf", vmDropin("db", [...TEMPLATE, ...argv]));
 
@@ -1680,7 +1750,7 @@ describe("an existing disk that is in use", () => {
         other([`--extra-drive=raw:${tmp}/var/images/a b.raw`, `--extra-drive=raw:${tmp}/var/images/a,b.raw`,
             `--extra-drive=raw:${tmp}/var/images/c.raw.old`]);
         for (const file of ["a b.raw", "a,b.raw", "link.raw", "../images/c.raw.old"])
-            await assert.rejects(vmAddDisk("web", { path: "/var/images/" + file }), /virtual machine db already uses/);
+            await assert.rejects(vmAddDisk("web", { path: "/var/images/" + file }), /VM db already uses/);
         assert.deepEqual(stub.replaced, {});
         await vmAddDisk("web", { path: "/var/images/c.raw" });
         assert.match(stub.replaced[DROPIN], /c\.raw\n/);
@@ -1691,7 +1761,7 @@ describe("an existing disk that is in use", () => {
         write("/var/images/a.raw");
         write("/bin/losetup", "#!/bin/sh\necho /dev/loop0\n");
         fs.chmodSync(tmp + "/bin/losetup", 0o755);
-        await assert.rejects(vmAddDisk("web", { path: "/var/images/a.raw" }), /This host uses/);
+        await assert.rejects(vmAddDisk("web", { path: "/var/images/a.raw" }), /The host uses/);
         assert.deepEqual(stub.replaced, {});
     });
 });

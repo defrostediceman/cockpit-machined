@@ -55,7 +55,8 @@ const ChainCard = ({ chain, counters, state, links, editable, refresh }: Editing
     const { name, policy, rules } = chain;
     const users = usersOfChain(ruleset, name);
     const counts = countsOf(chain, counters);
-    const logged = <Label isCompact>{_("logged")}</Label>;
+    const logged = <Label isCompact>{_("Logged")}</Label>;
+    const filters = isHook(name) && name != "prerouting" && name != "postrouting";
 
     const move = (from: number, to: number) => Dialogs.show(
         <ChangeDialog id="firewall-move-dialog" state={state} atOnce onDone={refresh} label={_("Move")}
@@ -70,11 +71,12 @@ const ChainCard = ({ chain, counters, state, links, editable, refresh }: Editing
         <ChangeDialog id="firewall-chain-remove-dialog" state={state} danger onDone={refresh} label={_("Delete")}
                       title={cockpit.format(_("Delete chain $0?"), name)}
                       next={change(ruleset, next => { next.chains = next.chains.filter(c => c.name != name) })}>
-            <p>{cockpit.format(cockpit.ngettext("$0 rule is removed with it.", "$0 rules are removed with it.", rules.length), rules.length)}</p>
+            <p>{cockpit.format(cockpit.ngettext("Its $0 rule is deleted too.", "Its $0 rules are deleted too.", rules.length), rules.length)}</p>
+            {filters && <p>{_("All traffic of this chain is then accepted, unless another table blocks it.")}</p>}
         </ChangeDialog>);
 
     return (
-        <Card className="ct-card firewall-chain" id={"firewall-chain-" + name} data-chain={name}>
+        <Card isPlain className="ct-card firewall-chain" id={"firewall-chain-" + name} data-chain={name}>
             <CardHeader actions={{
                 actions: (
                     <>
@@ -85,25 +87,25 @@ const ChainCard = ({ chain, counters, state, links, editable, refresh }: Editing
                         {policy && name != "prerouting" && name != "postrouting" &&
                             <Button variant="secondary" size="sm" className="firewall-chain-edit" isDisabled={!editable}
                                     onClick={() => Dialogs.show(<ChainDialog state={state} chain={chain} onDone={refresh} />)}>
-                                {_("Policy")}
+                                {_("Edit policy")}
                             </Button>}
-                        <Button variant="danger" size="sm" className="firewall-chain-remove" isDisabled={!editable || users.length > 0} onClick={removeChain}>
+                        <Button variant="secondary" isDanger size="sm" className="firewall-chain-remove" isDisabled={!editable || users.length > 0} onClick={removeChain}>
                             {_("Delete")}
                         </Button>
                     </>
                 )
             }}>
-                <CardTitle component="h3">
+                <CardTitle component="h2">
                     <Flex alignItems={{ default: 'alignItemsCenter' }}>
                         <span>{name}</span>
-                        {isHook(name) && name != "prerouting" && name != "postrouting" &&
-                            <Label className="firewall-chain-policy" isCompact color={policy == "drop" ? "orange" : "green"}>
-                                {policy == "drop" ? _("drops the rest") : _("accepts the rest")}
+                        {filters &&
+                            <Label className="firewall-chain-policy" isCompact>
+                                {policy == "drop" ? _("Drops other traffic") : _("Accepts other traffic")}
                             </Label>}
                         <Content component="small">
                             {isHook(name)
                                 ? hookText(name)
-                                : users.length > 0 ? cockpit.format(_("used by $0"), users.join(", ")) : _("not used by any chain")}
+                                : users.length > 0 ? cockpit.format(_("Used by $0"), users.join(", ")) : _("Not used by any chain")}
                         </Content>
                     </Flex>
                 </CardTitle>
@@ -111,7 +113,7 @@ const ChainCard = ({ chain, counters, state, links, editable, refresh }: Editing
             <CardBody>
                 <ListingTable variant="compact" aria-label={cockpit.format(_("Rules of chain $0"), name)}
                               emptyCaption={_("No rules")}
-                              columns={["#", _("Rule"), "nft", { title: _("Packets"), ...NOWRAP }, _("Size"), { title: "", props: { screenReaderText: _("Actions") } }]}
+                              columns={[{ title: "#", props: { modifier: "fitContent" } }, _("Rule"), "nft", { title: _("Packets"), ...NOWRAP }, _("Size"), { title: "", props: { screenReaderText: _("Actions") } }]}
                               rows={[...rules.map((rule, index) => {
                                   const { action, what, where } = describe(rule);
                                   return {
@@ -138,7 +140,7 @@ const ChainCard = ({ chain, counters, state, links, editable, refresh }: Editing
                                                               onClick={() => Dialogs.show(<RuleDialog state={state} chain={chain} index={index} links={links} onDone={refresh} />)}>
                                                           {_("Edit")}
                                                       </Button>
-                                                      <Button variant="danger" size="sm" className="firewall-rule-remove" isDisabled={!editable} onClick={() => removeRule(index)}>
+                                                      <Button variant="secondary" isDanger size="sm" className="firewall-rule-remove" isDisabled={!editable} onClick={() => removeRule(index)}>
                                                           {_("Delete")}
                                                       </Button>
                                                   </Flex>
@@ -151,7 +153,7 @@ const ChainCard = ({ chain, counters, state, links, editable, refresh }: Editing
                                   columns: [
                                       { title: "" },
                                       { title: <div><strong>{policy == "drop" ? _("Drop") : _("Accept")}</strong> {_("everything else")} {chain.log && logged}</div> },
-                                      { title: <code className="firewall-line">{line}</code> },
+                                      { title: <code className="firewall-line">{`policy ${policy ?? "accept"}; ${line}`}</code> },
                                       ...countColumns(counts[rules.length]),
                                       { title: "" },
                                   ],
@@ -184,15 +186,15 @@ const SetsCard = ({ state, editable, refresh }: Editing) => {
             </CardHeader>
             <CardBody>
                 <ListingTable variant="compact" aria-label={_("Sets")}
-                              emptyCaption={_("No sets. A set gives addresses, ports or interfaces a name that many rules can use.")}
-                              columns={[_("Name"), _("Of"), _("Elements"), _("Used by"), { title: "", props: { screenReaderText: _("Actions") } }]}
+                              emptyCaption={_("No sets. A set is a named list of addresses, ports or interfaces for use in rules.")}
+                              columns={[_("Name"), _("Type"), _("Elements"), _("Used by"), { title: "", props: { screenReaderText: _("Actions") } }]}
                               rows={ruleset.sets.map(set => {
                                   const users = usersOfSet(ruleset, set.name);
                                   return {
                                       columns: [
                                           { title: set.name },
                                           { title: types[set.type] },
-                                          { title: set.elements.join(", ") || _("nothing") },
+                                          { title: set.elements.join(", ") || _("None") },
                                           { title: users.join(", ") },
                                           {
                                               title: (
@@ -201,7 +203,7 @@ const SetsCard = ({ state, editable, refresh }: Editing) => {
                                                               onClick={() => Dialogs.show(<SetDialog state={state} set={set} onDone={refresh} />)}>
                                                           {_("Edit")}
                                                       </Button>
-                                                      <Button variant="danger" size="sm" className="firewall-set-remove" isDisabled={!editable || users.length > 0}
+                                                      <Button variant="secondary" isDanger size="sm" className="firewall-set-remove" isDisabled={!editable || users.length > 0}
                                                               onClick={() => remove(set.name)}>
                                                           {_("Delete")}
                                                       </Button>
@@ -276,23 +278,25 @@ export const FirewallCards = ({
 
     const load = (rewrite: boolean) => state && Dialogs.show(
         <ChangeDialog id="firewall-load-dialog" state={state} next={state.ruleset} onDone={refresh}
-                      title={rewrite ? _("Rewrite the rules?") : _("Load the firewall?")} label={rewrite ? _("Write") : _("Load")}>
+                      title={rewrite ? _("Rewrite the rules?") : _("Load the firewall?")} label={rewrite ? _("Rewrite") : _("Load")}>
             <p>
                 {rewrite
-                    ? _("The rules are written again as listed here, and loaded in place of the existing ones.")
-                    : _("The rules are not loaded, so this firewall filters nothing. Loading puts them into effect as they are listed here.")}
+                    ? _("The rules listed here overwrite the existing file and are loaded.")
+                    : _("Loading applies the rules listed here.")}
             </p>
         </ChangeDialog>);
     const convert = () => state && Dialogs.show(
-        <ChangeDialog id="firewall-convert-dialog" state={state} next={state.ruleset} onDone={refresh} title={_("Convert the zones to chains?")} label={_("Convert")}>
-            <p>{_("Each zone becomes one chain for traffic to this host and one for traffic through it. The same traffic is allowed as before. These are the rules:")}</p>
+        <ChangeDialog id="firewall-convert-dialog" state={state} next={state.ruleset} onDone={refresh} title={_("Convert zones to chains?")} label={_("Convert")}>
+            <p>{_("Each zone becomes two chains: one for traffic to the host, one for traffic through it. The same traffic is allowed as before.")}</p>
             <NftText id="firewall-convert-nft" text={formatTable(state.ruleset, TABLE)} />
         </ChangeDialog>);
     const preset = () => state && Dialogs.show(
-        <ChangeDialog id="firewall-preset-dialog" state={state} next={typicalHost()} keep onDone={refresh} title={_("Start with a typical host?")} label={_("Apply")}>
-            <p>{_("This host accepts pings, SSH, Cockpit and the replies to its own connections, and drops all other incoming traffic.")}</p>
+        <ChangeDialog id="firewall-preset-dialog" state={state} next={typicalHost()} keep onDone={refresh} title={_("Use typical rules?")} label={_("Apply")}>
+            <p>{_("The host accepts ping, SSH, Cockpit and replies to its own connections. It drops all other incoming traffic.")}</p>
             {host.forwards &&
-                <Alert variant="warning" isInline title={_("This host routes traffic for others, such as guests on bridges. They lose the DHCP and DNS of this host until a rule accepts \"dhcp, dns\" from their interfaces.")} />}
+                <Alert variant="warning" isInline title={_("VMs and containers may lose DHCP and DNS")}>
+                    {_("They and other networks behind the host need a rule that accepts \"dhcp, dns\" from their interfaces.")}
+                </Alert>}
             <NftText text={formatTable(typicalHost(), TABLE)} />
         </ChangeDialog>);
 
@@ -305,10 +309,8 @@ export const FirewallCards = ({
                 <CardHeader actions={{
                     actions: (
                         <>
-                            {state && loaded === false && !empty && !zones &&
-                                <Button variant="secondary" id="firewall-load" isDisabled={!editable} onClick={() => load(false)}>{_("Load")}</Button>}
                             {state && empty && !state.unreadable &&
-                                <Button variant="secondary" id="firewall-preset" isDisabled={!editable} onClick={preset}>{_("Start with a typical host")}</Button>}
+                                <Button variant="secondary" id="firewall-preset" isDisabled={!editable} onClick={preset}>{_("Use typical rules")}</Button>}
                             <Button variant="secondary" id="firewall-add-chain" isDisabled={!editable}
                                     onClick={() => state && Dialogs.show(<ChainDialog state={state} onDone={refresh} />)}>
                                 {_("Add chain")}
@@ -320,45 +322,50 @@ export const FirewallCards = ({
                         </>
                     )
                 }}>
-                    <CardTitle component="h2">
+                    <CardTitle component="h1">
                         <Flex alignItems={{ default: 'alignItemsCenter' }}>
                             <span>{_("Firewall")}</span>
                             {loaded !== null &&
-                                <Label id="firewall-state" color={loaded ? "green" : "red"}>{loaded ? _("active") : _("not loaded")}</Label>}
+                                <Label id="firewall-state" color={loaded ? "green" : "red"}>{loaded ? _("Active") : _("Not loaded")}</Label>}
                             {state?.persistence == "transient" &&
-                                <Label id="firewall-transient" color="orange">{_("until the next boot")}</Label>}
+                                <Label id="firewall-transient" color="orange">{_("Until the next reboot")}</Label>}
                         </Flex>
                     </CardTitle>
                 </CardHeader>
                 <CardBody>
                     <Stack hasGutter>
+                        {state && loaded === false && !empty && !zones &&
+                            <Alert variant="danger" isInline title={_("The firewall is not loaded and filters nothing")}
+                                   actionLinks={<AlertActionLink id="firewall-load" isDisabled={!editable} onClick={() => load(false)}>{_("Load")}</AlertActionLink>} />}
                         {noNft && !empty &&
                             <Alert id="firewall-no-nft" variant="warning" isInline title={_("nftables is not installed")} />}
                         {state?.unreadable && (state.readError === null || access) &&
-                            <Alert id="firewall-unreadable" variant="warning" isInline
-                                   title={state.readError === null
-                                       ? cockpit.format(_("The firewall in $0 cannot be read by this version of the page, so it is not changed here."), state.unreadable)
-                                       : cockpit.format(_("$0 could not be read, so the firewall is not changed here."), state.unreadable)}>
+                            <Alert id="firewall-unreadable" variant="warning" isInline title={_("Changes are disabled")}>
+                                <p>
+                                    {cockpit.format(state.readError === null ? _("This version of the page cannot read $0.") : _("$0 could not be read."),
+                                                    state.unreadable)}
+                                </p>
                                 {state.readError && <p>{state.readError}</p>}
                             </Alert>}
                         {state && state.failure !== null &&
                             <Alert id="firewall-failure" variant="danger" isInline
-                                   title={cockpit.format(_("$0, which loads the permanent firewall, has failed"), UNIT)}>
+                                   title={cockpit.format(_("$0 failed to load the permanent firewall"), UNIT)}>
                                 {state.failure && <p className="firewall-unit-said">{state.failure}</p>}
                             </Alert>}
                         {zones &&
-                            <Alert id="firewall-zones" variant="info" isInline title={_("This firewall still uses the zones of an earlier version")}
+                            <Alert id="firewall-zones" variant="info" isInline title={_("The firewall uses zones from an earlier version")}
                                 {...(changeable && { actionLinks: <AlertActionLink id="firewall-convert" onClick={convert}>{_("Review and convert")}</AlertActionLink> })}>
-                                <p>{_("They continue to work unchanged. The chains that they become are shown below. Convert them before making changes.")}</p>
+                                <p>{_("The zones still work. The chains below will replace them. Convert the zones before making changes.")}</p>
                             </Alert>}
                         {state?.outdated && loaded && !zones &&
-                            <Alert id="firewall-outdated" variant="info" isInline
-                                   title={cockpit.format(_("The rules in $0 differ from what this version of the page writes for the firewall below. The next change rewrites them."),
-                                                         state.persistence == "transient" ? TRANSIENT_FILE : PERMANENT_FILE)}
-                                   {...(editable && { actionLinks: <AlertActionLink id="firewall-rewrite" onClick={() => load(true)}>{_("Rewrite them now")}</AlertActionLink> })} />}
+                            <Alert id="firewall-outdated" variant="info" isInline title={_("The saved file differs from the rules below")}
+                                {...(editable && { actionLinks: <AlertActionLink id="firewall-rewrite" onClick={() => load(true)}>{_("Rewrite now")}</AlertActionLink> })}>
+                                {cockpit.format(_("The next change overwrites $0."), state.persistence == "transient" ? TRANSIENT_FILE : PERMANENT_FILE)}
+                            </Alert>}
                         {firewalld &&
-                            <Alert id="firewall-firewalld" variant="info" isInline
-                                   title={_("firewalld is also active on this host and can still block traffic that a rule here accepts.")} />}
+                            <Alert id="firewall-firewalld" variant="info" isInline title={_("firewalld is also active")}>
+                                {_("It can block traffic that a rule here accepts.")}
+                            </Alert>}
                         {empty &&
                             <p id="firewall-empty">
                                 {access === null || !state
@@ -368,8 +375,8 @@ export const FirewallCards = ({
                                         : !access
                                             ? _("Administrative access is needed to see the firewall")
                                             : state.unreadable
-                                                ? _("No rules that can be shown")
-                                                : _("This firewall has no rules and filters nothing. Add a rule, or start with the rules for a typical host.")}
+                                                ? _("The rules cannot be shown")
+                                                : _("The firewall has no rules and filters nothing. Add a rule or use typical rules.")}
                             </p>}
                         {editing && editing.state.ruleset.chains.map(chain =>
                             <ChainCard key={chain.name} chain={chain} counters={own?.chains.find(c => c.name == chain.name)?.counters ?? []} {...editing} />)}

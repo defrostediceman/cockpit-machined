@@ -130,7 +130,7 @@ export function wishErrors(ruleset: Ruleset, wish: Wish): WishErrors {
         }
     }
     if (wish.from.kind == "host" && wish.to.kind == "host")
-        errors.to = _("This host is already the other end");
+        errors.to = _("The source and destination cannot both be the host");
 
     const what = words(wish.services);
     const services = what.length > 0 ? invalidRule(ruleset, "forward", { services: what, action: { type: "accept" } }) : null;
@@ -182,10 +182,16 @@ export function plan(before: Ruleset, wish: Wish): Plan {
         : []);
 
     const notes: string[] = [];
+    // their packets are replies: this is so when those are accepted first
+    if (wish.action != "accept" && ways.every(({ chain, rule }) => {
+        const { rules } = chainOf(ruleset, chain);
+        return rules.findIndex(isReplies) < rules.indexOf(rule);
+    }))
+        notes.push(_("Open connections are not closed"));
     for (const hook of new Set(ways.map(w => w.chain))) {
         const chain = chainOf(ruleset, hook);
         if (wish.action == "accept" && chain.policy != "drop" && !chain.rules.some(r => isDenial(r) && r.ct != "invalid") && !chain.rules.some(r => r.action.type == "jump"))
-            notes.push(cockpit.format(_("Chain $0 accepts all traffic that no rule blocks, so this rule has no effect until the policy of the chain is set to drop."), hook));
+            notes.push(cockpit.format(_("This rule has no effect while the policy of chain $0 is accept"), hook));
     }
     return { ruleset, added, created, notes };
 }
@@ -243,7 +249,7 @@ export function describe(rule: Rule): Description {
             rule.iif ? cockpit.format(_("in through $0"), list(rule.iif)) : "",
             rule.to ? cockpit.format(_("to $0"), list(rule.to)) : "",
             rule.oif ? cockpit.format(_("out through $0"), list(rule.oif)) : "",
-            rule.fromHost ? _("sent by this host") : "",
+            rule.fromHost ? _("sent by the host") : "",
             rule.family == "ip" ? _("IPv4 only") : rule.family == "ip6" ? _("IPv6 only") : "",
         ].filter(Boolean),
     };

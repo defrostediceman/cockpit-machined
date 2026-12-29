@@ -19,7 +19,7 @@ import cockpit from 'cockpit';
 import { EmptyStatePanel } from "cockpit-components-empty-state.jsx";
 import { MachinesList } from "./components/machines/machinesList.jsx";
 import { MachineDetailsPage } from './components/machine/machineDetailsPage.jsx';
-import { machineResourceId } from './components/machine/machineActions.jsx';
+import { machineResourceId } from './components/machine/restart.jsx';
 import { InlineNotification } from 'cockpit-components-inline-notification.jsx';
 import { useEvent, useOn, usePageLocation } from "hooks";
 
@@ -93,7 +93,7 @@ const AppLoading = () => {
     return (
         <Page className="pf-m-no-sidebar">
             <PageSection hasBodyWrapper={false}>
-                <EmptyStatePanel title={ _("Loading resources") } loading />
+                <EmptyStatePanel title={ _("Loading VMs") } loading />
             </PageSection>
         </Page>
     );
@@ -107,7 +107,7 @@ const AppServiceNotAvailable = () => {
                     icon={ ExclamationCircleIcon }
                     title={ _("systemd-machined is not available") }
                     paragraph={<>
-                        {_("Install the systemd-container package to manage containers and virtual machines here.")}
+                        {_("Install the systemd-container package to use this page.")}
                         {appState.connections.system?.problem &&
                             <><br /><small>{appState.connections.system.problem}</small></>}
                     </>}
@@ -133,9 +133,9 @@ const AppMachine = ({
             <>
                 {getInlineNotifications()}
                 <EmptyStatePanel title={ cockpit.format(connection == "system"
-                    ? _("The system has no VM $0")
-                    : _("Your user session has no VM $0"), name) }
-                    action={_("Go to VMs list")}
+                    ? _("VM $0 not found")
+                    : _("VM $0 not found in the user session"), name) }
+                    action={_("Show all VMs")}
                     actionVariant="link"
                     onAction={() => cockpit.location.go([])}
                     icon={ExclamationCircleIcon} />
@@ -150,9 +150,9 @@ const AppMachine = ({
         return (
             <>
                 {getInlineNotifications()}
-                <EmptyStatePanel title={ cockpit.format(_("$0 is not a virtual machine"), name) }
+                <EmptyStatePanel title={ cockpit.format(_("$0 is not a VM"), name) }
                     paragraph={_("Containers and their images are managed on the Containers page.")}
-                    action={_("Go to VMs list")}
+                    action={_("Show all VMs")}
                     actionVariant="link"
                     onAction={() => cockpit.location.go([])}
                     icon={ExclamationCircleIcon} />

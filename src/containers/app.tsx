@@ -61,7 +61,7 @@ export const ContainersApp = () => {
                     <EmptyStatePanel
                         icon={ExclamationCircleIcon}
                         title={_("systemd-machined is not available")}
-                        paragraph={_("Install the systemd-container package to manage containers here.")}
+                        paragraph={_("Install the systemd-container package to use this page.")}
                         action={_("Troubleshoot")}
                         actionVariant="link"
                         onAction={() => cockpit.jump("/system/services#/systemd-machined.service")} />
@@ -97,17 +97,17 @@ export const ContainersApp = () => {
                                 <>
                                     <ToolbarItem variant="label" htmlFor="containers-containers-owner">{_("Owner")}</ToolbarItem>
                                     <ToolbarItem>
-                                        <FormSelect id="containers-containers-owner" value={ownerFilter}
+                                        <FormSelect id="containers-containers-owner" aria-label={_("Owner")} value={ownerFilter}
                                                     onChange={(_event, value) => setOwnerFilter(value)}>
-                                            <FormSelectOption value="system" label={_("system")} />
-                                            <FormSelectOption value="session" label={appState.loggedUser?.name ?? _("user")} />
+                                            <FormSelectOption value="system" label={_("System")} />
+                                            <FormSelectOption value="session" label={appState.loggedUser?.name ?? _("User")} />
                                             <FormSelectOption value="all" label={_("All")} />
                                         </FormSelect>
                                     </ToolbarItem>
                                 </>}
                             <ToolbarItem>
                                 <SearchInput id="containers-filter"
-                                             placeholder={_("Type to filter…")}
+                                             placeholder={_("Filter containers and images")}
                                              value={textFilter}
                                              onChange={(_event, value) => setTextFilter(value)}
                                              onClear={() => setTextFilter('')} />
@@ -120,13 +120,14 @@ export const ContainersApp = () => {
                         {unread &&
                             <Alert id="containers-limited-access" isInline variant={superuser.allowed ? "warning" : "info"}
                                    title={superuser.allowed
-                                       ? _("The settings of containers could not be read: the images and the stopped containers of the system are not shown")
-                                       : _("Administrative access is needed to see the images and the stopped containers of the system")} />}
-                        <Images images={containerState.images().filter(owned)} textFilter={textFilter} />
+                                       ? _("Container settings could not be read, so system images and stopped containers are not shown")
+                                       : _("Administrative access is needed to see system images and stopped containers")} />}
+                        <Images images={containerState.images().filter(owned)} textFilter={textFilter} unread={unread} />
                         <Containers containers={containerState.containers().filter(owned)}
                                     filter={containersFilter}
                                     onFilterChange={setContainersFilter}
-                                    textFilter={textFilter} />
+                                    textFilter={textFilter}
+                                    unread={unread} />
                     </Stack>
                 </PageSection>
             </Page>

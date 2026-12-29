@@ -132,6 +132,27 @@ const stateColor = (state: string) => {
     return "grey";
 };
 
+/* The words of networkctl */
+const stateName = (state: string): string => ({
+    routable: _("Routable"),
+    degraded: _("Degraded"),
+    carrier: _("Carrier"),
+    "no-carrier": _("No carrier"),
+    enslaved: _("Port"),
+    dormant: _("Dormant"),
+    off: _("Off"),
+    configuring: _("Configuring"),
+    configured: _("Configured"),
+    failed: _("Failed"),
+    unmanaged: _("Unmanaged"),
+    "degraded-carrier": _("Degraded carrier"),
+    pending: _("Pending"),
+    initialized: _("Initialized"),
+    linger: _("Lingering"),
+}[state] ?? state);
+
+const typeName = (link: Link): string => link.kind || ({ ether: _("Ethernet"), wlan: _("Wi-Fi") }[link.type] ?? link.type);
+
 /* What the rows of the interfaces need besides their own interface: all of
  * them, all files of systemd-networkd that can be changed, and how to read
  * everything again after a change
@@ -144,12 +165,13 @@ const LinkActions = ({ link, links, managers, files, refresh }: { link: Link } &
     const ours = viaNm ? madeWithNm(link) : hasSettingsHere(link, files);
     return (
         <Flex className="network-link-actions">
-            <Button variant="secondary" size="sm" id={`network-${link.name}-edit`} isDisabled={!superuser.allowed}
+            <Button variant="secondary" size="sm" id={`network-${link.name}-edit`}
+                    isDisabled={!superuser.allowed || !(viaNm || managers.networkd)}
                     onClick={() => Dialogs.show(<LinkDialog link={link} links={links} managers={managers} onDone={refresh} />)}>
                 {_("Edit settings")}
             </Button>
             {ours &&
-                <Button variant="danger" size="sm" id={`network-${link.name}-remove`} isDisabled={!superuser.allowed}
+                <Button variant="secondary" isDanger size="sm" id={`network-${link.name}-remove`} isDisabled={!superuser.allowed}
                         onClick={() => Dialogs.show(<RemoveLinkDialog link={link} links={links} onDone={refresh} />)}>
                     {viaNm || madeHere(link) ? _("Delete") : _("Remove settings")}
                 </Button>}
@@ -170,14 +192,14 @@ function managerName(link: Link): string {
         return "systemd-networkd";
     if (manager == "NetworkManager")
         return cockpit.format(_("NetworkManager, connection \"$0\""), link.nm?.connection?.id ?? "");
-    return link.nm?.managed ? _("NetworkManager, not connected") : _("Nothing");
+    return link.nm?.managed ? _("NetworkManager, not connected") : _("None");
 }
 
 const LinkDetailsList = ({ link }: { link: Link }) => (
     <DescriptionList isAutoFit className="network-link-details">
         <DescriptionListGroup>
             <DescriptionListTerm>{_("Type")}</DescriptionListTerm>
-            <DescriptionListDescription>{link.kind || link.type}</DescriptionListDescription>
+            <DescriptionListDescription>{typeName(link)}</DescriptionListDescription>
         </DescriptionListGroup>
         {link.mac &&
             <DescriptionListGroup>
@@ -200,7 +222,7 @@ const LinkDetailsList = ({ link }: { link: Link }) => (
         {link.setupState &&
             <DescriptionListGroup>
                 <DescriptionListTerm>{_("Setup")}</DescriptionListTerm>
-                <DescriptionListDescription>{link.setupState}</DescriptionListDescription>
+                <DescriptionListDescription>{stateName(link.setupState)}</DescriptionListDescription>
             </DescriptionListGroup>}
         <DescriptionListGroup>
             <DescriptionListTerm>{_("Addresses")}</DescriptionListTerm>
@@ -238,14 +260,14 @@ const FileActions = ({ path, link, files, origins, refresh }: {
     const shipped = origin?.state == "used";
     const canExtend = /\.(network|netdev|link)$/.test(path);
     return (
-        <Flex alignItems={{ default: 'alignItemsCenter' }}>
+        <Flex alignItems={{ default: 'alignItemsCenter' }} rowGap={{ default: 'rowGapXs' }}>
             <strong>{path}</strong>
-            {override && <small className="network-subtle">{cockpit.format(_("overridden by $0"), override)}</small>}
+            {override && <small className="network-subtle">{cockpit.format(_("Overridden by $0"), override)}</small>}
             {origin && (shipped
-                ? <Label isCompact className="network-file-shipped">{cockpit.format(_("from the extension $0"), origin.extension)}</Label>
+                ? <Label isCompact className="network-file-shipped">{cockpit.format(_("From extension $0"), origin.extension)}</Label>
                 : <Label isCompact color="orange" className="network-file-changed"
                     {...cockpit.manifests.extensions && { onClick: () => cockpit.jump("/extensions") }}>
-                    {cockpit.format(_("in place of the file of the extension $0"), origin.extension)}
+                    {cockpit.format(_("Replaces the file of extension $0"), origin.extension)}
                 </Label>)}
             {shipped && canExtend &&
                 <Button variant="link" isInline className="network-file-extend" isDisabled={!superuser.allowed}
@@ -283,8 +305,8 @@ const NmConfiguration = ({ link }: { link: Link }) => {
                 <DescriptionListTerm>{_("Stored in")}</DescriptionListTerm>
                 <DescriptionListDescription>
                     {connection.file || _("Memory only")}
-                    {fromImage(connection) && <> <Label isCompact>{_("from the image")}</Label></>}
-                    {connection.unsaved && <> <Label isCompact color="orange">{_("changed until the next boot")}</Label></>}
+                    {fromImage(connection) && <> <Label isCompact>{_("From the image")}</Label></>}
+                    {connection.unsaved && <> <Label isCompact color="orange">{_("Not saved permanently")}</Label></>}
                 </DescriptionListDescription>
             </DescriptionListGroup>
         </DescriptionList>
@@ -310,7 +332,7 @@ const LinkConfiguration = ({ link, files, origins, refresh }: { link: Link, file
 const FilesCard = ({ files, origins, refresh }: { files: string[], origins: Origins, refresh: () => void }) => (
     <Card id="network-files" className="ct-card">
         <CardHeader>
-            <CardTitle component="h2">{_("Configuration files that no interface uses now")}</CardTitle>
+            <CardTitle component="h2">{_("Unused configuration files")}</CardTitle>
         </CardHeader>
         <CardBody>
             <Stack hasGutter className="network-link-files">
@@ -354,7 +376,7 @@ const LinkRoutes = ({ link }: { link: Link }) => {
                       aria-label={_("Routes")}
                       className="network-link-routes"
                       emptyCaption={_("No routes")}
-                      columns={[_("Destination"), _("Gateway"), _("Metric"), _("Table"), _("Scope"), _("From")]}
+                      columns={[_("Destination"), _("Gateway"), _("Metric"), _("Table"), _("Scope"), _("Set by")]}
                       rows={routes.map((r, i) => ({
                           columns: [r.type == "unicast" ? r.destination : `${r.type} ${r.destination}`, r.gateway, r.metric, r.table, r.scope,
                               r.protocol],
@@ -378,11 +400,11 @@ function linkRow(link: Link, rates: Rates, shared: Shared): ListingTableRowProps
     return {
         columns: [
             { title: link.name, sortKey: link.name },
-            { title: link.kind || link.type },
+            { title: typeName(link) },
             { title: addresses.map(a => `${a.address}/${a.prefix}`).join(", ") },
             { title: rate ? cockpit.format_bits_per_sec(rate.tx * 8) : "", props: { className: "network-number" } },
             { title: rate ? cockpit.format_bits_per_sec(rate.rx * 8) : "", props: { className: "network-number" } },
-            { title: <Label color={stateColor(link.operationalState)}>{link.operationalState}</Label> },
+            { title: <Label color={stateColor(link.operationalState)}>{stateName(link.operationalState)}</Label> },
         ],
         expandedContent: <ListingPanel tabRenderers={tabs} />,
         props: { key: link.name, ...({ "data-row-name": link.name } as object) },
@@ -390,19 +412,22 @@ function linkRow(link: Link, rates: Rates, shared: Shared): ListingTableRowProps
 }
 
 const LinksCard = ({
-    id, title, links, shared, rates, empty, actions
+    id, title, heading = "h2", links, shared, rates, actions
 }: {
-    id: string, title: string, links: Link[], shared: Shared, rates: Rates, empty: string, actions?: React.ReactNode
+    id: string, title: string, heading?: "h1" | "h2", links: Link[], shared: Shared, rates: Rates, actions?: React.ReactNode
 }) => (
     <Card id={id} className="ct-card">
         <CardHeader {...(actions ? { actions: { actions } } : {})}>
-            <CardTitle component="h2">{title}</CardTitle>
+            <CardTitle component={heading}>{title}</CardTitle>
         </CardHeader>
         <CardBody>
             <ListingTable variant="compact"
                           aria-label={title}
-                          emptyCaption={empty}
-                          columns={[_("Name"), _("Type"), _("IP address"), _("Sending"), _("Receiving"), _("State")]}
+                          emptyCaption={_("No managed interfaces")}
+                          columns={[_("Name"), _("Type"), _("IP address"),
+                              { title: _("Sending"), props: { className: "network-number" } },
+                              { title: _("Receiving"), props: { className: "network-number" } },
+                              _("State")]}
                           rows={links.map(l => linkRow(l, rates, shared))} />
         </CardBody>
     </Card>
@@ -468,6 +493,7 @@ const NetworkPage = ({
     refresh: () => void
 }) => {
     const Dialogs = useDialogs();
+    const unmanaged = shown.filter(l => managerOf(l) == "");
     const shared = { links: shown, managers, files, origins, refresh };
     const actions = (managers.networkd || managers.networkManager) && (
         <Flex>
@@ -492,23 +518,19 @@ const NetworkPage = ({
                 <Stack hasGutter>
                     {problem &&
                         <Alert isInline variant="danger" id="network-problem"
-                               title={_("The state of the network could not be read. The information shown may be out of date.")}>
+                               title={_("The network state could not be refreshed and may be out of date")}>
                             {problem}
                         </Alert>}
                     {superuser.allowed === false &&
                         <Alert isInline variant="info" id="network-limited"
-                               title={_("Administrative access is needed to change the network.")} />}
+                               title={_("Administrative access is needed to change the network")} />}
                     {!managers.networkd && !managers.networkManager &&
                         <Alert isInline variant="info" id="network-no-manager"
-                               title={_("Neither systemd-networkd nor NetworkManager runs on this host. The interfaces are shown as the kernel has them.")} />}
-                    <LinksCard id="network-managed" title={_("Interfaces")} rates={rates} shared={shared} {...actions ? { actions } : {}}
-                               links={shown.filter(l => managerOf(l) != "")}
-                               empty={managers.networkManager
-                                   ? _("Neither systemd-networkd nor NetworkManager manages an interface")
-                                   : _("systemd-networkd manages no interface")} />
-                    <LinksCard id="network-unmanaged" title={_("Unmanaged interfaces")} rates={rates} shared={shared}
-                               links={shown.filter(l => managerOf(l) == "")}
-                               empty={_("No other interfaces")} />
+                               title={_("Neither systemd-networkd nor NetworkManager is running")} />}
+                    <LinksCard id="network-managed" title={_("Interfaces")} heading="h1" rates={rates} shared={shared} {...actions ? { actions } : {}}
+                               links={shown.filter(l => managerOf(l) != "")} />
+                    {unmanaged.length > 0 &&
+                        <LinksCard id="network-unmanaged" title={_("Unmanaged interfaces")} rates={rates} shared={shared} links={unmanaged} />}
                     {rules.length > 0 && <RulesCard rules={rules} />}
                     {unused.length > 0 && <FilesCard files={unused} origins={origins} refresh={refresh} />}
                 </Stack>

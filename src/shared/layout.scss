@@ -1,0 +1,152 @@
+// SPDX-License-Identifier: LGPL-2.1-or-later
+// What the pages share: the space between things, and the screen of a phone
+
+:root {
+    // rows of the tables, which are all "compact"
+    --ct-row-padding: calc(var(--pf-t--global--spacer--sm) + var(--pf-t--global--spacer--xs));
+}
+
+// Between the cards of a page
+.pf-v6-c-page__main-section > .pf-v6-l-stack.pf-m-gutter,
+.pf-v6-c-page__main-section > .pf-v6-l-gallery.pf-m-gutter {
+    gap: var(--pf-t--global--spacer--lg);
+}
+
+.pf-v6-c-table.pf-m-compact {
+    --pf-v6-c-table--m-compact__th--PaddingBlockStart: var(--ct-row-padding);
+    --pf-v6-c-table--m-compact__th--PaddingBlockEnd: var(--ct-row-padding);
+    --pf-v6-c-table--m-compact--cell--PaddingBlockStart: var(--ct-row-padding);
+    --pf-v6-c-table--m-compact--cell--PaddingBlockEnd: var(--ct-row-padding);
+    --pf-v6-c-table--m-compact__td--m-action--PaddingBlockStart: var(--pf-t--global--spacer--sm);
+    --pf-v6-c-table--m-compact__td--m-action--PaddingBlockEnd: var(--pf-t--global--spacer--sm);
+    --pf-v6-c-table--m-compact__action--PaddingBlockStart: var(--pf-t--global--spacer--sm);
+    --pf-v6-c-table--m-compact__action--PaddingBlockEnd: var(--pf-t--global--spacer--sm);
+    --pf-v6-c-table--m-compact__expandable-row-content--PaddingBlockStart: var(--pf-t--global--spacer--md);
+    --pf-v6-c-table--m-compact__expandable-row-content--PaddingBlockEnd: var(--pf-t--global--spacer--lg);
+
+    // the names of columns that sort the table
+    --pf-v6-c-table__sort-indicator--MarginInlineStart: var(--pf-t--global--spacer--sm);
+    --pf-v6-c-table__button--PaddingInlineStart: var(--pf-t--global--spacer--sm);
+    --pf-v6-c-table__button--PaddingInlineEnd: var(--pf-t--global--spacer--sm);
+
+    // names, labels and buttons on one line; a name can take more lines than the rest
+    > tbody > tr:not(.pf-v6-c-table__expandable-row) > :is(th, td) {
+        vertical-align: middle;
+    }
+
+    // buttons next to each other, also when a tooltip is around the first
+    .pf-v6-c-table__action {
+        white-space: nowrap;
+    }
+
+    td > * + .pf-v6-c-button {
+        margin-inline-start: var(--pf-t--global--spacer--sm);
+    }
+}
+
+// All of a column's name
+.pf-v6-c-table > thead {
+    --pf-v6-c-table--cell--MaxWidth: none;
+    --pf-v6-c-table--cell--Overflow: visible;
+    --pf-v6-c-table--cell--TextOverflow: clip;
+}
+
+// Less space between the columns before a table gets wider than its card
+@container pf-v6-contain-table (max-width: calc(62rem - 1px)) {
+    .pf-v6-c-table.pf-m-compact {
+        --pf-v6-c-table--cell--Padding--base: var(--pf-t--global--spacer--sm);
+        --pf-v6-c-table__sort-indicator--MarginInlineStart: var(--pf-t--global--spacer--xs);
+    }
+}
+
+.pf-v6-c-form {
+    --pf-v6-c-form__helper-text--MarginBlockStart--base: var(--pf-t--global--spacer--sm);
+}
+
+.pf-v6-c-form__group-control > .pf-v6-c-helper-text {
+    margin-block-start: var(--pf-t--global--spacer--sm);
+}
+
+.command.pf-v6-c-clipboard-copy {
+    margin-block-start: var(--pf-t--global--spacer--sm);
+    padding: var(--pf-t--global--spacer--sm) var(--pf-t--global--spacer--md);
+}
+
+// A table that is in a card without a body
+.pf-v6-c-card > .pf-v6-c-table {
+    margin-block-end: var(--pf-t--global--spacer--md);
+}
+
+// An empty list does not need more room than a full one
+.pf-v6-c-card .pf-v6-c-empty-state {
+    --pf-v6-c-empty-state--PaddingBlockStart: var(--pf-t--global--spacer--md);
+    --pf-v6-c-empty-state--PaddingBlockEnd: var(--pf-t--global--spacer--md);
+}
+
+// What follows each other in a card or a dialog without a layout of its own
+.pf-v6-c-card__body,
+.pf-v6-c-modal-box__body {
+    > * + *:not(.pf-v6-c-form) {
+        margin-block-start: var(--pf-t--global--spacer--md);
+    }
+
+    > .pf-v6-c-alert + .pf-v6-c-form {
+        padding-block-start: var(--pf-t--global--spacer--lg);
+    }
+}
+
+// There, a row of a table becomes a list with the name of its column before each value.
+// The condition is that of PatternFly.
+@container pf-v6-contain-table (max-width: calc(48rem - 1px)) {
+    .pf-m-grid-md.pf-v6-c-table {
+        // a long name takes more lines, not a wider table
+        grid-template-columns: minmax(0, 1fr);
+        overflow-wrap: anywhere;
+
+        tbody > tr:not(.pf-v6-c-table__expandable-row) {
+            grid-template-columns: minmax(0, 1fr);
+
+            > [data-label]:empty {
+                display: none;
+            }
+
+            // Buttons get a line of their own; a menu alone stays in the corner
+            > [data-label=""]:has(.pf-v6-c-button:not(.show-only-when-wide)) {
+                display: flex;
+                flex-wrap: wrap;
+                gap: var(--pf-t--global--spacer--sm);
+                grid-area: auto / 1 / auto / -1;
+                margin: 0;
+
+                &::before {
+                    display: none;
+                }
+            }
+
+            > [data-label] > :is(.pf-v6-c-label, .pf-v6-c-button) {
+                justify-self: start;
+            }
+        }
+
+        .pf-v6-c-label__text {
+            white-space: normal;
+        }
+
+        .ct-numeric-column,
+        .network-number {
+            text-align: start;
+        }
+    }
+}
+
+@media (max-width: 767px) {
+    // the lines of a file do not make its table wider
+    .pf-v6-c-code-block__pre {
+        overflow-wrap: anywhere;
+    }
+
+    // the line between two groups of a toolbar, which are below each other here
+    .pf-v6-c-toolbar .pf-v6-c-divider.pf-m-vertical {
+        display: none;
+    }
+}

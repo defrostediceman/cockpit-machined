@@ -23,7 +23,10 @@ import { FormHelper } from 'cockpit-components-form-helper.jsx';
 import { ModalError } from 'cockpit-components-inline-notification.jsx';
 import { useDialogs } from 'dialogs.jsx';
 
-import { PersistenceGroup, words } from '../shared/keep';
+import { Command } from '../shared/command';
+import { KeepGroup, words } from '../shared/keep';
+import { useProblemInView } from '../shared/problem';
+import { RestartDialog } from '../shared/restart';
 
 import { errorMessage } from '../helpers';
 import {
@@ -38,7 +41,9 @@ import {
 
 const _ = cockpit.gettext;
 
-const NETWORK_DIRS = { permanent: "/etc/systemd/network", transient: "/run/systemd/network" };
+const keepText = (persistence: Persistence) =>
+    cockpit.format(_("Saved in $0. Undone after 30 seconds if the change cuts the connection to the host."),
+                   persistence == "permanent" ? "/etc/systemd/network" : "/run/systemd/network");
 
 /* Run a change from a dialog: close when it worked, show why when not.
  * A change comes with an undo that waits for its outcome, so while one
@@ -50,6 +55,7 @@ export function useApply() {
     const [inProgress, setInProgress] = useState(false);
     const [error, setError] = useState<string | null>(null);
     const running = useRef(false);
+    useProblemInView(error);
 
     async function apply(change: () => Promise<void | "stay">) {
         if (running.current)
@@ -92,6 +98,7 @@ export const LinkDialog = ({
 }: {
     link?: Link, kind?: NewKind, links: Link[], managers: { networkd: boolean, networkManager: boolean }, onDone: () => void
 }) => {
+    const Dialogs = useDialogs();
     const { inProgress, error, apply, close, closable } = useApply();
     const create = !link;
     const what = kind ?? link?.kind ?? "";
@@ -115,6 +122,7 @@ export const LinkDialog = ({
     const [bondMode, setBondMode] = useState(BOND_MODES[0]);
     const [persistence, setPersistence] = useState<Persistence>("permanent");
     const [errors, setErrors] = useState<Record<string, string>>({});
+    useProblemInView(Object.keys(errors).length > 0 && errors);
     // where the settings in the fields come from
     const [found, setFound] = useState<FoundSettings | null>(null);
     const [loading, setLoading] = useState(!create);
@@ -235,7 +243,7 @@ export const LinkDialog = ({
             if (kind == "vlan") {
                 const parentLink = links.find(l => l.name == parent);
                 if (!parentLink)
-                    throw new Error(_("There is no interface to put the VLAN on"));
+                    throw new Error(_("No parent interface was found."));
                 make = { kind, id: Number(vlanId), parent: parentLink };
             } else if (kind == "bond") {
                 make = { kind, mode: bondMode };
@@ -259,71 +267,80 @@ export const LinkDialog = ({
         ? links.filter(l => words(ports).includes(l.name) && l.addresses.some(a => a.scope != "link" && a.scope != "host")).map(l => l.name)
         : [];
     const nmKeepHelp = persistence == "permanent"
-        ? _("Saved in the connection of NetworkManager. If the change cuts the connection to this host, NetworkManager undoes it after 30 seconds.")
+        ? _("Saved in the NetworkManager connection. Undone after 30 seconds if the change cuts the connection to the host.")
         : create
-            ? _("Kept by NetworkManager until the next boot. If the change cuts the connection to this host, NetworkManager undoes it after 30 seconds.")
-            : _("Kept by NetworkManager until the next boot, the connection itself stays as it is. If the change cuts the connection to this host, NetworkManager undoes it after 30 seconds.");
-    const keepHelp = viaNm ? { helperText: nmKeepHelp } : {};
+            ? _("Kept until the next reboot. Undone after 30 seconds if the change cuts the connection to the host.")
+            : _("Kept until the next reboot. The saved connection does not change. Undone after 30 seconds if the change cuts the connection to the host.");
 
     return (
         <Modal id={id} isOpen position="top" variant="medium" {...closable}>
-            <ModalHeader title={kind ? title(kind) : cockpit.format(_("Settings of $0"), link?.name)} />
+            <ModalHeader title={kind ? title(kind) : cockpit.format(_("Edit settings of $0"), link?.name)} />
             <ModalBody>
                 {error && <ModalError dialogError={_("The change could not be made")} dialogErrorDetail={error} />}
                 {foreign && nmRuns &&
-                    <Alert isInline variant="warning" className="network-dialog-alert"
-                           title={_("NetworkManager runs on this host and may configure this interface as well. The two will then conflict.")} />}
+                    <Alert isInline variant="warning"
+                           title={_("NetworkManager may also configure this interface and cause a conflict")} />}
                 {readError &&
-                    <Alert isInline variant="danger" className="network-dialog-alert" id={id + "-read-error"}
+                    <Alert isInline variant="danger" id={id + "-read-error"}
                            title={_("The settings could not be read")}>{readError}</Alert>}
                 {nmConnection &&
-                    <Alert isInline variant="info" className="network-dialog-alert" id={id + "-nm"}
-                           title={cockpit.format(_("NetworkManager configures this interface, with the connection \"$0\"."), nmConnection.id)}>
+                    <Alert isInline variant="info" id={id + "-nm"}
+                           title={cockpit.format(_("NetworkManager manages this interface with the connection \"$0\""), nmConnection.id)}>
                         {nmConnection.file ? cockpit.format(_("It is stored in $0."), nmConnection.file) : _("It is not stored in a file.")}
                     </Alert>}
                 {nmConnection && fromImage(nmConnection) && persistence == "permanent" &&
-                    <Alert isInline variant="warning" className="network-dialog-alert" id={id + "-nm-image"}
-                           title={_("This connection comes with the image of the host. Saving it permanently creates a copy for this host, which no longer receives updates from newer images.")}>
-                        {_("A change until the next boot leaves the image's connection as it is.")}
+                    <Alert isInline variant="warning" id={id + "-nm-image"}
+                           title={_("A permanent change creates a copy that gets no updates from newer images")}>
+                        {_("This connection comes with the system image. A change until the next reboot does not create a copy.")}
                     </Alert>}
                 {nmFound && nmFound.lost.length > 0 && !blocked &&
-                    <Alert isInline variant="warning" className="network-dialog-alert" id={id + "-nm-lost"}
-                           title={cockpit.format(_("The connection has settings that this dialog does not support. Saving removes them: $0"),
+                    <Alert isInline variant="warning" id={id + "-nm-lost"}
+                           title={cockpit.format(_("Saving removes settings that this dialog does not support: $0"),
                                                  nmFound.lost.join(", "))} />}
                 {blocked && viaNm &&
-                    <Alert isInline variant="danger" className="network-dialog-alert" id={id + "-blocked"} title={blocked} />}
+                    <Alert isInline variant="danger" id={id + "-blocked"} title={blocked} />}
                 {blocked && !viaNm &&
-                    <Alert isInline variant="danger" className="network-dialog-alert" id={id + "-blocked"}
+                    <Alert isInline variant="danger" id={id + "-blocked"}
                            title={isNetplan(blocked)
-                               ? cockpit.format(_("netplan configures this interface with $0, which comes before the settings made here. Change it in /etc/netplan instead."), blocked)
-                               : cockpit.format(_("$0 configures this interface and comes before the settings made here. Edit that file instead."), blocked)} />}
+                               ? cockpit.format(_("Change this interface in /etc/netplan, because netplan configures it with $0"), blocked)
+                               : cockpit.format(_("Edit $0 instead, because it overrides the settings made here"), blocked)}
+                           actionLinks={!isNetplan(blocked) &&
+                               <AlertActionLink id={id + "-edit-blocked"}
+                                                onClick={() => {
+                                                    Dialogs.close();
+                                                    Dialogs.show(<FileDialog path={blocked} onDone={onDone} />);
+                                                }}>
+                                   {isWritable(blocked) ? _("Edit that file") : _("Override that file")}
+                               </AlertActionLink>} />}
                 {viaDropin &&
-                    <Alert isInline variant="info" className="network-dialog-alert" id={id + "-dropin"}
-                           title={cockpit.format(_("$0 configures this interface and comes before the settings made here. Routes added here go into a drop-in for it."), inTheWay)}>
-                        {_("Its other settings, and the routes of the file itself, change only by editing or overriding the file.")}
+                    <Alert isInline variant="info" id={id + "-dropin"}
+                           title={cockpit.format(_("Only routes can be added here, because $0 configures this interface"), inTheWay)}>
+                        {_("Added routes are saved in a drop-in. To change anything else, edit or override the file.")}
                         {dropin && dropin.fixed.length > 0 &&
-                            <p id={id + "-fixed-routes"}>{cockpit.format(_("Routes of the file: $0"), formatRouteList(dropin.fixed))}</p>}
+                            <p id={id + "-fixed-routes"}>{cockpit.format(_("Routes in the file: $0"), formatRouteList(dropin.fixed))}</p>}
                     </Alert>}
                 {madeElsewhere &&
-                    <Alert isInline variant="warning" className="network-dialog-alert" id={id + "-elsewhere"}
-                           title={_("This interface was created and is configured by other software, such as a container engine or a VPN. Settings made here may conflict with it.")} />}
+                    <Alert isInline variant="warning" id={id + "-elsewhere"}
+                           title={_("Other software manages this interface")}>
+                        {_("This can be a container engine or a VPN. Changes may conflict with it.")}
+                    </Alert>}
                 {found && addsRoutes &&
-                    <Alert isInline variant="info" className="network-dialog-alert" id={id + "-adds-routes"}
-                           title={cockpit.format(_("$0 configures this interface and stays in use. The routes go into a drop-in for it."), found.file)} />}
+                    <Alert isInline variant="info" id={id + "-adds-routes"}
+                           title={cockpit.format(_("The routes are saved in a drop-in for $0, which stays in use"), found.file)} />}
                 {found && found.file && !found.ours && !blocked && !viaDropin && !addsRoutes && !loading &&
-                    <Alert isInline variant="info" className="network-dialog-alert" id={id + "-other-file"}
-                           title={cockpit.format(_("$0 configures this interface now. Saving writes a file of its own for it, which is used in its place."), found.file)}>
+                    <Alert isInline variant="info" id={id + "-other-file"}
+                           title={cockpit.format(_("Saving creates a new file, which this interface uses instead of $0"), found.file)}>
                         {dropin && !dropin.shared && _("If only routes are added, they are saved in a drop-in and the file stays in use.") + " "}
-                        {_("Settings that this dialog does not support are not carried over.")}
-                        {found.lost.length > 0 && " " + cockpit.format(_("In that file these are: $0"), found.lost.join(", "))}
+                        {_("Settings that this dialog does not support are not copied.")}
+                        {found.lost.length > 0 && " " + cockpit.format(_("Not copied: $0"), found.lost.join(", "))}
                     </Alert>}
                 {found && found.ours && found.lost.length > 0 &&
-                    <Alert isInline variant="warning" className="network-dialog-alert" id={id + "-lost"}
-                           title={cockpit.format(_("$0 has settings that this dialog does not support. Saving removes them: $1"),
+                    <Alert isInline variant="warning" id={id + "-lost"}
+                           title={cockpit.format(_("Saving removes settings of $0 that this dialog does not support: $1"),
                                                  found.file, found.lost.join(", "))} />}
-                {loading && <EmptyStatePanel loading />}
+                {loading && !readError && <EmptyStatePanel loading />}
                 {!loading &&
-                <Form isHorizontal onSubmit={ev => { ev.preventDefault(); onApply() }}>
+                <Form isHorizontal onSubmit={ev => { ev.preventDefault(); onApply() }} onChange={() => setErrors({})}>
                     {create &&
                         <FormGroup label={_("Name")} fieldId={id + "-name"}>
                             <TextInput id={id + "-name"} value={name} validated={validated("name")}
@@ -357,7 +374,7 @@ export const LinkDialog = ({
                         </FormGroup>}
                     {!viaDropin &&
                     <>
-                        <FormGroup label={_("Addresses")} fieldId={id + "-method"}>
+                        <FormGroup label={_("Address method")} fieldId={id + "-method"}>
                             <FormSelect id={id + "-method"} value={method}
                                     onChange={(_event, value) => setMethod(value as AddressMethod)}>
                                 <FormSelectOption value="manual" label={_("Manual")} />
@@ -385,13 +402,13 @@ export const LinkDialog = ({
                                        onChange={(_event, value) => setDns(value)} />
                             <FormHelper helperTextInvalid={errors.dns}
                                         helperText={method == "manual" && form.dhcpServer &&
-                                            _("They are handed out with DHCP as well. Without any, the clients get the DNS servers that this host uses.")} />
+                                            _("Also sent to DHCP clients. If empty, clients get the DNS servers of the host.")} />
                         </FormGroup>}
                         {method == "manual" && !viaNm &&
-                        <FormGroup label={_("Clients on this network")} fieldId={id + "-dhcp-server"} hasNoPaddingTop>
+                        <FormGroup label={_("Clients on this network")} fieldId={id + "-dhcp-server"} hasNoPaddingTop isStack>
                             <Checkbox id={id + "-dhcp-server"} label={_("Hand out addresses with DHCP")}
                                       isChecked={dhcpServer} onChange={(_event, checked) => setDhcpServer(checked)} />
-                            <Checkbox id={id + "-nat"} label={_("Allow access to other networks through this host, with NAT")}
+                            <Checkbox id={id + "-nat"} label={_("Allow access to other networks through the host (NAT)")}
                                       isChecked={nat} onChange={(_event, checked) => setNat(checked)} />
                         </FormGroup>}
                     </>}
@@ -401,7 +418,7 @@ export const LinkDialog = ({
                                        placeholder="10.0.0.0/8 via 192.0.2.1"
                                        onChange={(_event, value) => setRoutes(value)} />
                             <FormHelper helperTextInvalid={errors.routes}
-                                        helperText={_("More networks to reach through this interface, separated by commas, such as 10.0.0.0/8 via 192.0.2.1 metric 100. Also: table, scope, onlink.")} />
+                                        helperText={_("Separate several routes with commas. Options: metric, table, scope and onlink.")} />
                         </FormGroup>}
                     {hasPorts &&
                         <FormGroup label={_("Ports")} fieldId={id + "-ports"}>
@@ -409,18 +426,20 @@ export const LinkDialog = ({
                                        onChange={(_event, value) => setPorts(value)} />
                             <FormHelper helperTextInvalid={errors.ports}
                                         helperText={what == "bond"
-                                            ? _("Names of the interfaces that make up the bond. For the firewall their traffic is that of the bond: a rule has to name the bond, not its ports.")
+                                            ? _("Interfaces that form the bond. Firewall rules must name the bond, not its ports.")
                                             : viaNm
-                                                ? _("Names of the interfaces to attach to the bridge. Virtual machines can only join bridges that systemd-networkd manages. For the firewall their traffic is that of the bridge: a rule has to name the bridge, not its ports.")
-                                                : _("Names of the interfaces to attach to the bridge. A * at the end matches the rest of a name: vt-* are virtual machines, ve-* containers. For the firewall their traffic is that of the bridge: a rule has to name the bridge, not its ports.")} />
+                                                ? _("Interfaces to attach to the bridge. VMs can only join bridges that systemd-networkd manages. Firewall rules must name the bridge, not its ports.")
+                                                : _("Interfaces to attach to the bridge, such as vt-* for all VMs or ve-* for all containers. Firewall rules must name the bridge, not its ports.")} />
                             {losing.length > 0 &&
                                 <Alert isInline isPlain variant="warning" id={id + "-ports-addresses"}
-                                       title={cockpit.format(_("As a port, $0 loses its addresses. If this is how you reach the host, give that address, and the gateway, to the bridge or bond instead."), losing.join(", "))} />}
+                                       title={cockpit.format(_("Ports lose their addresses: $0"), losing.join(", "))}>
+                                    {_("To keep access to the host, enter the address and gateway above.")}
+                                </Alert>}
                         </FormGroup>}
                     {hasPorts && !viaNm && what == "bridge" && (create || madeHere(link)) &&
                         <FormGroup label={_("VLANs")} fieldId={id + "-vlan-aware"} hasNoPaddingTop>
                             <Checkbox id={id + "-vlan-aware"} label={_("Keep VLANs apart")}
-                                      description={_("Each virtual machine can be put on a VLAN of its own. Traffic without a tag is VLAN 1.")}
+                                      description={_("Each VM can have its own VLAN. Untagged traffic is VLAN 1.")}
                                       isChecked={vlanAware} onChange={(_event, checked) => setVlanAware(checked)} />
                         </FormGroup>}
                     {hasPorts && !viaNm && what == "bridge" && vlanAware &&
@@ -428,7 +447,7 @@ export const LinkDialog = ({
                             <TextInput id={id + "-vlans"} value={vlans} placeholder="10 20-29" validated={validated("vlans")}
                                        onChange={(_event, value) => setVlans(value)} />
                             <FormHelper helperTextInvalid={errors.vlans}
-                                        helperText={_("The VLANs that the ports above carry with a tag, such as to a switch.")} />
+                                        helperText={_("VLANs that the ports carry with a tag, such as to a switch.")} />
                         </FormGroup>}
                     {showMtu &&
                         <FormGroup label={_("MTU")} fieldId={id + "-mtu"}>
@@ -436,7 +455,8 @@ export const LinkDialog = ({
                                        onChange={(_event, value) => setMtu(value)} />
                             <FormHelper helperTextInvalid={errors.mtu} />
                         </FormGroup>}
-                    <PersistenceGroup id={id + "-keep"} value={persistence} onChange={setPersistence} {...NETWORK_DIRS} {...keepHelp} />
+                    <KeepGroup id={id + "-keep"} value={persistence} onChange={setPersistence}
+                               helperText={viaNm ? nmKeepHelp : keepText(persistence)} />
                 </Form>}
             </ModalBody>
             <ModalFooter>
@@ -471,18 +491,20 @@ export const RemoveLinkDialog = ({ link, links, onDone }: { link: Link, links: L
             <ModalBody>
                 {error && <ModalError dialogError={_("The change could not be made")} dialogErrorDetail={error} />}
                 {users && users.containers.length > 0 &&
-                    <Alert isInline variant="warning" className="network-dialog-alert" id="network-remove-dialog-containers"
+                    <Alert isInline variant="warning" id="network-remove-dialog-containers"
                            title={cockpit.format(
-                               cockpit.ngettext("The container $0 is set up to use this bridge and will not start without it.",
-                                                "The containers $0 are set up to use this bridge and will not start without it.",
+                               cockpit.ngettext("The container $0 uses this bridge and will not start without it",
+                                                "The containers $0 use this bridge and will not start without it",
                                                 users.containers.length),
                                users.containers.join(", "))} />}
-                {made
-                    ? _("The interface and its configuration are removed. What is attached to it loses its network.")
-                    : _("The configuration created here is removed. The interface itself is kept.")}
+                <p>
+                    {made
+                        ? _("This deletes the interface and its configuration. Everything attached to it loses its network.")
+                        : _("This removes the settings made on this page. The interface stays.")}
+                </p>
                 {viaNm && link.kind != "vlan" &&
                     <p id="network-remove-dialog-nm">
-                        {_("NetworkManager connects its ports again with the connections that they had before. A port without one gets its addresses with DHCP.")}
+                        {_("The ports return to their previous connections. A port without one uses DHCP.")}
                     </p>}
                 {users && users.ports.length > 0 &&
                     <p id="network-remove-dialog-ports">
@@ -500,6 +522,17 @@ export const RemoveLinkDialog = ({ link, links, onDone }: { link: Link, links: L
     );
 };
 
+/* A file or a drop-in, by its name.  udev reads a .link file when the
+ * interface appears, which for most is when the host starts.
+ */
+const isLinkFile = (name: string) => /\.link(\.d\/[^/]+)?$/.test(name);
+
+const LinkFileRestartDialog = () => (
+    <RestartDialog name={_("the host")} reboot>
+        <Command>sudo systemctl reboot</Command>
+    </RestartDialog>
+);
+
 /* Edit a configuration file as it is, or with no path, write a new one:
  * under a name that is asked for, or as a drop-in for another file.
  * This is for everything that the other dialogs have no fields for.
@@ -512,26 +545,29 @@ export const FileDialog = ({ path, dropinFor, onDone }: { path?: string, dropinF
     const [persistence, setPersistence] = useState<Persistence>(path ? persistenceOf(path) : "permanent");
     const [text, setText] = useState<string | null>(
         path ? null : !dropinFor ? "[Match]\nName=\n\n[Network]\n" : dropinFor.endsWith(".network") ? "[Network]\n" : "");
+    const [readError, setReadError] = useState<string | null>(null);
     const [nameError, setNameError] = useState<string | null>(null);
     // the file that has the name already, for a new file or an override
     const [existing, setExisting] = useState<string | null>(null);
     // files of systemd itself are overridden by one with the same name
     const override = !!path && !isWritable(path);
     const baseName = path ? path.split("/").pop() ?? "" : name;
+    const isLink = isLinkFile(path ?? name);
     // A file in /etc hides one of the same name in /run, so an existing file
     // is changed where it is.
     const inPlace = !!path && !override;
+    useProblemInView(existing, nameError);
 
     useEffect(() => {
         if (path)
-            readFile(path).then(setText, () => setText(""));
+            readFile(path).then(setText, ex => setReadError(errorMessage(ex)));
     }, [path]);
 
     function onSave() {
         if (text === null)
             return;
         if (!path && !dropinFor && !/^[A-Za-z0-9][A-Za-z0-9_.@-]*\.(network|netdev|link)$/.test(name)) {
-            setNameError(_("A file name that ends in .network, .netdev or .link"));
+            setNameError(_("Enter a file name that ends in .network, .netdev or .link."));
             return;
         }
         const target = inPlace ? path : filePath(persistence, path ? relativePath(path) : name);
@@ -545,6 +581,12 @@ export const FileDialog = ({ path, dropinFor, onDone }: { path?: string, dropinF
             }
             await saveFile(target, text);
             onDone();
+            // one in /run is gone after a restart
+            if (isLink && persistenceOf(target) == "permanent") {
+                Dialogs.close();
+                Dialogs.show(<LinkFileRestartDialog />);
+                return "stay";
+            }
         });
     }
 
@@ -555,8 +597,11 @@ export const FileDialog = ({ path, dropinFor, onDone }: { path?: string, dropinF
                 : dropinFor ? cockpit.format(_("Add drop-in for $0"), dropinFor.split("/").pop()) : _("Add configuration file")} />
             <ModalBody>
                 {error && <ModalError dialogError={_("The change could not be made")} dialogErrorDetail={error} />}
+                {readError &&
+                    <Alert isInline variant="danger" id={id + "-read-error"}
+                           title={_("The file could not be read")}>{readError}</Alert>}
                 {existing &&
-                    <Alert isInline variant="danger" className="network-dialog-alert" id={id + "-existing"}
+                    <Alert isInline variant="danger" id={id + "-existing"}
                            title={cockpit.format(_("A file with this name already exists: $0"), existing)}
                            actionLinks={
                                <AlertActionLink id={id + "-edit-existing"}
@@ -564,24 +609,34 @@ export const FileDialog = ({ path, dropinFor, onDone }: { path?: string, dropinF
                                                     Dialogs.close();
                                                     Dialogs.show(<FileDialog key={existing} path={existing} onDone={onDone} />);
                                                 }}>
-                                   {isWritable(existing) ? _("Edit it instead") : _("Override it instead")}
+                                   {isWritable(existing) ? _("Edit that file") : _("Override that file")}
                                </AlertActionLink>
                            } />}
                 {inPlace && isNetplan(path) &&
-                    <Alert isInline variant="warning" className="network-dialog-alert" id={id + "-netplan"}
-                           title={_("netplan regenerates this file from /etc/netplan at every boot and whenever it is applied. Changes made here are then lost. Change /etc/netplan instead.")} />}
+                    <Alert isInline variant="warning" id={id + "-netplan"}
+                           title={_("Change /etc/netplan instead")}>
+                        {_("netplan overwrites this file at every reboot and when it is applied.")}
+                    </Alert>}
                 {text !== null && matchUnclear(path ?? name, text) &&
-                    <Alert isInline variant="warning" className="network-dialog-alert" id={id + "-match"}
-                           title={_("The page cannot tell from the [Match] section which interfaces this file is for. If the change is undone, the addresses and routes of every interface that systemd-networkd does not configure now are put back as they are now.")} />}
-                {baseName.endsWith(".link") &&
-                    <Alert isInline variant="info" className="network-dialog-alert" id={id + "-link-note"}
-                           title={_("A .link file is used when an interface appears, which is usually at the next boot. Nothing changes until then, and the undo does not cover what happens then.")} />}
-                {inPlace && baseName.endsWith(".netdev") &&
-                    <Alert isInline variant="info" className="network-dialog-alert" id={id + "-netdev-note"}
-                           title={_("Some settings of an existing interface, such as the ID of a VLAN, only change when the interface is deleted and created again.")} />}
+                    <Alert isInline variant="warning" id={id + "-match"}
+                           title={_("The [Match] section does not show which interfaces this file is for")}>
+                        {_("An undo restores the addresses and routes of all interfaces that systemd-networkd does not manage.")}
+                    </Alert>}
+                {isLink &&
+                    <Alert isInline variant="info" id={id + "-link-note"}
+                           title={persistence == "permanent"
+                               ? _("A .link file takes effect at the next reboot")
+                               : _("Until the next reboot, this file only affects new interfaces")}>
+                        {_("There is no automatic undo.")}
+                    </Alert>}
+                {(path || dropinFor) && /\.netdev(\.d\/[^/]+)?$/.test(path ?? name) &&
+                    <Alert isInline variant="info" id={id + "-netdev-note"}
+                           title={_("Some settings, such as a VLAN ID, only change when the interface is deleted and created again")} />}
                 {dropinFor &&
-                    <Alert isInline variant="info" className="network-dialog-alert" id={id + "-dropin-note"}
-                           title={cockpit.format(_("$0 stays in use and gets its updates. Only write what is to be added or different. It is saved as $1."), dropinFor, filePath(persistence, name))} />}
+                    <Alert isInline variant="info" id={id + "-dropin-note"}
+                           title={cockpit.format(_("$0 stays in use and gets updates"), dropinFor)}>
+                        {cockpit.format(_("Enter only additions and changes. Saved as $0."), filePath(persistence, name))}
+                    </Alert>}
                 <Form isHorizontal onSubmit={ev => ev.preventDefault()}>
                     {!path && !dropinFor &&
                         <FormGroup label={_("File name")} fieldId={id + "-name"}>
@@ -589,7 +644,7 @@ export const FileDialog = ({ path, dropinFor, onDone }: { path?: string, dropinF
                                        validated={nameError || existing ? "error" : "default"}
                                        onChange={(_event, value) => { setName(value); setNameError(null); setExisting(null) }} />
                             <FormHelper helperTextInvalid={nameError}
-                                        helperText={_("Files are read in the order of their names, and the first one that matches an interface is used.")} />
+                                        helperText={_("An interface uses the first file that matches it, in the order of the file names.")} />
                         </FormGroup>}
                     <FormGroup label={_("Content")} fieldId={id + "-text"}>
                         <TextArea id={id + "-text"} className="network-file-text" rows={16} resizeOrientation="vertical"
@@ -597,12 +652,13 @@ export const FileDialog = ({ path, dropinFor, onDone }: { path?: string, dropinF
                                   onChange={(_event, value) => setText(value)} />
                     </FormGroup>
                     {inPlace
-                        ? <FormHelper helperText={cockpit.format(
-                            persistenceOf(path) == "transient"
-                                ? _("Saved as $0, which is there until the next boot. If the change cuts the connection to this host, it is undone after 30 seconds.")
-                                : _("Saved as $0. If the change cuts the connection to this host, it is undone after 30 seconds."), path)} />
-                        : <PersistenceGroup id={id + "-keep"} value={persistence}
-                                            onChange={p => { setPersistence(p); setExisting(null) }} {...NETWORK_DIRS} />}
+                        ? <FormHelper helperText={cockpit.format(isLink
+                            ? _("Saved as $0.")
+                            : persistenceOf(path) == "transient"
+                                ? _("Saved as $0 until the next reboot. Undone after 30 seconds if the change cuts the connection to the host.")
+                                : _("Saved as $0. Undone after 30 seconds if the change cuts the connection to the host."), path)} />
+                        : <KeepGroup id={id + "-keep"} value={persistence} helperText={isLink ? cockpit.format(_("Saved as $0."), filePath(persistence, name)) : keepText(persistence)}
+                                     onChange={p => { setPersistence(p); setExisting(null) }} />}
                 </Form>
             </ModalBody>
             <ModalFooter>
@@ -618,22 +674,39 @@ export const FileDialog = ({ path, dropinFor, onDone }: { path?: string, dropinF
 
 /* "link" is the interface that uses the file, if one does */
 export const RemoveFileDialog = ({ path, link, onDone }: { path: string, link?: Link, onDone: () => void }) => {
+    const Dialogs = useDialogs();
     const { inProgress, error, apply, close, closable } = useApply();
+    // one in /run would be gone after a reboot anyway
+    const needsReboot = isLinkFile(path) && persistenceOf(path) == "permanent";
     // the file that makes a virtual interface takes the interface with it
     const removed = link && path.endsWith(".netdev") ? [link.name] : [];
+
+    const onDelete = () => apply(async () => {
+        await saveFile(path, null, removed);
+        onDone();
+        if (needsReboot) {
+            Dialogs.close();
+            Dialogs.show(<LinkFileRestartDialog />);
+            return "stay";
+        }
+    });
 
     return (
         <Modal id="network-remove-file-dialog" isOpen position="top" variant="small" {...closable}>
             <ModalHeader title={cockpit.format(_("Delete $0?"), path.split("/").pop())} titleIconVariant="warning" />
             <ModalBody>
                 {error && <ModalError dialogError={_("The change could not be made")} dialogErrorDetail={error} />}
-                {removed.length > 0
-                    ? cockpit.format(_("$0 is removed, and the interface $1 with it."), path, link?.name)
-                    : cockpit.format(_("$0 is removed, and systemd-networkd sets up the interfaces again without it."), path)}
+                <p>
+                    {cockpit.format(removed.length > 0
+                        ? _("This deletes $0 and the interface $1. Everything attached to it loses its network.")
+                        : needsReboot
+                            ? _("This deletes $0. The change takes effect at the next reboot.")
+                            : _("This deletes $0. The interfaces are then set up without it."), path, link?.name)}
+                </p>
             </ModalBody>
             <ModalFooter>
                 <Button variant="danger" id="network-remove-file-dialog-apply" isDisabled={inProgress} isLoading={inProgress}
-                        onClick={() => apply(async () => { await saveFile(path, null, removed); onDone() })}>
+                        onClick={onDelete}>
                     {_("Delete")}
                 </Button>
                 <Button variant="link" isDisabled={inProgress} onClick={close}>{_("Cancel")}</Button>

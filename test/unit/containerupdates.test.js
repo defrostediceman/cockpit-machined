@@ -138,6 +138,6 @@ describe("a second update that comes too early", () => {
             exit_status: 1,
             message: "Failed to start transient service unit: Unit cockpit-machined-update-web.service was already loaded or has a fragment file.",
         }));
-        await assert.rejects(runContainerUpdate("back", { name: "web" }, "img", "/images", "/lock"), /has not finished yet/);
+        await assert.rejects(runContainerUpdate("back", { name: "web" }, "img", "/images", "/lock"), /is still running/);
     });
 });

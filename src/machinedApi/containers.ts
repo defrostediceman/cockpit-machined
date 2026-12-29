@@ -175,11 +175,11 @@ const wordsOf = (text: string) => text.trim().split(/\s+/)
 /* What is wrong with a fixed address */
 export function fixedProblem({ address, gateway, dns }: FixedAddress): string | null {
     if (!validPrefixedAddress(address.trim()))
-        return _("The IP address needs a prefix length, such as 192.0.2.10/24");
+        return _("The IP address needs a prefix length, such as 192.0.2.10/24.");
     if (gateway.trim() && !(validAddress(gateway.trim()) && gateway.includes(":") == address.includes(":")))
-        return _("The gateway has to be an address of the same kind as the IP address");
+        return _("The gateway and the IP address must both be IPv4 or both be IPv6.");
     if (!wordsOf(dns).every(validAddress))
-        return _("The DNS servers have to be IP addresses");
+        return _("DNS servers must be IP addresses.");
     return null;
 }
 
@@ -199,33 +199,33 @@ function parseFixed(lines: string[]): FixedAddress | null {
 
 export function settingsProblem(settings: ContainerSettings): string | null {
     if (settings.image !== null && !/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$/.test(settings.image))
-        return _("This is not a valid image name");
+        return _("This is not a valid image name.");
     if (settings.command.some(word => CONTROL.test(word)))
-        return _("The command has a control character in it");
+        return _("The command contains a control character.");
     if (!settings.env.every(entry => validEnvName(entry.split("=")[0]) && entry.includes("=")))
-        return _("Key must be a variable name");
+        return _("Use letters, digits and underscores. Do not start with a digit.");
     if (settings.env.some(entry => CONTROL.test(entry)))
-        return _("An environment variable has a control character in it");
+        return _("An environment variable contains a control character.");
     if (!settings.extra.every(carried))
-        return _("The settings of the image cannot be taken over");
+        return _("The image has settings that cannot be used.");
     if (!settings.volumes.every(v => validPath(v.hostPath) && validPath(v.containerPath)))
-        return _("An absolute path without colons, backslashes and spaces");
+        return _("Enter an absolute path without colons, backslashes or spaces.");
     if (!settings.ports.every(p => (p.protocol == "tcp" || p.protocol == "udp") && validPort(p.hostPort) && validPort(p.containerPort)))
-        return _("1 to 65535");
+        return _("Enter a port from 1 to 65535.");
     if (settings.network != "host" && settings.network != "veth")
-        return _("This is not a valid network type");
+        return _("This is not a valid network type.");
     if (settings.bridge !== null && !validBridge(settings.bridge))
-        return _("This is not a valid bridge name");
+        return _("This is not a valid bridge name.");
     if (settings.fixed && settings.command.length == 0)
-        return _("A container that boots an operating system gets its address from there");
+        return _("A fixed address is only possible for a container that runs a command.");
     if (settings.fixed && fixedProblem(settings.fixed))
         return fixedProblem(settings.fixed);
     if (settings.memoryMax !== null && !(Number.isSafeInteger(settings.memoryMax) && settings.memoryMax >= 0))
-        return _("The memory limit has to be a whole number of bytes");
+        return _("The memory limit must be a whole number of bytes.");
     if (settings.cpuWeight !== null && !(Number.isSafeInteger(settings.cpuWeight) && settings.cpuWeight >= 1 && settings.cpuWeight <= 10000))
-        return _("The CPU weight has to be from 1 to 10000");
+        return _("The CPU weight must be from 1 to 10000.");
     if (!["no", "on-failure", "always"].includes(settings.restart))
-        return _("This is not a valid restart policy");
+        return _("This is not a valid restart policy.");
     return null;
 }
 
@@ -473,7 +473,7 @@ export function formatSettings(settings: ContainerSettings, layered: boolean): s
 
     // whatever got past the checks above
     if (lines.some(line => CONTROL.test(line)))
-        throw new Error(_("The settings have a control character in them"));
+        throw new Error(_("The settings contain a control character."));
 
     return lines.join("\n") + "\n";
 }
@@ -517,6 +517,8 @@ export interface ContainerStore {
     outdated: string[];
     /* The containers whose version from before the last update is kept */
     previous: string[];
+    /* When the settings of a container were written, in seconds since the epoch */
+    written: Record<string, number>;
 }
 
 /* The names in here come from files: no name gets to be a property that
@@ -530,6 +532,7 @@ export const emptyStore = (): ContainerStore => ({
     failed: [],
     outdated: [],
     previous: [],
+    written: Object.create(null),
 });
 
 /* One line for each file: what it is, and its content in base64, so that
@@ -545,7 +548,7 @@ tighten() {
 }
 [ ! -d ${SOURCES} ] || chmod 0700 ${SOURCES} 2>/dev/null || true
 plain() { [ -f "$1" ] && [ ! -L "$1" ] && case "$2" in ""|*[!A-Za-z0-9_.-]*) false;; esac; }
-cd ${SETTINGS} 2>/dev/null && for f in *.nspawn; do n=\${f%.nspawn}; plain "$f" "$n" && emit "container/$n" "$f"; done
+cd ${SETTINGS} 2>/dev/null && for f in *.nspawn; do n=\${f%.nspawn}; plain "$f" "$n" && emit "container/$n" "$f" && echo "written/$n $(stat -c %Y "$f" | base64)"; done
 cd ${IMAGES} 2>/dev/null && for f in *.nspawn; do n=\${f%.nspawn}; plain "$f" "$n" && emit "image/$n" "$f"; done
 for f in /etc/systemd/system/systemd-nspawn@*.service.d${DROPIN}; do
     n=\${f#/etc/systemd/system/systemd-nspawn@}
@@ -600,6 +603,8 @@ export function parseStoreListing(output: string): ContainerStore {
                     store.sources[name] = { source, verify: verify == "signature" || verify == "checksum" ? verify : "no" };
             } else if (kind == "outdated" || kind == "previous") {
                 store[kind].push(name);
+            } else if (kind == "written") {
+                store.written[name] = Number(text);
             } else if (kind == "failed") {
                 store.failed = [...text.matchAll(/systemd-nspawn@(.+?)\.service/g)].map(m => m[1]);
                 store.readable = true;
@@ -959,7 +964,7 @@ export async function readDownloads(): Promise<HostDownload[]> {
  */
 export async function startDownload(source: string, name: string, verify: ImageVerification, again: boolean): Promise<void> {
     if (!validName(name) || !source || source.startsWith("-") || /\s/.test(source) || CONTROL.test(source))
-        throw new Error(_("An image cannot be downloaded from this address"));
+        throw new Error(_("The image address is not valid."));
     const url = isUrl(source);
     const pull = [PULL, "--class=machine", "--keep-download=no",
         ...(again ? ["--force"] : []),
@@ -973,7 +978,7 @@ export async function startDownload(source: string, name: string, verify: ImageV
             "sh", "-c", RUN_DOWNLOAD, "sh", `${DOWNLOADS}/${name}`, again ? "yes" : "no", source, verify, name, ...pull], root);
     } catch (ex) {
         if ((ex as cockpit.ProcessError).exit_status === REFUSED)
-            throw new Error(cockpit.format(_("$0 is already being downloaded"), name));
+            throw new Error(cockpit.format(_("$0 is already being downloaded."), name));
         throw ex;
     }
 }
@@ -1001,11 +1006,11 @@ export async function forgetDownload(name: string): Promise<boolean> {
 export function downloadFailure(download: HostDownload): string | null {
     switch (download.state) {
     case "refused":
-        return cockpit.format(_("$0 is no longer the image that was downloaded from $1"), download.name, download.source);
+        return cockpit.format(_("$0 is no longer the image that was downloaded from $1."), download.name, download.source);
     case "failed":
-        return download.output.join("\n") || _("The download failed");
+        return download.output.join("\n") || _("The download failed.");
     case "lost":
-        return _("The download stopped without finishing");
+        return _("The download stopped before it was complete.");
     default:
         return null;
     }
@@ -1035,7 +1040,7 @@ async function removeTree(name: string): Promise<void> {
     // and takes a moment to notice that a machine has stopped
     for (let tries = 0; await exists("show", name); tries++) {
         if (tries == 10)
-            throw new Error(cockpit.format(_("$0 is running"), name));
+            throw new Error(cockpit.format(_("$0 is running."), name));
         await new Promise(resolve => window.setTimeout(resolve, 300));
     }
     let failure: unknown = null;
@@ -1051,7 +1056,7 @@ async function removeTree(name: string): Promise<void> {
     await cockpit.spawn(["sh", "-ec", REMOVE_TREE, "sh", name], root);
     // not removed at all: a tree somewhere else, or a link to one
     if (await exists("show-image", name))
-        throw failure ?? new Error(cockpit.format(_("$0 still exists"), name));
+        throw failure ?? new Error(cockpit.format(_("$0 still exists."), name));
 }
 
 /* Exits with REFUSED unless image $1 was downloaded here and no settings
@@ -1079,7 +1084,7 @@ export async function imageDelete(machine: Machine, unused = false): Promise<voi
             await cockpit.spawn(["sh", "-ec", CHECK_UNUSED, "sh", machine.name], root);
         } catch (ex) {
             if ((ex as cockpit.ProcessError).exit_status === REFUSED)
-                throw new Error(cockpit.format(_("$0 is in use, or was not downloaded here"), machine.name));
+                throw new Error(cockpit.format(_("$0 is in use, or was not downloaded here."), machine.name));
             throw ex;
         }
     }
@@ -1135,15 +1140,15 @@ export function portProblems(
         const listener = listeners.find(l => l.protocol == port.protocol && l.port == Number(port.hostPort));
         if (listener) {
             return listener.who
-                ? cockpit.format(_("Port $0 is in use on the host, by $1"), label, listener.who)
-                : cockpit.format(_("Port $0 is in use on the host"), label);
+                ? cockpit.format(_("Port $0 is in use on the host by $1."), label, listener.who)
+                : cockpit.format(_("Port $0 is in use on the host."), label);
         }
         for (const name in containers) {
             if (containers[name].network != "host" && containers[name].ports.some(same))
-                return cockpit.format(_("Port $0 is published by container $1 already"), label, name);
+                return cockpit.format(_("Port $0 is already published by container $1."), label, name);
         }
         if (ports.slice(0, index).some(same))
-            return cockpit.format(_("Port $0 is listed twice"), label);
+            return cockpit.format(_("Port $0 is listed twice."), label);
         return null;
     });
 }
@@ -1191,11 +1196,11 @@ async function holdName(name: string): Promise<() => Promise<void>> {
     try {
         await new Promise<void>((resolve, reject) => {
             proc.stream(data => { if (data.includes("held")) resolve(); });
-            proc.then(() => reject(new Error(cockpit.format(_("$0 is already being created"), name))), reject);
+            proc.then(() => reject(new Error(cockpit.format(_("$0 is already being created."), name))), reject);
         });
     } catch (ex) {
         if ((ex as cockpit.ProcessError).exit_status === REFUSED)
-            throw new Error(cockpit.format(_("$0 is already being created"), name));
+            throw new Error(cockpit.format(_("$0 is already being created."), name));
         throw ex;
     }
     return async () => {
@@ -1215,7 +1220,7 @@ async function runScript(script: string, args: string[], messages: Record<number
     }
 }
 
-const nameTaken = (name: string) => cockpit.format(_("$0 already exists"), name);
+const nameTaken = (name: string) => cockpit.format(_("$0 already exists."), name);
 
 /* Writes the settings into a file that was not there, which makes the name
  * of the container taken.  $1 is the name, the settings come on standard
@@ -1315,13 +1320,13 @@ export async function containerCreate(image: Machine, name: string, settings: Co
     const layered = image.image?.type == "mstack";
     const all = { ...settings, image: image.name };
     if (!validName(name))
-        throw new Error(_("Name can only have letters, digits and dashes"));
+        throw new Error(_("Use letters, digits and dashes, up to 64 characters. Do not start or end with a dash."));
     // this goes into the settings file as it is
     const text = formatSettings(all, layered);
     if (all.network != "host" && all.ports.length > 0) {
         const store = await readContainerStore();
         if (!store.readable)
-            throw new Error(_("Cannot tell which ports other containers publish"));
+            throw new Error(_("The published ports of other containers could not be read."));
         const problem = (await checkPorts(all.ports, store.containers)).find(Boolean);
         if (problem)
             throw new Error(problem);
@@ -1331,7 +1336,7 @@ export async function containerCreate(image: Machine, name: string, settings: Co
     try {
         await runScript(RESERVE, [name], {
             [TAKEN]: nameTaken(name),
-            [COPYING]: cockpit.format(_("$0 is still being copied"), name),
+            [COPYING]: cockpit.format(_("$0 is still being copied."), name),
             [SETTINGS_TAKEN]: nameTaken(`${SETTINGS}/${name}.nspawn`),
         }, text);
         await createReserved(image, name, all, layered);
@@ -1362,7 +1367,7 @@ async function createReserved(image: Machine, name: string, all: ContainerSettin
                 logDebug("machined could not copy", image.name, ex);
                 await runScript(COPY_TREE, [image.name, name], {
                     [TAKEN]: nameTaken(name),
-                    [NOT_DIRECTORY]: cockpit.format(_("$0 is not a directory in $1"), image.name, IMAGES),
+                    [NOT_DIRECTORY]: cockpit.format(_("$0 is not a directory in $1."), image.name, IMAGES),
                 });
             }
         }
@@ -1372,7 +1377,7 @@ async function createReserved(image: Machine, name: string, all: ContainerSettin
     } catch (ex) {
         // machined carries on with a copy that nobody waits for anymore
         if (partial && /NoReply$|Timeout$|TimedOut$/.test(errorName(ex)))
-            throw new Error(_("Copying the image takes longer than expected. The container is complete once that is done."));
+            throw new Error(_("Copying the image takes longer than expected. The container is ready when the copy is complete."));
         // leave no half a container behind
         if (made || partial)
             await containerDelete(asMachine(name)).catch(ex2 => logDebug("cleanup failed", ex2));
@@ -1479,7 +1484,7 @@ systemctl daemon-reload
 /* machined cannot rename layered images, and knows nothing of our files */
 export async function containerRename(machine: Machine, newName: string): Promise<void> {
     if (!validName(newName))
-        throw new Error(_("Name can only have letters, digits and dashes"));
+        throw new Error(_("Use letters, digits and dashes, up to 64 characters. Do not start or end with a dash."));
     // the new name must not be one that is being made
     const release = await holdName(newName);
     const enabled = await systemctl("is-enabled", containerUnit(machine.name)).then(s => s.trim() == "enabled", () => false);
@@ -1488,7 +1493,7 @@ export async function containerRename(machine: Machine, newName: string): Promis
             await setAutostart(machine, "nspawn", false);
         await runScript(RENAME, [machine.name, newName, dropinDir(machine.name), dropinDir(newName)], {
             [TAKEN]: nameTaken(newName),
-            [SETTINGS_TAKEN]: cockpit.format(_("Settings for $0 already exist"), newName),
+            [SETTINGS_TAKEN]: cockpit.format(_("Settings for $0 already exist."), newName),
         });
     } catch (ex) {
         // it keeps its name, and starts at boot as before
@@ -1510,7 +1515,7 @@ const NETWORK_KEYS = ["Private", "VirtualEthernet", "Bridge", "Port"];
 
 export function withNetwork(text: string, network: ContainerNetwork, bridge: string | null, fixed: FixedAddress | null = null): string {
     if (bridge !== null && (network != "veth" || !validBridge(bridge)))
-        throw new Error(_("This is not a valid bridge name"));
+        throw new Error(_("This is not a valid bridge name."));
     const problem = fixed && fixedProblem(fixed);
     if (problem)
         throw new Error(problem);
@@ -1552,13 +1557,13 @@ export async function containerSetNetwork(
     machine: Machine, network: ContainerNetwork, bridge: string | null, fixed: FixedAddress | null = null
 ): Promise<void> {
     if (machine.connectionName != "system" || !validName(machine.name))
-        throw new Error(_("Only containers of the system have settings here"));
+        throw new Error(_("Settings can only be changed for system containers."));
     const file = `${SETTINGS}/${machine.name}.nspawn`;
     const text = await cockpit.file(file, { superuser: "require" }).read();
     if (text === null)
-        throw new Error(cockpit.format(_("$0 has no settings from this page"), machine.name));
+        throw new Error(cockpit.format(_("$0 was not created on this page."), machine.name));
     await runScript(SET_SETTINGS, [machine.name], {
-        [NOT_OURS]: cockpit.format(_("The settings of $0 were not written by this page"), machine.name),
+        [NOT_OURS]: cockpit.format(_("The settings of $0 were not created on this page."), machine.name),
     }, withNetwork(text, network, bridge, fixed));
 }
 
@@ -1617,10 +1622,10 @@ export function containerShellChannel(machine: Machine): cockpit.Channel<string>
 
 export function validateContainerName(name: string, machines: Machine[]): string | null {
     if (!name)
-        return _("Name must not be empty");
+        return _("Enter a name.");
     if (!validName(name))
-        return _("Name can only have letters, digits and dashes");
+        return _("Use letters, digits and dashes, up to 64 characters. Do not start or end with a dash.");
     if (machines.some(m => m.connectionName == "system" && m.name == name))
-        return _("Name already in use");
+        return _("This name is already in use.");
     return null;
 }

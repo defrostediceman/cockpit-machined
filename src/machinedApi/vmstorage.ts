@@ -209,16 +209,16 @@ const storageUnit = (name: string) => `cockpit-machined-storage-${name}.service`
 
 function explain(ex: unknown): unknown {
     switch ((ex as { exit_status?: number }).exit_status) {
-    case IN_USE: return new Error(_("The virtual machine is running, or another program uses one of its disks"));
-    case NO_SPACE: return new Error(_("There is not enough free space for a copy of the disks"));
-    case NOT_LARGER: return new Error(_("The new size must be larger than the current one"));
-    case MISSING: return new Error(_("A file of this virtual machine was not found"));
-    case OTHER_KEYS: return new Error(_("This snapshot was made with another setting for Secure Boot. Change that at Firmware first."));
-    case OTHER_IMAGE: return new Error(_("The virtual machine does not run from its own image"));
-    case NOT_ATTACHED: return new Error(_("The virtual machine has this disk from its next start on. Shut it down first."));
-    case BUSY: return new Error(_("A backup of this virtual machine is running. Try again when it is done."));
-    case RESTART_NEEDED: return new Error(_("This needs settings that the virtual machine was started without. Shut it down and start it once, or do this while it is off."));
-    case CHANGED: return new Error(_("The virtual machine was shut down or resumed meanwhile. Try again."));
+    case IN_USE: return new Error(_("The VM is running, or another program uses one of its disks."));
+    case NO_SPACE: return new Error(_("There is not enough free space for a copy of the disks."));
+    case NOT_LARGER: return new Error(_("The new size must be larger than the current size."));
+    case MISSING: return new Error(_("A file of the VM was not found."));
+    case OTHER_KEYS: return new Error(_("The snapshot has a different Secure Boot setting. Change the setting under Firmware first."));
+    case OTHER_IMAGE: return new Error(_("The VM does not run from its own image."));
+    case NOT_ATTACHED: return new Error(_("The running VM does not have this disk yet. Reboot the VM first."));
+    case BUSY: return new Error(_("A backup of the VM is running. Try again later."));
+    case RESTART_NEEDED: return new Error(_("The VM was started without the settings for this. Reboot the VM first, or do this while it is off."));
+    case CHANGED: return new Error(_("The VM was powered off or resumed in the meantime. Try again."));
     default: return ex;
     }
 }
@@ -287,6 +287,6 @@ export async function getFreeSpace(path: string): Promise<number> {
 /* Make a raw disk image larger, to that many bytes */
 export async function vmGrowDisk(name: string, path: string, size: number): Promise<void> {
     if (path != `${IMAGES}/${name}.raw` && !path.startsWith(`${DISKS}/${name}/`))
-        throw new Error(_("Only the disks that belong to this virtual machine can be made larger"));
+        throw new Error(_("Only disks that belong to the VM can be grown."));
     await run("grow", name, path, String(size));
 }

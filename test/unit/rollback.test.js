@@ -532,8 +532,8 @@ describe("withRollback", () => {
         assert.equal(error.kept, `/run/cmtest/change-rollback.failed/${id}`);
         assert.equal(error.message, "nft does not like it " +
             "Restoring the previous state also failed: nft: no such table " +
-            `What was saved is kept on the host in /run/cmtest/change-rollback.failed/${id}. ` +
-            "The automatic undo is no longer active and will not be retried.");
+            `The previous state is saved on the host in /run/cmtest/change-rollback.failed/${id}. ` +
+            "There is no further automatic undo.");
         assert.deepEqual(asked(), ["prepare", "undo"]);
     });
 
@@ -584,7 +584,7 @@ describe("withRollback", () => {
     test("a change that the host does not know anymore is not taken as confirmed", async () => {
         stub.onSpawn(argv => argv.at(-1) == "confirm" ? stub.fail({ exit_status: 78 }) : undefined);
         const { error } = await settle(withRollback(change, async () => {}));
-        assert.match(error.message, /no longer has a record of this change/);
+        assert.match(error.message, /has no record of this change/);
         assert.deepEqual(asked(), ["prepare", "confirm"]);
     });
 
@@ -600,7 +600,7 @@ describe("withRollback", () => {
         stub.onSpawn(argv => argv[1] == "-ec" ? stub.fail({ exit_status: 75 }) : undefined);
         let changed = false;
         const { error, elapsed } = await settle(withRollback(change, async () => { changed = true }));
-        assert.match(error.message, /earlier change is still waiting/);
+        assert.match(error.message, /earlier change is not finished yet/);
         assert.equal(changed, false);
         assert.equal(elapsed, 0);
         assert.deepEqual(asked(), ["prepare"]);

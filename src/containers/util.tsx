@@ -17,9 +17,9 @@ const _ = cockpit.gettext;
 export const Owner = ({ machine }: { machine: Machine }) => {
     const uid = machine.running?.uid;
     if (machine.connectionName == "system" && !uid)
-        return <>{_("system")}</>;
+        return <>{_("System")}</>;
     const own = machine.connectionName != "system" || uid === appState.loggedUser?.id;
-    return <div><span className="ct-grey-text">{_("user:")} </span>{own ? appState.loggedUser?.name : uid}</div>;
+    return <div><span className="ct-grey-text">{_("User:")} </span>{own ? appState.loggedUser?.name : uid}</div>;
 };
 
 /* Sort the rows of a table by the sort keys of a column */

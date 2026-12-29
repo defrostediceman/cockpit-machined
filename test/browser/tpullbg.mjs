@@ -4,7 +4,7 @@
 import { hostHas, start, steps } from './lib.mjs';
 const t = await start('machined/containers');
 const { f } = t;
-const IMG = 'cmtest-bg'; const SLOW = 'cmtest-bgc';
+const IMG = 'cmtest-bg'; const SLOW = 'cmtest-slow';
 const irow = n => f.locator(`#containers-images tbody:has(tr[data-row-name="${n}"])`);
 const pending = n => f.locator('.download-in-progress', { hasText: n });
 const showImages = async () => {
@@ -31,8 +31,8 @@ await steps(t, 'pullbg', {
     },
     // a page that is opened again shows them, waiting
     waiting: async () => {
-        await pending(IMG).getByText(`${IMG} waits to be pulled`).waitFor({ timeout: 10000 });
-        await pending(SLOW).getByText(`${SLOW} waits to be pulled`).waitFor({ timeout: 10000 });
+        await pending(IMG).getByText(`Waiting to download ${IMG}`).waitFor({ timeout: 10000 });
+        await pending(SLOW).getByText(`Waiting to download ${SLOW}`).waitFor({ timeout: 10000 });
         await t.shot('pullbg-waiting');
         return await f.locator('.download-in-progress').allInnerTexts();
     },

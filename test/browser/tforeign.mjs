@@ -65,7 +65,7 @@ await steps(t, 'foreign', {
         await f.locator('#network-link-dialog-manager').selectOption('networkd');
         await f.locator('#network-link-dialog-dhcp-server').check();
         await f.locator('#network-link-dialog-manager').selectOption('NetworkManager');
-        await f.locator('#network-link-dialog', { hasText: 'Virtual machines can only join bridges that systemd-networkd manages' }).waitFor();
+        await f.locator('#network-link-dialog', { hasText: 'VMs can only join bridges that systemd-networkd manages' }).waitFor();
         if (await f.locator('#network-link-dialog-dhcp-server, #network-link-dialog-vlan-aware').count() > 0)
             throw new Error('the dialog offers what NetworkManager does not do here');
         await f.locator('#network-link-dialog-addresses').fill('172.31.251.1/24');
@@ -96,7 +96,7 @@ await steps(t, 'foreign', {
         await row('network-managed', 'cmtest-v10').waitFor({ timeout: 20000 });
         // the bridge below it cannot go first
         await remove('cmtest-br0');
-        await f.locator('#network-remove-dialog').getByText('Remove them first').waitFor({ timeout: 20000 });
+        await f.locator('#network-remove-dialog').getByText('Delete them first').waitFor({ timeout: 20000 });
         await cancel();
         return 'VLAN added';
     },
@@ -141,7 +141,7 @@ await steps(t, 'foreign', {
         await f.locator('#network-link-dialog-apply').click();
         await f.locator('.pf-v6-c-modal-box').waitFor({ state: 'detached', timeout: 60000 });
         await row('network-managed', 'cmtest-nm0').getByRole('tab', { name: 'Configuration' }).click();
-        await f.locator('.network-link-nm').getByText('changed until the next boot').waitFor({ timeout: 20000 });
+        await f.locator('.network-link-nm').getByText('Not saved permanently').waitFor({ timeout: 20000 });
         return 'image connection changed until the next boot';
     },
     // rules of policy routing are shown, not changed

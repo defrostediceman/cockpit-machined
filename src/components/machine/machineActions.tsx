@@ -21,7 +21,6 @@ import { Tooltip } from "@patternfly/react-core/dist/esm/components/Tooltip";
 
 import { PowerOffIcon, RedoIcon } from '@patternfly/react-icons';
 
-import { KebabDropdown } from "cockpit-components-dropdown.jsx";
 import { useDialogs } from 'dialogs.jsx';
 import { superuser } from 'superuser.js';
 import { distanceToNow } from 'timeformat';
@@ -34,18 +33,16 @@ import {
     type VmDiskFile,
     canConfigureVms, canReboot, canShutDown, getVmDiskFiles,
     imageClone, imageRemove, imageSetReadOnly,
-    machinePowerOff, machineReboot, machineStart, machineTerminate,
+    machinePowerOff, machineStart, machineTerminate,
     validMachineName, vmPause, vmResume, vmVersionProblem,
 } from '../../machinedApi/engine';
 import { IMAGES, ownsImage, vmSnapshots } from '../../machinedApi/vmstorage';
+import { ActionsMenu } from '../../shared/menu.jsx';
+import { useProblemInView } from '../../shared/problem';
+import { machineResourceId, restartMachine, runOperation } from './restart.jsx';
 import { FreeSpace } from './vmDeviceDialogs.jsx';
 
 const _ = cockpit.gettext;
-
-/* Notifications with this id show up on the details page of the machine */
-export function machineResourceId(machine: Machine): string {
-    return machine.connectionName + ":" + machine.id;
-}
 
 /* Why the machines of a connection cannot be run, stopped or changed here,
  * in one sentence; null when they can.  Those of the system need
@@ -53,7 +50,7 @@ export function machineResourceId(machine: Machine): string {
  */
 export function accessProblem(connectionName: ConnectionName): string | null {
     return connectionName == "system" && superuser.allowed === false
-        ? _("Administrative access is needed to manage the virtual machines of the system.")
+        ? _("Administrative access is needed to manage system VMs")
         : null;
 }
 
@@ -69,29 +66,10 @@ export function vmConfigProblem(): string | null {
 export const ProblemAlert = ({ problem } : { problem: string | null }) => problem &&
     <Alert id="vm-problem" className="vm-problem" variant="info" isInline title={problem} />;
 
-async function runOperation(machine: Machine, failure: string, operation: () => Promise<void>): Promise<boolean> {
-    let ok = true;
-    appState.setOperationInProgress(machine, true);
-    try {
-        await operation();
-    } catch (ex) {
-        ok = false;
-        appState.addNotification({
-            text: cockpit.format(failure, machine.name),
-            detail: errorMessage(ex),
-            resourceId: machineResourceId(machine),
-        });
-    }
-    appState.setOperationInProgress(machine, false);
-    // images have no change signals, and it does not hurt for the rest
-    appState.refresh(machine.connectionName);
-    return ok;
-}
-
-const shutDown = (machine: Machine) => runOperation(machine, _("$0 failed to shut down"), () => machinePowerOff(machine));
+const shutDown = (machine: Machine) => runOperation(machine, _("$0 could not be powered off"), () => machinePowerOff(machine));
 
 export function startMachine(machine: Machine, runner: Runner): Promise<boolean> {
-    return runOperation(machine, _("$0 failed to start"), () => machineStart(machine, runner));
+    return runOperation(machine, _("$0 could not be started"), () => machineStart(machine, runner));
 }
 
 interface ConfirmAction {
@@ -157,12 +135,13 @@ const CloneDialog = ({ machine } : { machine: Machine }) => {
     const [name, setName] = useState(machine.name + "-clone");
     const [inProgress, setInProgress] = useState(false);
     const [error, setError] = useState<string | null>(null);
+    useProblemInView(error);
 
     let problem = null;
     if (!validMachineName(name))
-        problem = _("Use letters, digits, dashes, underscores and single dots, up to 64 characters");
+        problem = _("Use letters, digits, dashes, underscores and single dots, up to 64 characters.");
     else if (appState.machines.some(m => m.connectionName == machine.connectionName && m.name == name))
-        problem = _("This name is already in use");
+        problem = _("This name is already in use.");
 
     async function onClone() {
         setInProgress(true);
@@ -186,9 +165,9 @@ const CloneDialog = ({ machine } : { machine: Machine }) => {
 
     return (
         <Modal id="machine-clone-dialog" position="top" variant="small" onClose={onClose} isOpen>
-            <ModalHeader title={cockpit.format(isVm(machine) ? _("Create a clone VM based on $0") : _("Create a clone based on $0"), machine.name)} />
+            <ModalHeader title={cockpit.format(_("Clone $0"), machine.name)} />
             <ModalBody>
-                {error && <Alert variant="danger" isInline title={_("Failed to clone the image")}>{error}</Alert>}
+                {error && <Alert variant="danger" isInline title={_("The clone could not be created")}>{error}</Alert>}
                 <Form isHorizontal onSubmit={event => { event.preventDefault(); if (!problem && !inProgress) onClone(); }}>
                     <FormGroup label={_("Name")} fieldId="machine-clone-name">
                         <TextInput id="machine-clone-name"
@@ -204,7 +183,7 @@ const CloneDialog = ({ machine } : { machine: Machine }) => {
                 </Form>
                 {machine.connectionName == "system" && isVm(machine) && vmConfigProblem() === null &&
                     <p id="machine-clone-note">
-                        {_("The clone gets the vCPUs, the memory and the network of this virtual machine. Its added disks, its CD, its shared directories and its USB devices are not copied.")}
+                        {_("The clone gets the vCPUs, memory and network of the VM. Added disks, the CD, shared directories and USB devices are not copied.")}
                     </p>}
             </ModalBody>
             <ModalFooter>
@@ -254,11 +233,11 @@ const DeleteDialog = ({ machine, isDetailsPage } : { machine: Machine, isDetails
         const remove = offered.map(disk => disk.path).filter(path => !kept.includes(path));
         Dialogs.close();
         let stayed: string[] = [];
-        const ok = await runOperation(machine, _("Could not delete $0"), async () => { stayed = await imageRemove(machine, remove) });
+        const ok = await runOperation(machine, _("$0 could not be deleted"), async () => { stayed = await imageRemove(machine, remove) });
         if (stayed.length > 0)
             appState.addNotification({
                 text: cockpit.format(_("Disks of $0 were kept"), machine.name),
-                detail: cockpit.format(_("Another unit uses them, or that could not be checked: $0"), stayed.join(", ")),
+                detail: cockpit.format(_("Another unit may use them: $0"), stayed.join(", ")),
                 resourceId: machineResourceId(machine),
             });
         if (ok && isDetailsPage)
@@ -271,20 +250,20 @@ const DeleteDialog = ({ machine, isDetailsPage } : { machine: Machine, isDetails
             <ModalBody>
                 <p>
                     {fsPath
-                        ? fmt_to_fragments(_("The image at $0 contains the machine. It is deleted with all its data."), <code>{fsPath}</code>)
-                        : _("The image contains the machine. It is deleted with all its data.")}
+                        ? fmt_to_fragments(_("The image $0 and all its data are deleted."), <code>{fsPath}</code>)
+                        : _("The image and all its data are deleted.")}
                 </p>
                 {snapshots > 0 &&
                     <p id={`${id}-delete-snapshots`}>
-                        {cockpit.format(cockpit.ngettext("$0 snapshot is deleted as well.", "$0 snapshots are deleted as well.", snapshots), snapshots)}
+                        {cockpit.format(cockpit.ngettext("$0 snapshot is also deleted.", "$0 snapshots are also deleted.", snapshots), snapshots)}
                     </p>}
                 {error &&
-                    <Alert variant="warning" isInline title={_("The disks of this machine could not be listed; none of them is deleted")}>
+                    <Alert variant="warning" isInline title={_("The added disks could not be listed and are kept")}>
                         {error}
                     </Alert>}
                 {offered.length > 0 &&
                     <Form onSubmit={event => event.preventDefault()}>
-                        <FormGroup label={_("Delete its disks as well")} role="group" hasNoPaddingTop>
+                        <FormGroup label={_("Also delete these disks")} role="group" hasNoPaddingTop>
                             {offered.map((disk, index) => (
                                 <Checkbox key={disk.path} id={`${id}-delete-disk-${index}`}
                                           label={<code>{disk.path}</code>}
@@ -298,7 +277,7 @@ const DeleteDialog = ({ machine, isDetailsPage } : { machine: Machine, isDetails
                     </Form>}
                 {inUse.length > 0 &&
                     <p id={`${id}-delete-disks-in-use`}>
-                        {_("Not deleted, because other units use them, or that could not be checked:")}
+                        {_("Not deleted, because other units may use them:")}
                         {inUse.map(disk => <React.Fragment key={disk.path}><br /><code>{disk.path}</code></React.Fragment>)}
                     </p>}
             </ModalBody>
@@ -337,33 +316,35 @@ export const MachineActions = ({
     const doShutdown: ConfirmAction = {
         variant: "primary",
         handler: () => shutDown(machine),
-        name: _("Shut down"),
+        name: _("Power off"),
         id: "off",
     };
     const doReboot: ConfirmAction = {
         variant: "primary",
-        handler: () => runOperation(machine, _("$0 failed to reboot"), () => machineReboot(machine)),
+        handler: () => restartMachine(machine),
         name: _("Reboot"),
         id: "reboot",
     };
     const doForceOff: ConfirmAction = {
-        variant: "primary",
-        handler: () => runOperation(machine, _("$0 failed to force shut down"), () => machineTerminate(machine)),
-        name: _("Force shut down"),
+        variant: "danger",
+        handler: () => runOperation(machine, _("$0 could not be forced to power off"), () => machineTerminate(machine)),
+        name: _("Force power off"),
         id: "forceOff",
     };
-    const confirm = (title: string, icon: ModalHeaderProps["titleIconVariant"], actionsList: ConfirmAction[]) => Dialogs.show(
-        <ConfirmDialog idPrefix={id} machine={machine} title={fmt_to_fragments(title, name)} titleIcon={icon} actionsList={actionsList} />
+    const confirm = (title: string, icon: ModalHeaderProps["titleIconVariant"], actionsList: ConfirmAction[], text?: string) => Dialogs.show(
+        <ConfirmDialog idPrefix={id} machine={machine} title={fmt_to_fragments(title, name)} titleIcon={icon} actionsList={actionsList}>
+            {text && <p>{text}</p>}
+        </ConfirmDialog>
     );
 
-    const onResume = () => runOperation(machine, _("$0 failed to resume"), () => vmResume(machine));
+    const onResume = () => runOperation(machine, _("$0 could not be resumed"), () => vmResume(machine));
 
     let primary = null;
 
     if (isActive(machine)) {
         if (vm && machine.running?.control) {
             if (machine.state == "running") {
-                item("pause", _("Pause"), () => runOperation(machine, _("$0 failed to pause"), () => vmPause(machine)));
+                item("pause", _("Pause"), () => runOperation(machine, _("$0 could not be paused"), () => vmPause(machine)));
                 divider("pause");
             } else if (machine.state == "paused" || machine.state == "io-error") {
                 item("resume", _("Resume"), onResume);
@@ -379,8 +360,8 @@ export const MachineActions = ({
             }
         }
 
-        const onShutdown = () => confirm(_("Shut down $0?"), PowerOffIcon, [doShutdown]);
-        const onForceOff = () => confirm(_("Force shut down $0?"), PowerOffIcon, [doForceOff]);
+        const onShutdown = () => confirm(_("Power off $0?"), PowerOffIcon, [doShutdown]);
+        const onForceOff = () => confirm(_("Force power off $0?"), PowerOffIcon, [doForceOff], _("Data that is not saved in the VM is lost."));
 
         if (canShutDown(machine) && (machine.state == "running" || (machine.guest && !machine.running))) {
             primary = (
@@ -390,18 +371,18 @@ export const MachineActions = ({
                         isLoading={busy}
                         isDisabled={busy}
                         isAriaDisabled={!!access}
-                        onClick={() => confirm(_("Shut down $0?"), PowerOffIcon,
+                        onClick={() => confirm(_("Power off $0?"), PowerOffIcon,
                                                [doShutdown, ...(canReboot(machine) ? [{ ...doReboot, variant: "secondary" as const }] : [])])}>
-                    {_("Shut down")}
+                    {_("Power off")}
                 </Button>
             );
             if (access)
                 primary = <Tooltip content={access}>{primary}</Tooltip>;
-            item("off", _("Shut down"), onShutdown);
+            item("off", _("Power off"), onShutdown);
         }
         // a container is stopped on the page for containers, which knows its unit
         if (vm)
-            item("forceOff", _("Force shut down"), onForceOff);
+            item("forceOff", _("Force power off"), onForceOff);
 
         if (canReboot(machine) && (machine.state == "running" || (machine.guest && !machine.running))) {
             divider("shutdown");
@@ -416,10 +397,10 @@ export const MachineActions = ({
                     isDisabled={busy}
                     isAriaDisabled={!(canRun || machine.guest) || !!access}
                     onClick={() => startMachine(machine, runner)}>
-                {_("Run")}
+                {_("Start")}
             </Button>
         );
-        const reason = access ?? (canRun || machine.guest ? null : cockpit.format(_("The systemd-$0@.service unit is not available here"), runner));
+        const reason = access ?? (canRun || machine.guest ? null : cockpit.format(_("The host has no systemd-$0@.service unit"), runner));
         primary = reason ? <Tooltip content={reason}>{run}</Tooltip> : run;
 
         // containers and their images are cloned, changed and deleted on the page for containers
@@ -428,7 +409,7 @@ export const MachineActions = ({
             item("clone", _("Clone"), () => Dialogs.show(<CloneDialog machine={machine} />));
             divider("clone");
             item("read-only", readOnly ? _("Make writable") : _("Make read-only"),
-                 () => runOperation(machine, _("Failed to change $0"), () => imageSetReadOnly(machine, !readOnly)));
+                 () => runOperation(machine, _("$0 could not be changed"), () => imageSetReadOnly(machine, !readOnly)));
             divider("read-only");
             item("delete", _("Delete"), () => Dialogs.show(<DeleteDialog machine={machine} isDetailsPage={isDetailsPage} />),
                  "pf-m-danger");
@@ -439,10 +420,9 @@ export const MachineActions = ({
         <div className="btn-group">
             {primary}
             {dropdownItems.length > 0 &&
-                <KebabDropdown toggleButtonId={`${id}-action-kebab`}
-                               position="right"
-                               isDisabled={!!access}
-                               dropdownItems={dropdownItems} />}
+                <ActionsMenu id={`${id}-action-kebab`} label={cockpit.format(_("Actions of $0"), machine.name)} isDisabled={!!access}>
+                    {dropdownItems}
+                </ActionsMenu>}
         </div>
     );
 };

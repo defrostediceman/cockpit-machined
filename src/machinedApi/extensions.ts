@@ -260,31 +260,31 @@ export function mismatch(extension: Extension, host: Host): string | null {
         return null;
     const prefix = extension.class == "sysext" ? "SYSEXT" : "CONFEXT";
     if (Object.keys(release).length == 0)
-        return _("It does not specify which system it is for");
+        return _("It does not specify a system");
     const scope = release[`${prefix}_SCOPE`];
     if (scope && !scope.split(/\s+/).includes("system"))
-        return _("It is not meant for a running system");
+        return _("It is not for a running system");
     if (release.ARCHITECTURE && release.ARCHITECTURE != "_any" && release.ARCHITECTURE != host.architecture)
-        return cockpit.format(_("It is for $0, and this host is $1"), release.ARCHITECTURE, host.architecture);
+        return cockpit.format(_("It is for $0, but the host is $1"), release.ARCHITECTURE, host.architecture);
     if (!release.ID)
-        return _("It does not specify which system it is for");
+        return _("It does not specify a system");
     if (release.ID == "_any")
         return null;
     const { ID = "linux", ID_LIKE = "", VERSION_ID = "" } = host.os;
     const level = host.os[`${prefix}_LEVEL`];
     if (release.ID != ID && !ID_LIKE.split(/\s+/).includes(release.ID))
-        return cockpit.format(_("It is for $0, and this host is $1"), release.ID, ID);
+        return cockpit.format(_("It is for $0, but the host is $1"), release.ID, ID);
     if (!VERSION_ID && !level)
         return null;
     if (level && release[`${prefix}_LEVEL`]) {
         return release[`${prefix}_LEVEL`] == level
             ? null
-            : cockpit.format(_("It is for level $0 of $1, and this host has level $2"), release[`${prefix}_LEVEL`], ID, level);
+            : cockpit.format(_("It is for level $0 of $1, but the host has level $2"), release[`${prefix}_LEVEL`], ID, level);
     }
     if (VERSION_ID && release.VERSION_ID != VERSION_ID) {
         return release.VERSION_ID
-            ? cockpit.format(_("It is for $0 $1, and this host is $2 $3"), release.ID, release.VERSION_ID, ID, VERSION_ID)
-            : _("It does not specify which version of the system it is for");
+            ? cockpit.format(_("It is for $0 $1, but the host is $2 $3"), release.ID, release.VERSION_ID, ID, VERSION_ID)
+            : _("It does not specify a system version");
     }
     return null;
 }
@@ -355,7 +355,7 @@ const refreshCommand = (extensionClass: ExtensionClass) => `systemd-${extensionC
 const lastLines = (output: string): string =>
     output.split("\n").map(line => line.trim())
             .filter(line => line && line != "Exiting.")
-            .slice(-2)
+            .slice(-3)
             .join("\n");
 
 async function change(script: string, args: string[] = []): Promise<void> {
@@ -363,7 +363,7 @@ async function change(script: string, args: string[] = []): Promise<void> {
         await cockpit.spawn(["sh", "-c", CHANGE + script, "sh", ...args], root);
     } catch (ex) {
         if ((ex as cockpit.ProcessError).exit_status == BUSY)
-            throw new Error(_("Another change to the extensions of this host is still running"));
+            throw new Error(_("Another change to the extensions is still running."));
         throw new Error(lastLines(errorMessage(ex)));
     }
 }
@@ -435,10 +435,14 @@ export const componentOf = (extension: Extension, components: Component[]): Comp
 /* The version to update to, or null when this is the latest */
 export async function checkNew(component: string | null): Promise<string | null> {
     // it exits with 1 when there is nothing new, and says so all the same
-    const output = await cockpit.spawn(
-        ["sh", "-c", `out=$(${SYSUPDATE} "$@" check-new --json=short) || [ -n "$out" ] || exit 1; printf '%s' "$out"`, "sh",
-            ...component ? ["-C", component] : []], look);
-    return (JSON.parse(output) as { available: string | null }).available;
+    try {
+        const output = await cockpit.spawn(
+            ["sh", "-c", `out=$(${SYSUPDATE} "$@" check-new --json=short) || [ -n "$out" ] || exit 1; printf '%s' "$out"`, "sh",
+                ...component ? ["-C", component] : []], look);
+        return (JSON.parse(output) as { available: string | null }).available;
+    } catch (ex) {
+        throw new Error(lastLines(errorMessage(ex)));
+    }
 }
 
 export const checkForUpdate = (component: Component): Promise<string | null> => checkNew(component.name);

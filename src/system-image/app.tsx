@@ -64,26 +64,44 @@ function useHostImage() {
 
 const shortDigest = (digest: string | null) => digest ? digest.replace(/^sha256:/, "").slice(0, 12) : "";
 
-const FoundAlert = ({ found }: { found: Found }) => {
+const FoundAlert = ({ found, host }: { found: Found, host: HostImage }) => {
     switch (found) {
     case "available":
         return (
             <Alert isInline variant="info" id="system-image-found" title={_("An update is available")}>
-                {_("Run this command on the host to download it for the next restart:")}
+                {_("Run this command on the host to download it for the next reboot:")}
                 <Command>{UPDATE_COMMAND}</Command>
             </Alert>
         );
     case "current":
-        return <Alert isInline variant="success" id="system-image-found" title={_("This host is up to date")} />;
+        return <Alert isInline variant="success" id="system-image-found" title={_("The host is up to date")} />;
     case "staged":
-        return <Alert isInline variant="success" id="system-image-found" title={_("The latest version is staged and starts with the next restart")} />;
+        return (
+            <Alert isInline variant="success" id="system-image-found"
+                      title={host.staged?.downloadOnly ? _("The latest version is downloaded") : _("The latest version is staged")} />
+        );
     case "previous":
         return (
-            <Alert isInline variant="info" id="system-image-found" title={_("The latest version is already on this host, as the rollback version")}>
-                {_("To use it again, roll back to it. Otherwise wait for a newer version.")}
+            <Alert isInline variant="info" id="system-image-found" title={_("The latest version is the rollback version")}>
+                {_("Roll back to use it, or wait for a newer version.")}
             </Alert>
         );
     }
+};
+
+/* A version that is only downloaded needs more than a restart, which the button of the page does */
+const PendingAlert = ({ host }: { host: HostImage }) => {
+    if (host.staged?.downloadOnly && !host.rollbackQueued) {
+        return (
+            <Alert isInline variant="info" id="system-image-pending" title={_("Reboot the host to use the downloaded version")}>
+                {_("Use the button on this page. Any other reboot does not start this version.")}
+            </Alert>
+        );
+    }
+    return (
+        <Alert isInline variant="info" id="system-image-pending"
+               title={host.rollbackQueued ? _("Reboot the host to use the rollback version") : _("Reboot the host to use the staged version")} />
+    );
 };
 
 const SystemImagePage = ({ host, auto, problem, refresh, sysupdate }: {
@@ -103,6 +121,7 @@ const SystemImagePage = ({ host, auto, problem, refresh, sysupdate }: {
     const onCheck = async () => {
         setChecking(true);
         setError(null);
+        setFound(null);
         try {
             setFound(await checkForUpdate(host));
         } catch (ex) {
@@ -113,18 +132,26 @@ const SystemImagePage = ({ host, auto, problem, refresh, sysupdate }: {
 
     const row = (id: string, version: Version, state: React.ReactNode, next: boolean): ListingTableRowProps => ({
         columns: [
-            { title: state },
+            {
+                title: (
+                    <Flex columnGap={{ default: 'columnGapSm' }}>
+                        {state}
+                        {next && <Label color="blue">{_("Next reboot")}</Label>}
+                    </Flex>
+                )
+            },
             { title: version.version ?? "" },
             { title: version.built ? timeformat.dateTime(version.built) : "" },
             { title: <code title={version.digest ?? ""}>{shortDigest(version.digest)}</code> },
-            { title: next ? <Label color="blue">{_("Next restart")}</Label> : null },
         ],
         props: { key: id, ...({ "data-row-id": id } as object) },
     });
 
     const rows: ListingTableRowProps[] = [];
-    if (host.staged)
-        rows.push(row("staged", host.staged, <Label color="blue">{_("Staged")}</Label>, !host.rollbackQueued && !host.staged.downloadOnly));
+    if (host.staged) {
+        rows.push(row("staged", host.staged, <Label color="blue">{host.staged.downloadOnly ? _("Downloaded") : _("Staged")}</Label>,
+                      !host.rollbackQueued && !host.staged.downloadOnly));
+    }
     if (host.booted)
         rows.push(row("booted", host.booted, <Label color="green">{_("Booted")}</Label>, !host.rollbackQueued && (!host.staged || host.staged.downloadOnly)));
     if (host.rollback)
@@ -132,6 +159,9 @@ const SystemImagePage = ({ host, auto, problem, refresh, sysupdate }: {
 
     const image = host.staged ?? host.booted;
     const pending = !!host.staged || host.rollbackQueued;
+    const autoState = auto?.next
+        ? cockpit.format(_("Next update: $0"), timeformat.dateTime(auto.next))
+        : auto?.enabled && !auto.active && _("The timer is turned on but not running, because its conditions are not met.");
 
     return (
         <Page id="system-image" className="pf-m-no-sidebar">
@@ -139,7 +169,7 @@ const SystemImagePage = ({ host, auto, problem, refresh, sysupdate }: {
                 <Stack hasGutter>
                     {problem &&
                         <Alert isInline variant="danger" id="system-image-problem"
-                               title={_("The state of this host could not be read. The information shown may be out of date.")}>
+                               title={_("The state of the system image could not be refreshed and may be out of date")}>
                             {problem}
                         </Alert>}
                     {error &&
@@ -149,14 +179,14 @@ const SystemImagePage = ({ host, auto, problem, refresh, sysupdate }: {
                         </Alert>}
                     {host.usrOverlay?.writable &&
                         <Alert isInline variant="warning" id="system-image-overlay"
-                               title={host.usrOverlay.persistent ? _("/usr has been made writable for a hotfix") : _("/usr has been made writable until the next restart")}>
+                               title={host.usrOverlay.persistent ? _("/usr is writable for a hotfix") : _("/usr is writable until the next reboot")}>
                             {host.usrOverlay.persistent
-                                ? _("Changes made in /usr are lost with the next update.")
-                                : _("Changes made in /usr are lost with the restart.")}
+                                ? _("Changes in /usr are lost with the next update.")
+                                : _("Changes in /usr are lost with the next reboot.")}
                         </Alert>}
                     {previousIsNewer(host) &&
-                        <Alert isInline variant="warning" id="system-image-not-started" title={_("The rollback version is newer than the booted one")}>
-                            {_("The newer version did not start, or this host was rolled back.")}
+                        <Alert isInline variant="warning" id="system-image-not-started" title={_("The rollback version is newer than the booted version")}>
+                            {_("The newer version did not start, or the host was rolled back.")}
                         </Alert>}
                     <Card id="system-image-versions" className="ct-card">
                         <CardHeader actions={{
@@ -168,12 +198,12 @@ const SystemImagePage = ({ host, auto, problem, refresh, sysupdate }: {
                                     {pending &&
                                         <Button variant="primary" id="system-image-restart" isDisabled={locked}
                                                 onClick={() => Dialogs.show(<BootcRestartDialog host={host} onDone={refresh} />)}>
-                                            {_("Restart")}
+                                            {_("Reboot host")}
                                         </Button>}
                                 </Flex>
                             )
                         }}>
-                            <CardTitle component="h2">{_("System image")}</CardTitle>
+                            <CardTitle component="h1">{_("System image")}</CardTitle>
                         </CardHeader>
                         <CardBody>
                             <Stack hasGutter>
@@ -181,28 +211,29 @@ const SystemImagePage = ({ host, auto, problem, refresh, sysupdate }: {
                                     <DescriptionListGroup>
                                         <DescriptionListTerm>{_("Image")}</DescriptionListTerm>
                                         <DescriptionListDescription id="system-image-name" className="system-image-name">
-                                            {image?.image ?? _("This host does not follow an image")}
+                                            {image?.image ?? _("No image is set for updates")}
                                         </DescriptionListDescription>
                                     </DescriptionListGroup>
                                 </DescriptionList>
-                                {found && <FoundAlert found={found} />}
+                                {auto?.running &&
+                                    <Alert isInline variant="info" id="system-image-auto-running" title={_("An automatic update is running")} />}
+                                {found && <FoundAlert found={found} host={host} />}
+                                {pending && <PendingAlert host={host} />}
                                 <ListingTable variant="compact" aria-label={_("Versions")}
-                                              emptyCaption={_("This host was not started from an image")}
-                                              columns={[_("State"), _("Version"), _("Built"), _("Digest"), ""]}
+                                              emptyCaption={_("The host was not started from an image")}
+                                              columns={[_("State"), _("Version"), _("Built"), _("Digest")]}
                                               rows={rows} />
                                 {host.rollback &&
                                     <div id="system-image-rollback">
                                         {host.rollbackQueued
-                                            ? _("Run this command on the host to keep the booted version instead of rolling back:")
-                                            : _("Run this command on the host to start the rollback version with the next restart. It discards a staged version. Each version has its own /etc, so changes made there since that version ran are not carried over. Running it a second time takes that back.")}
+                                            ? _("Run this command on the host to cancel the rollback:")
+                                            : _("Run this command on the host to start the rollback version with the next reboot. It discards a staged version. Changes made in /etc since that version ran are not carried over. Run it again to cancel the rollback.")}
                                         <Command>{ROLLBACK_COMMAND}</Command>
                                     </div>}
                             </Stack>
                         </CardBody>
                     </Card>
-                    {sysupdate && <SysupdateCard />}
-                    <FileSystemsCard host={host} />
-                    <EtcCard host={host} locked={!!auto?.running} />
+                    {sysupdate && <SysupdateCard heading="h2" />}
                     {auto?.exists &&
                         <Card id="system-image-auto" className="ct-card">
                             <CardHeader>
@@ -213,28 +244,24 @@ const SystemImagePage = ({ host, auto, problem, refresh, sysupdate }: {
                                     {!auto.enabled
                                         ? _("Automatic updates are off.")
                                         : auto.restarts === false
-                                            ? _("Updates are downloaded automatically, for the next restart.")
+                                            ? _("Updates are downloaded automatically and used after the next reboot.")
                                             : auto.restarts
-                                                ? _("Updates are installed automatically, and the host restarts without asking.")
-                                                : _("The update service of this host runs automatically. It has been customised and may restart the host.")}
-                                    <div id="system-image-auto-state">
-                                        {auto.running
-                                            ? _("An automatic update is running")
-                                            : auto.next
-                                                ? cockpit.format(_("Next update: $0"), timeformat.dateTime(auto.next))
-                                                : auto.enabled && !auto.active && _("Turned on, but not running: the conditions of the timer are not met on this host")}
-                                    </div>
+                                                ? _("Updates are installed automatically, and the host reboots without confirmation.")
+                                                : _("A customised update service runs automatically. It may reboot the host.")}
+                                    {autoState && <div id="system-image-auto-state">{autoState}</div>}
                                     <div id="system-image-auto-change">
                                         {auto.enabled
-                                            ? _("Run this command on the host to turn them off:")
+                                            ? _("Run this command on the host to turn off automatic updates:")
                                             : auto.restarts === false
-                                                ? _("Run this command on the host to turn them on:")
-                                                : _("Run this command on the host to turn them on. An update can then restart the host without asking, which stops all virtual machines and containers:")}
+                                                ? _("Run this command on the host to turn on automatic updates:")
+                                                : _("Run this command on the host to turn on automatic updates. An update can then reboot the host without confirmation and stop all VMs and containers.")}
                                         <Command>{autoUpdateCommand(auto)}</Command>
                                     </div>
                                 </Stack>
                             </CardBody>
                         </Card>}
+                    <FileSystemsCard host={host} />
+                    <EtcCard host={host} locked={!!auto?.running} />
                 </Stack>
             </PageSection>
         </Page>
@@ -276,14 +303,13 @@ export const SystemImageApp = () => {
             <Page id="system-image" className="pf-m-no-sidebar">
                 <PageSection hasBodyWrapper={false}>
                     {allowed === false
-                        ? <EmptyStatePanel title={_("Administrative access is required")}
-                                           paragraph={_("The system image is shown only to administrators.")} />
+                        ? <EmptyStatePanel title={_("Administrative access is needed to see the system image")} />
                         : !updaters
                             ? <EmptyStatePanel title={_("Loading...")} loading />
                             : updaters.sysupdate
-                                ? <SysupdateCard />
-                                : <EmptyStatePanel title={_("This host has no system image")}
-                                                   paragraph={_("It does not boot with bootc, and systemd-sysupdate has no definitions for the system.")} />}
+                                ? <SysupdateCard heading="h1" />
+                                : <EmptyStatePanel title={_("The host has no system image")}
+                                                   paragraph={_("Neither bootc nor systemd-sysupdate is set up for the system.")} />}
                 </PageSection>
             </Page>
         </WithDialogs>

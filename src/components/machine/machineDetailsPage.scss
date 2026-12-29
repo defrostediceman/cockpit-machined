@@ -19,6 +19,8 @@
   flex-wrap: wrap;
 
   .vm-name {
+    --ct-heading-font-size: var(--pf-t--global--font--size--3xl);
+
     margin-inline-end: 1.5rem;
   }
 
@@ -34,7 +36,7 @@
   @media screen and (max-width: $ctVmBreakpoint) {
     --pf-v6-l-gallery--GridTemplateColumns: 1fr;
 
-    .consoles-card:not(:has(.vm-console-vnc)) {
+    .consoles-card:has(.console-ct) {
         min-block-size: calc($ctVmBreakpoint / 2);
     }
   }

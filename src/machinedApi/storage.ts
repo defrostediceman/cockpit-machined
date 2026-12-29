@@ -51,7 +51,11 @@ const flatten = (found: Found[], above: string[] = []): Device[] =>
         ];
     });
 
-export const parseDevices = (json: string): Device[] => flatten(JSON.parse(json).blockdevices);
+/* The disks first, and last what comes and goes */
+const rank = ({ type }: Found): number => type == "disk" ? 0 : type == "loop" || type == "rom" ? 2 : 1;
+
+export const parseDevices = (json: string): Device[] =>
+    flatten((JSON.parse(json).blockdevices as Found[]).sort((a, b) => rank(a) - rank(b)));
 
 /* Most USB sticks say that they rotate, and so do virtio disks, which have no model */
 export const deviceKind = ({ type, model, rota, rm, tran }: Device): string =>
