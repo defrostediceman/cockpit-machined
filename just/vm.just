@@ -1700,8 +1700,18 @@ vm-check *args:
     systemctl start systemd-vmspawn@cmtest-rb1 systemd-vmspawn@cmtest-rb2
     EOF
         CMTEST_MACHINES="cmtest-rb1 cmtest-rb2" page tauto.mjs on
-        soon "both guests have booted and are idle" \
-            'use() { systemctl show -P CPUUsageNSec systemd-vmspawn@cmtest-rb1 systemd-vmspawn@cmtest-rb2 | grep . | paste -sd " "; }; read a b <<< "$(use)"; sleep 10; read c d <<< "$(use)"; [ $((c - a)) -lt 1000000000 ] && [ $((d - b)) -lt 1000000000 ]'
+        idle() {
+            for i in $(seq 24); do
+                vm 'use() { systemctl show -P CPUUsageNSec systemd-vmspawn@cmtest-rb1 systemd-vmspawn@cmtest-rb2 | grep . | paste -sd " "; }; read a b <<< "$(use)"; sleep 10; read c d <<< "$(use)"; [ $((c - a)) -lt 1000000000 ] && [ $((d - b)) -lt 1000000000 ]' < /dev/null && return
+            done
+            return 1
+        }
+        if ! idle; then
+            note "a guest is still busy: its UEFI firmware stops at startup now and then, so both start again"
+            vm 'systemctl kill -s KILL systemd-vmspawn@cmtest-rb1 systemd-vmspawn@cmtest-rb2; sleep 3; systemctl reset-failed; systemctl start systemd-vmspawn@cmtest-rb1 systemd-vmspawn@cmtest-rb2' < /dev/null
+            idle || die "the guests did not finish starting, twice"
+        fi
+        echo "ok        both guests have started and are idle"
         vm bash -s <<'EOF' || die "the backup could not be set up"
     mkdir /var/tmp/cmtest-backup
     /usr/libexec/cockpit-machined-helper backup setup <<< '{"repository":"/var/tmp/cmtest-backup","host":"cmtest","env":[],"exclude":[],"schedule":{"time":"'"$(date -d '+6 minutes' +%H:%M)"'","days":["Mon","Tue","Wed","Thu","Fri","Sat","Sun"]},"keep":{"last":3,"daily":0,"weekly":0,"monthly":0},"password":"cmtest-pw","create":true}'
