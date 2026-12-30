@@ -129,7 +129,7 @@ CI runs on every pull request:
 4. `just vm-ci`, which builds the test VM from the PR's RPMs, boots it under
    KVM and runs every browser test group: `vms` in one job and the others in a
    second one, as together they take longer than a job may
-   (on GitHub's AMD runners, VMs inside the test VM are emulated)
+   (on GitHub's runners, VMs inside the test VM are emulated)
 
 `just act check` and `just act release` run those jobs locally with
 [act](https://nektosact.com/), `just act list` lists them. For the browser
