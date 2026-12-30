@@ -105,9 +105,9 @@ vm-ci rpmdir workdir *groups:
     trap 'podman logs cmtest-qemu > "$work/qemu.log" 2>&1; podman rm -f cmtest-qemu >/dev/null 2>&1' EXIT
     trap 'exit 130' INT TERM
     guest_cpu=host
-    if grep -qw svm /proc/cpuinfo && grep -qw hypervisor /proc/cpuinfo; then
-        echo "KVM in the test host hangs on an AMD runner that is a VM itself, so the VMs in the test host are emulated"
-        guest_cpu=host,-svm
+    if grep -qw hypervisor /proc/cpuinfo; then
+        echo "KVM in the test host hangs now and then on a runner that is a VM itself, so the VMs in the test host are emulated"
+        guest_cpu=host,-svm,-vmx
     fi
     podman run -d --name cmtest-qemu --network host --device /dev/kvm -e CMTEST_CPU=$guest_cpu --security-opt label=disable \
         -v "$work/vm:/vm" registry.fedoraproject.org/fedora:45 \
@@ -1700,6 +1700,8 @@ vm-check *args:
     systemctl start systemd-vmspawn@cmtest-rb1 systemd-vmspawn@cmtest-rb2
     EOF
         CMTEST_MACHINES="cmtest-rb1 cmtest-rb2" page tauto.mjs on
+        soon "both guests have booted and are idle" \
+            'use() { systemctl show -P CPUUsageNSec systemd-vmspawn@cmtest-rb1 systemd-vmspawn@cmtest-rb2 | grep . | paste -sd " "; }; read a b <<< "$(use)"; sleep 10; read c d <<< "$(use)"; [ $((c - a)) -lt 1000000000 ] && [ $((d - b)) -lt 1000000000 ]'
         vm bash -s <<'EOF' || die "the backup could not be set up"
     mkdir /var/tmp/cmtest-backup
     /usr/libexec/cockpit-machined-helper backup setup <<< '{"repository":"/var/tmp/cmtest-backup","host":"cmtest","env":[],"exclude":[],"schedule":{"time":"'"$(date -d '+6 minutes' +%H:%M)"'","days":["Mon","Tue","Wed","Thu","Fri","Sat","Sun"]},"keep":{"last":3,"daily":0,"weekly":0,"monthly":0},"password":"cmtest-pw","create":true}'
