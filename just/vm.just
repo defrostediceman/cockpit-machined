@@ -263,7 +263,8 @@ vm-check *args:
         for port in 29122 29022; do
             vmport $port sh -s <<'EOF' && return 0
     systemctl stop 'cockpit-*-rollback.timer' 'cockpit-*-rollback.service' 2>/dev/null
-    rm -rf /run/cockpit-nftables/zones-rollback* /run/cockpit-machined/net-rollback*
+    ! findmnt -n -S transient /etc >/dev/null || umount -l /etc
+    rm -rf /run/confexts/cmtest-full /run/cockpit-nftables/zones-rollback* /run/cockpit-machined/net-rollback*
     [ ! -e /run/cmtest/fwnet2.sh ] || sh /run/cmtest/fwnet2.sh down
     [ ! -e /run/cmtest/forget.sh ] || sh /run/cmtest/forget.sh < /dev/null
     nft delete table inet cockpit_nftables 2>/dev/null
@@ -1144,7 +1145,7 @@ vm-check *args:
     HTTPServer(("127.0.0.1", 8009), Handler).serve_forever()
     PY
     systemd-run --quiet --unit=cmtest-listener python3 /run/cmtest/listener.py
-    $n setup <<< '{"address":"http://127.0.0.1:8009/cmtest-topic","token":"cmtest-token","good":"http://127.0.0.1:8009/cmtest-good"}'
+    $n setup <<< '{"address":"http://127.0.0.1:8009/cmtest-topic","token":"cmtest-token","good":"http://127.0.0.1:8009/cmtest-ping"}'
     backup() { $b start; while [ "$(systemctl show -P ActiveState cockpit-machined-backup.service)" = activating ]; do sleep 1; done; }
     arrives() { for i in $(seq 60); do ! grep -q "$1" $log || return 0; sleep 1; done; fail "no $1"; }
     mv /var/tmp/cmtest-backup /var/tmp/cmtest-gone
@@ -1153,9 +1154,9 @@ vm-check *args:
     ! grep -q "^GET" $log || fail "a failed backup was reported as good"
     mv /var/tmp/cmtest-gone /var/tmp/cmtest-backup
     backup
-    arrives "^GET|/cmtest-good|None|"
+    arrives "^GET|/cmtest-ping|None|"
     [ "$(wc -l < $log)" = 2 ] || fail "more than two calls"
-    ! journalctl -b --no-pager | grep -v listener | grep -E "cmtest-(topic|token|good)" || fail "the journal has an address or the token"
+    ! journalctl -b --no-pager | grep -v listener | grep -E "cmtest-(topic|token|ping)" || fail "the journal has an address or the token"
     ! journalctl -q --no-pager -o cat --since="$since" | grep 'avc:  denied' || fail "SELinux refused something"
     $n off
     systemctl stop cmtest-listener
@@ -1452,6 +1453,10 @@ vm-check *args:
         page text.mjs add
         merged "a download with a checksum is merged" cmtest-web web
         web
+
+        vm 'd=/run/confexts/cmtest-full/etc/extension-release.d; mkdir -p $d /run/cmtest/full && echo ID=_any > $d/extension-release.cmtest-full && mount -t overlay -o ro,lowerdir=/run/cmtest/full:/etc transient /etc' < /dev/null || die "/etc could not be covered"
+        page text.mjs blocked
+        host "/etc is as it was" 'umount -l /etc && rm -r /run/confexts/cmtest-full && ! findmnt -n -S transient'
 
         note "a configuration extension, and the files that the host has in place of its own"
         vm bash -s <<'EOF' || die "the configuration extension could not be made"

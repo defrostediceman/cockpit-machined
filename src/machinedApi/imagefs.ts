@@ -48,6 +48,14 @@ const last = (mounts: Mount[]): Mount | undefined => mounts[mounts.length - 1];
 /* An extension is merged as an overlay on top, by the name of what did it */
 const isMerged = (mount: Mount) => mount.type == "overlay" && (mount.source == "sysext" || mount.source == "confext");
 
+/* The kernel stacks two overlays at most. With composefs, the image is the first
+ * and what bootc calls "transient" is the second, so none for extensions fits on top.
+ */
+export const takesExtensions = (mountinfo: string, directory: string): boolean => {
+    const below = last(mountsAt(parseMounts(mountinfo), directory).filter(m => !isMerged(m)));
+    return below?.type != "overlay" || !below.source.startsWith("transient");
+};
+
 export interface Directory {
     path: string,
     state: "read-only" | "persistent" | "transient",

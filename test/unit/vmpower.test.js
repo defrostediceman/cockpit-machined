@@ -46,11 +46,11 @@ describe("the script", () => {
             fi
             alive=off; kill -0 "$QEMU" 2>/dev/null && alive=on
             echo "$2 $alive $(cat "$DIR/run")" >> "$DIR/calls"`);
-        // the guest hears the second press, and the unit ends a little later
+        // the guest hears the second press, and the unit ends a little later; the script reads the file at any time, so it is never empty
         program("varlinkctl", `
             echo press >> "$DIR/calls"
-            [ "$(grep -c press "$DIR/calls")" -ge 2 ] || exit 0
-            (sleep 0.5; kill "$QEMU"; sleep 0.7; echo MainPID=0 > "$DIR/run") >/dev/null 2>&1 &`);
+            [ "$(grep -c press "$DIR/calls")" -eq 2 ] || exit 0
+            (sleep 0.5; kill "$QEMU"; sleep 0.7; echo MainPID=0 > "$DIR/ended"; mv "$DIR/ended" "$DIR/run") >/dev/null 2>&1 &`);
     });
 
     afterEach(() => {
@@ -72,7 +72,7 @@ describe("the script", () => {
         program("varlinkctl", `
             echo press >> "$DIR/calls"
             touch "$DIR/broken"
-            (sleep 1; kill "$QEMU"; sleep 0.5; echo MainPID=0 > "$DIR/run"; rm "$DIR/broken") >/dev/null 2>&1 &`);
+            (sleep 1; kill "$QEMU"; sleep 0.5; echo MainPID=0 > "$DIR/ended"; mv "$DIR/ended" "$DIR/run"; rm "$DIR/broken") >/dev/null 2>&1 &`);
         assert.equal(await run("off", "20", ["10"]), 0);
         assert.deepEqual(calls(), ["press", "stop off MainPID=0", "reset-failed off MainPID=0"]);
     });
