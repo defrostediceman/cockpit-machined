@@ -1,5 +1,5 @@
 // The page for system extensions: the cmtest-* extensions that just vm-check puts on the host.
-// Steps (CMTEST_STEPS): look off on boot run0 merge remove check update add, and with a configuration extension,
+// Steps (CMTEST_STEPS): look off on boot run0 merge remove check update add blocked, and with a configuration extension,
 // by themselves, conffiles confback confdir
 // What the host has after them is checked from the host, by just vm-check.
 import { onHost, runShown, start, steps } from './lib.mjs';
@@ -69,6 +69,14 @@ await steps(t, 'ext', {
         } finally {
             await onHost(f, ['umount', '/usr/bin/sudo']);
         }
+    },
+    // the same mount as the transient /etc of bootc, which leaves no room for another overlay
+    blocked: async () => {
+        await f.locator('#extensions-blocked-confext', { hasText: '/etc is transient' }).waitFor({ timeout: 20000 });
+        await state('cmtest-full', 'Not merged');
+        if (await f.locator('#extensions-pending, #extensions-blocked-sysext').count())
+            throw new Error('the page offers to merge it, or says the same of /usr');
+        await shot('blocked');
     },
     // one that was put there behind the back of the page
     merge: async () => {

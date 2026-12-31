@@ -22,9 +22,9 @@ nothing.
   the details.
 
 The health needs `smartctl` of the package `smartmontools` and administrative
-access. Without that access the page says that it is missing. The health is read
-when the page loads and then every 30 minutes. A disk that sleeps is not woken up
-for this. Virtual disks and many USB disks say nothing about their health.
+access. The page says when one of them is missing. The health is read when the
+page loads and then every 30 minutes. A disk that sleeps is not woken up for
+this. Virtual disks and many USB disks say nothing about their health.
 
 The page reads everything else again every 10 seconds. It works without
 administrative access, except for the use of file systems in directories that

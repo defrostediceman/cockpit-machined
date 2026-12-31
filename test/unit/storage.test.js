@@ -166,6 +166,11 @@ describe("reading them", () => {
     });
 
     test("no health without smartctl", async () => {
+        stub.onSpawn(() => "missing\n");
+        assert.equal(await readHealth(["sda", "sdb"]), null);
+    });
+
+    test("no health without administrative access", async () => {
         stub.onSpawn(() => "\n\n");
         assert.equal((await readHealth(["sda", "sdb"])).size, 0);
     });

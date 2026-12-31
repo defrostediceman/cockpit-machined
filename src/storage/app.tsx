@@ -54,8 +54,9 @@ function useDevices(read: () => Promise<Device[]>) {
 }
 
 /* Also while the page is hidden, as Cockpit's overview shows what it finds */
-function useHealth(devices: Device[] | null): Map<string, boolean> {
+function useHealth(devices: Device[] | null) {
     const [health, setHealth] = useState(new Map<string, boolean>());
+    const [noSmartctl, setNoSmartctl] = useState(false);
     // a card reader without a card has no size
     const disks = (devices ?? []).filter(d => d.type == "disk" && d.size).map(d => d.name)
             .join(" ");
@@ -64,13 +65,16 @@ function useHealth(devices: Device[] | null): Map<string, boolean> {
         if (!disks)
             return;
         // a disk that sleeps by now is as it was
-        const refresh = () => readHealth(disks.split(" ")).then(found => setHealth(known => new Map([...known, ...found])), () => null);
+        const refresh = () => readHealth(disks.split(" ")).then(found => {
+            setNoSmartctl(!found);
+            setHealth(known => new Map([...known, ...found ?? []]));
+        }, () => null);
         refresh();
         const timer = window.setInterval(refresh, HEALTH_INTERVAL);
         return () => window.clearInterval(timer);
     }, [disks]);
 
-    return health;
+    return { health, noSmartctl };
 }
 
 const failingText = (count: number) =>
@@ -107,8 +111,8 @@ const Health = ({ passed }: { passed: boolean | undefined }) =>
         ? null
         : <Label isCompact status={passed ? "success" : "danger"}>{passed ? _("Healthy") : _("Failing")}</Label>;
 
-const StoragePage = ({ devices, health, failing, problem }: {
-    devices: Device[], health: Map<string, boolean>, failing: string[], problem: string | null
+const StoragePage = ({ devices, health, noSmartctl, failing, problem }: {
+    devices: Device[], health: Map<string, boolean>, noSmartctl: boolean, failing: string[], problem: string | null
 }) => {
     const rows: ListingTableRowProps[] = devices.map(device => ({
         columns: [
@@ -151,6 +155,10 @@ const StoragePage = ({ devices, health, failing, problem }: {
                     {superuser.allowed === false &&
                         <Alert isInline variant="info" id="storage-limited"
                                title={_("Administrative access is needed to see the health of disks")} />}
+                    {/* a virtual disk has no health to miss */}
+                    {superuser.allowed && noSmartctl && devices.some(d => ["ssd", "hdd"].includes(deviceKind(d))) &&
+                        <Alert isInline variant="info" id="storage-no-smartctl"
+                               title={_("Install smartmontools on the host to see the health of disks")} />}
                     {failing.length > 0 &&
                         <Alert isInline variant="danger" id="storage-failing" title={failingText(failing.length)}>
                             <p>{_("Back up the data and replace the disk. For details, run:")}</p>
@@ -185,7 +193,7 @@ export const StorageApp = () => {
     const { devices, problem } = useDevices(readDevices);
     // apart from the disks, which do not wait for a server that is gone
     const { devices: shares } = useDevices(readShares);
-    const health = useHealth(devices);
+    const { health, noSmartctl } = useHealth(devices);
     const failing = (devices ?? []).filter(d => health.get(d.name) === false).map(d => d.name);
 
     useEffect(() => {
@@ -204,5 +212,5 @@ export const StorageApp = () => {
             </Page>
         );
     }
-    return <StoragePage devices={[...devices, ...shares ?? []]} health={health} failing={failing} problem={problem} />;
+    return <StoragePage devices={[...devices, ...shares ?? []]} health={health} noSmartctl={noSmartctl} failing={failing} problem={problem} />;
 };

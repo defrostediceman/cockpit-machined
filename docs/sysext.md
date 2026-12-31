@@ -37,6 +37,18 @@ one off, the page goes away. To get it back:
 sudo rmdir /etc/extensions/cockpit-image && sudo systemd-sysext refresh
 ```
 
+## Hosts that cannot merge extensions
+
+The kernel stacks two overlays at most. With the composefs backend of bootc the
+image is the first one, and a transient directory is the second. The page says
+when that leaves no room for extensions:
+
+| Host | System extensions | Configuration extensions |
+| --- | --- | --- |
+| `root.transient` | no | yes |
+| `etc.transient` | yes | no |
+| after `bootc usr-overlay`, until the next reboot | no | yes |
+
 ## Changed files in /etc
 
 A host can keep its own changes to `/etc` while configuration extensions are

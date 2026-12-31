@@ -35,6 +35,7 @@ import {
     refreshExtensions, removeCommand, turnOffCommand, turnOnCommand, updateComponent, versionOf,
 } from '../machinedApi/extensions';
 import { type EtcLayers, type Shipped, type ShippedFile, hiddenCount, readLayers, readShipped } from '../machinedApi/extensionfiles';
+import { takesExtensions } from '../machinedApi/imagefs';
 import { Files } from './files';
 
 const _ = cockpit.gettext;
@@ -46,6 +47,8 @@ superuser.reload_page_on_change();
 interface Known {
     store: ExtensionStore;
     components: Component[];
+    /* Where this host cannot have extensions merged */
+    blocked: Extension["class"][];
     /* How /etc is put together, and what is in use of each configuration extension */
     layers: EtcLayers | null;
     shipped: Shipped;
@@ -62,6 +65,13 @@ async function readEtc(extensions: Extension[]): Promise<{ layers: EtcLayers | n
     }
 }
 
+const DIRECTORY = { sysext: "/usr", confext: "/etc" };
+
+async function readBlocked(): Promise<Extension["class"][]> {
+    const mountinfo = await cockpit.spawn(["cat", "/proc/self/mountinfo"], { err: "message" });
+    return (["sysext", "confext"] as const).filter(c => !takesExtensions(mountinfo, DIRECTORY[c]));
+}
+
 function useExtensions() {
     const [known, setKnown] = useState<Known | null>(null);
     const [problem, setProblem] = useState<string | null>(null);
@@ -71,10 +81,10 @@ function useExtensions() {
         const turn = ++latest.current;
         try {
             const store = await readExtensions();
-            const [components, etc] = await Promise.all([readComponents(store.extensions), readEtc(store.extensions)]);
+            const [components, etc, blocked] = await Promise.all([readComponents(store.extensions), readEtc(store.extensions), readBlocked()]);
             // only the newest look counts, however long the others take
             if (turn == latest.current) {
-                setKnown({ store, components, ...etc });
+                setKnown({ store, components, blocked, ...etc });
                 setProblem(null);
             }
         } catch (ex) {
@@ -178,14 +188,15 @@ const Commands = ({ extension, component }: { extension: Extension, component?: 
 type Updates = Record<string, { version: string | null } | { error: string }>;
 
 const ExtensionsPage = ({ known, problem, refresh }: { known: Known, problem: string | null, refresh: () => Promise<void> }) => {
-    const { store, components, layers, shipped } = known;
+    const { store, components, blocked, layers, shipped } = known;
     const [busy, setBusy] = useState<string | null>(null);
     const [failure, setFailure] = useState<{ title: string, detail: string } | null>(null);
     const [updates, setUpdates] = useState<Updates>({});
     const [reload, setReload] = useState(false);
     const [done, setDone] = useState<string | null>(null);
 
-    const pending = store.extensions.filter(e => isPending(e, store));
+    const changed = store.extensions.filter(e => isPending(e, store));
+    const pending = changed.filter(e => !blocked.includes(e.class));
     const changeable = !!superuser.allowed && !busy;
 
     async function run(what: string, title: string, action: () => Promise<void>) {
@@ -303,6 +314,13 @@ const ExtensionsPage = ({ known, problem, refresh }: { known: Known, problem: st
                                actionLinks={<AlertActionLink onClick={() => window.location.reload()}>{_("Reload")}</AlertActionLink>}>
                             {_("Reload to show the new version.")}
                         </Alert>}
+                    {blocked.filter(c => changed.some(e => e.class == c)).map(c => (
+                        <Alert key={c} isInline variant="warning" id={`extensions-blocked-${c}`}
+                               title={c == "sysext"
+                                   ? _("System extensions cannot be merged on this host")
+                                   : _("Configuration extensions cannot be merged on this host")}>
+                            {cockpit.format(_("$0 is transient, and the kernel does not support another overlay on top of it."), DIRECTORY[c])}
+                        </Alert>))}
                     {pending.length > 0 && !busy &&
                         <Alert isInline variant="warning" id="extensions-pending" title={_("Changed extensions are not merged yet")}
                                actionLinks={

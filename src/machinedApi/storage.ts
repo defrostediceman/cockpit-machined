@@ -66,10 +66,12 @@ export const deviceKind = ({ type, model, rota, rm, tran }: Device): string =>
             : !model || rota === undefined ? "disk" : rota ? "hdd" : "ssd";
 
 /* Whether each disk passes its own SMART test, by name.  One that sleeps is not woken up for this, and a virtual
- * one has no such test: both are left out, as all are without administrative access or without smartctl. */
-export async function readHealth(disks: string[]): Promise<Map<string, boolean>> {
-    const each = 'for disk; do timeout 10 smartctl --nocheck=standby,0 --health --json=c "/dev/$disk"; echo; done';
+ * one has no such test: both are left out, as all are without administrative access.  Null without smartctl. */
+export async function readHealth(disks: string[]): Promise<Map<string, boolean> | null> {
+    const each = 'command -v smartctl >/dev/null || { echo missing; exit; }; for disk; do timeout 10 smartctl --nocheck=standby,0 --health --json=c "/dev/$disk"; echo; done';
     const answers = await cockpit.spawn(["sh", "-c", each, "sh", ...disks], { superuser: "try", err: "ignore" });
+    if (answers == "missing\n")
+        return null;
     return new Map(answers.split("\n").filter(Boolean)
             .map(line => JSON.parse(line))
             .filter(answer => answer.smart_status)

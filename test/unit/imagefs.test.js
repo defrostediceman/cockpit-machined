@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { beforeEach, describe, test } from 'node:test';
 
-import { LOOK, describeFileSystems, parseMounts, readFileSystems, withUsrOverlay } from '../../src/machinedApi/imagefs.ts';
+import { LOOK, describeFileSystems, parseMounts, readFileSystems, takesExtensions, withUsrOverlay } from '../../src/machinedApi/imagefs.ts';
 
 const stub = globalThis.cockpitStub;
 beforeEach(() => stub.reset());
@@ -53,6 +53,20 @@ describe("the directories", () => {
     });
 
     test("escaped names", () => assert.equal(parseMounts(mount("/a\\040b", "ext4", "x"))[0].target, "/a b"));
+});
+
+// as systemd-sysext and systemd-confext did on such hosts, with bootc 1.17.1 and Linux 7.3.10
+test("where extensions can be merged", () => {
+    const takes = mounts => ["/usr", "/etc"].filter(d => takesExtensions(mounts.join("\n"), d));
+    const [root, etc, variable] = COMPOSEFS;
+    assert.deepEqual(takes(COMPOSEFS), ["/usr", "/etc"]);
+    assert.deepEqual(takes([...COMPOSEFS, mount("/usr", "overlay", "sysext", "ro"), mount("/etc", "overlay", "confext", "ro")]), ["/usr", "/etc"]);
+    assert.deepEqual(takes([mount("/", "overlay", "transient:composefs=08"), etc, variable]), ["/etc"]);
+    assert.deepEqual(takes([root, mount("/etc", "overlay", "transient"), variable]), ["/usr"]);
+    // after "bootc usr-overlay"
+    assert.deepEqual(takes([...COMPOSEFS, mount("/usr", "overlay", "transient")]), ["/etc"]);
+    // "ostree admin unlock" has the files of the checkout below its overlay, and not composefs
+    assert.deepEqual(takes([...COMPOSEFS, mount("/usr", "overlay", "overlay", "rw,lowerdir=usr,upperdir=/proc/self/fd/12/upper")]), ["/usr", "/etc"]);
 });
 
 test("bootc says for how long /usr can be written to", () => {
