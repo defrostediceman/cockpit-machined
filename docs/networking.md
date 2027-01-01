@@ -10,8 +10,9 @@ or NetworkManager sets it up, or both, each for interfaces of its own.
 - Shows the routes that each interface has now, in every table, and the
   rules of policy routing besides the three that every host has. Neither
   can be changed there.
-- Changes addresses, routes, DNS servers and MTU of an interface, with
-  whichever manages it.
+- Changes addresses, gateways, routes, DNS servers and MTU of an interface,
+  with whichever manages it. "Gateway" takes an IPv4 address, an IPv6
+  address, or both.
 - Adds, changes and deletes bridges, bonds and VLANs, with either of the two.
 - Without systemd-networkd, reads the interfaces from the kernel, so a host
   with NetworkManager alone, such as a desktop, is listed as well.

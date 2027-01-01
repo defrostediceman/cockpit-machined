@@ -626,15 +626,20 @@ export async function saveFile(path: string, content: string | null, removed: st
  */
 export const relativePath = (path: string) => path.replace(/^.*\/systemd\/network\//, "");
 
-/* Where the default route of an interface goes now, or "" */
-export async function currentGateway(name: string): Promise<string> {
-    try {
-        const routes = JSON.parse(await cockpit.spawn(["ip", "-j", "route", "show", "default", "dev", name], { err: "ignore" }));
-        return routes[0]?.gateway ?? "";
-    } catch (ex) {
-        logDebug("no default route for", name, ex);
-        return "";
-    }
+/* Where the default routes of an interface go now, for IPv4 and IPv6.  One
+ * that a router announced is announced again.
+ */
+export async function currentGateways(name: string): Promise<string[]> {
+    const gateways = await Promise.all(["-4", "-6"].map(async family => {
+        try {
+            const routes: { gateway?: string, protocol?: string }[] = JSON.parse(await cockpit.spawn(["ip", "-j", family, "route", "show", "default", "dev", name], { err: "ignore" }));
+            return routes.find(r => r.protocol != "ra")?.gateway ?? "";
+        } catch (ex) {
+            logDebug("no default route for", name, family, ex);
+            return "";
+        }
+    }));
+    return gateways.filter(Boolean);
 }
 
 /* The files below some directories whose names match a pattern.  A
@@ -818,7 +823,8 @@ export interface LinkSettings {
     dhcp: Dhcp;
     /* As "address/prefix" */
     addresses: string[];
-    gateway: string;
+    /* For IPv4 and IPv6.  NetworkManager only has one for each. */
+    gateways: string[];
     dns: string[];
     mtu: string;
     /* Hand out addresses to others, and let them out through this host */
@@ -847,7 +853,7 @@ export type NewLink =
 export const BOND_MODES = ["active-backup", "802.3ad", "balance-rr", "balance-xor", "broadcast", "balance-tlb", "balance-alb"];
 
 export const defaultLinkSettings = (): LinkSettings => ({
-    method: "manual", dhcp: "ipv4", addresses: [], gateway: "", dns: [], mtu: "", dhcpServer: false, nat: false, ports: [], vlans: null, vlanLines: UNTAGGED, routes: []
+    method: "manual", dhcp: "ipv4", addresses: [], gateways: [], dns: [], mtu: "", dhcpServer: false, nat: false, ports: [], vlans: null, vlanLines: UNTAGGED, routes: []
 });
 
 /* The lines of a file that set something.  "index" counts the sections,
@@ -1043,7 +1049,7 @@ export function parseLinkSettings(network: string, port: string): LinkSettings {
         method: dhcp ? "dhcp" : addresses.length > 0 ? "manual" : "none",
         dhcp: dhcp ?? "ipv4",
         addresses,
-        gateway: one("Network", "Gateway") ?? "",
+        gateways: iniValues(network, "Network", "Gateway"),
         dns: iniValues(network, "Network", "DNS").flatMap(v => v.split(/\s+/)),
         mtu: one("Link", "MTUBytes") ?? "",
         dhcpServer: isYes(one("Network", "DHCPServer")),
@@ -1058,7 +1064,7 @@ export function parseLinkSettings(network: string, port: string): LinkSettings {
  * does not configure so far.  Only an address that was put there to stay
  * becomes one of the file; what came with a lease is asked for again.
  */
-export function settingsFromState(link: Link, gateway: string): LinkSettings {
+export function settingsFromState(link: Link, gateways: string[]): LinkSettings {
     const addresses = link.addresses.filter(a => a.scope != "link" && a.scope != "host");
     const fixed = addresses.filter(a => a.permanent);
     const leased4 = addresses.some(a => !a.permanent && !a.address.includes(":"));
@@ -1070,7 +1076,7 @@ export function settingsFromState(link: Link, gateway: string): LinkSettings {
         dhcp: leased4 && leased6 ? "yes" : leased6 ? "ipv6" : "ipv4",
         addresses: fixed.map(a => `${a.address}/${a.prefix}`),
         // taking over an interface must not cost it its default route
-        gateway: method == "manual" ? gateway : "",
+        gateways: gateways.filter(g => fixed.some(a => isV6(a.address) == isV6(g))),
     };
 }
 
@@ -1137,8 +1143,7 @@ export function formatNetwork(name: string, settings: LinkSettings, kind: string
         lines.push("DHCP=" + settings.dhcp);
     } else if (settings.method == "manual") {
         lines.push(...settings.addresses.map(a => "Address=" + a));
-        if (settings.gateway)
-            lines.push("Gateway=" + settings.gateway);
+        lines.push(...settings.gateways.map(g => "Gateway=" + g));
     } else {
         // no addresses means none: also not the ones that IPv6 makes up by
         // itself or gets from a router
@@ -1326,6 +1331,7 @@ function ipv6(value: string): boolean {
 }
 
 export const validAddress = (value: string) => ipv4(value) || ipv6(value);
+export const isV6 = (address: string) => address.includes(":");
 
 export function validPrefixedAddress(value: string): boolean {
     const [address, prefix, ...rest] = value.split("/");
@@ -1402,8 +1408,8 @@ export function settingsErrors(settings: LinkSettings): Record<string, string> {
     if (settings.method == "manual") {
         if (settings.addresses.length == 0 || !settings.addresses.every(validPrefixedAddress))
             errors.addresses = _("Enter addresses with a prefix length, such as 10.0.20.1/24.");
-        if (settings.gateway && !validAddress(settings.gateway))
-            errors.gateway = _("Enter an IP address.");
+        if (!settings.gateways.every(validAddress))
+            errors.gateway = _("Enter IP addresses, separated by commas.");
     }
     if (settings.method != "none") {
         if (!settings.dns.every(validAddress))
@@ -1463,7 +1469,7 @@ export function readLinkForm(
         method: form.method,
         dhcp: form.dhcp,
         addresses: words(form.addresses),
-        gateway: form.gateway.trim(),
+        gateways: words(form.gateway),
         dns: words(form.dns),
         mtu: form.mtu.trim(),
         dhcpServer: form.dhcpServer,
@@ -1535,7 +1541,7 @@ export async function readLinkSettings(link: Link): Promise<FoundSettings> {
     if (other)
         return found(other, "", "permanent", link.networkFile, false);
     return {
-        settings: { ...settingsFromState(link, await currentGateway(link.name)), vlans },
+        settings: { ...settingsFromState(link, await currentGateways(link.name)), vlans },
         persistence: "permanent",
         file: "",
         ours: false,
@@ -1717,8 +1723,8 @@ const sameRoute = (a: Route, b: Route) => formatRouteList([a]) == formatRouteLis
  * itself, or nothing: then the interface needs a file of its own.
  */
 export function routesToAdd(before: LinkSettings, after: LinkSettings, found: FoundRoutes): Route[] | null {
-    const rest = ({ method, dhcp, addresses, gateway, dns, mtu, dhcpServer, nat, ports, vlans }: LinkSettings) =>
-        JSON.stringify([method, dhcp, addresses, gateway, dns, mtu, dhcpServer, nat, ports, vlans]);
+    const rest = ({ method, dhcp, addresses, gateways, dns, mtu, dhcpServer, nat, ports, vlans }: LinkSettings) =>
+        JSON.stringify([method, dhcp, addresses, gateways, dns, mtu, dhcpServer, nat, ports, vlans]);
     if (found.shared || rest(before) != rest(after) || !found.fixed.every(r => after.routes.some(a => sameRoute(a, r))))
         return null;
     const added = after.routes.filter(r => !found.fixed.some(f => sameRoute(f, r)));

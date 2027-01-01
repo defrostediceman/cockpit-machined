@@ -71,7 +71,7 @@ describe("the settings of a connection", () => {
         assert.equal(found.ipv6, "auto");
         assert.equal(found.settings.method, "manual");
         assert.deepEqual(found.settings.addresses, ["192.0.2.5/24"]);
-        assert.equal(found.settings.gateway, "192.0.2.254");
+        assert.deepEqual(found.settings.gateways, ["192.0.2.254"]);
         assert.deepEqual(found.settings.dns, ["1.1.1.1", "2606:4700:4700::1111"]);
         assert.equal(found.settings.mtu, "1400");
         assert.deepEqual(found.settings.routes, [
@@ -98,7 +98,7 @@ describe("the settings of a connection", () => {
         });
     });
 
-    test("the gateway for IPv6 stays next to the one for IPv4", () => {
+    test("a gateway for IPv4 and one for IPv6", () => {
         const found = settingsFromNm(connection({
             ipv4: { method: "manual", "address-data": [address("192.0.2.5", 24)], gateway: "192.0.2.1" },
             ipv6: { method: "manual", "address-data": [address("2001:db8::5", 64)], gateway: "2001:db8::1" },
@@ -108,9 +108,16 @@ describe("the settings of a connection", () => {
             return [written["ipv4.gateway"], written["ipv6.gateway"]];
         };
         assert.deepEqual(gateways({}), ["192.0.2.1", "2001:db8::1"]);
-        assert.deepEqual(gateways({ gateway: "192.0.2.9" }), ["192.0.2.9", "2001:db8::1"]);
-        assert.deepEqual(gateways({ gateway: "2001:db8::9" }), ["", "2001:db8::9"]);
+        assert.deepEqual(gateways({ gateways: ["2001:db8::9", "192.0.2.9"] }), ["192.0.2.9", "2001:db8::9"]);
+        assert.deepEqual(gateways({ gateways: ["2001:db8::9"] }), ["", "2001:db8::9"]);
         assert.deepEqual(gateways({ addresses: ["192.0.2.5/24"] }), ["192.0.2.1", ""]);
+
+        // fixed addresses next to what a router announces are not for the dialog, and saving says so
+        const mixed = settingsFromNm(connection({
+            ipv4: { method: "manual", "address-data": [address("192.0.2.5", 24)], gateway: "192.0.2.1" },
+            ipv6: { method: "auto", "address-data": [address("2001:db8::5", 64)], gateway: "2001:db8::1" },
+        }));
+        assert.deepEqual([mixed.settings.gateways, mixed.lost], [["192.0.2.1"], ["address 2001:db8::5/64"]]);
     });
 
     test("DHCP, and DNS servers as text in newer versions", () => {
@@ -146,10 +153,10 @@ describe("the settings of a connection", () => {
 });
 
 describe("what nmcli is asked to change", () => {
-    const base = { method: "manual", dhcp: "ipv4", addresses: [], gateway: "", dns: [], mtu: "", dhcpServer: false, nat: false, ports: [], routes: [] };
+    const base = { method: "manual", dhcp: "ipv4", addresses: [], gateways: [], dns: [], mtu: "", dhcpServer: false, nat: false, ports: [], routes: [] };
 
     test("the methods", () => {
-        const manual6 = props(nmcliProperties({ ...base, addresses: ["fd00::5/64"], gateway: "fd00::1" }, { ipv4: "auto", ipv6: "auto" }, "bridge"));
+        const manual6 = props(nmcliProperties({ ...base, addresses: ["fd00::5/64"], gateways: ["fd00::1"] }, { ipv4: "auto", ipv6: "auto" }, "bridge"));
         // IPv4 stays as it was when only IPv6 addresses are given
         assert.equal(manual6["ipv4.method"], "auto");
         assert.equal(manual6["ipv6.method"], "manual");
@@ -458,6 +465,9 @@ describe("bridges, bonds and VLANs", () => {
         test("the ports of a bridge change", async () => {
             addDevice("eth1", null);
             await addNmLink("br0", settings, "permanent", { kind: "bridge" });
+            const without = { ...settings, method: "manual", addresses: ["192.0.2.5/24"], gateways: ["2001:db8::1"] };
+            await assert.rejects(saveNmLink(current("br0"), without, "permanent"), /gateway 2001:db8::1 needs/);
+            await assert.rejects(saveNmLink(current("br0"), { ...without, gateways: ["192.0.2.1", "192.0.2.2"] }, "permanent"), /one gateway for IPv4/);
             await assert.rejects(saveNmLink(current("br0"), { ...settings, ports: ["eth1"] }, "transient"), /only be removed permanently/);
             stub.spawns = [];
             await saveNmLink(current("br0"), { ...settings, ports: ["eth1"] }, "permanent");
