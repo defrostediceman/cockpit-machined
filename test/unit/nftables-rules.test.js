@@ -360,4 +360,12 @@ describe("the table for nft itself", () => {
             }
         }
     });
+
+    test("ports of a set that overlap are merged, and the others stay as they are", { skip }, () => {
+        const elements = ["https", "90-95/tcp", "80/tcp", "84-91/tcp", "80-85/tcp", "22/tcp", "443/udp"];
+        const text = formatTable({ sets: [{ name: "web", type: "ports", elements }], chains: [] }, TABLE);
+        assert.match(text, /elements = \{ tcp \. 443, tcp \. 80-95, tcp \. 22, udp \. 443 \}/);
+        const { status, stderr } = inNamespace(["nft", "-c", "-f", "-"], text);
+        assert.equal(status, 0, stderr);
+    });
 });

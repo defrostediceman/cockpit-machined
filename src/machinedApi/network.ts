@@ -856,10 +856,12 @@ export const defaultLinkSettings = (): LinkSettings => ({
 interface Entry { section: string, index: number, key: string, value: string }
 
 function iniEntries(text: string): Entry[] {
+    // a "\" at the end of a line continues it, past comments
+    const joined = text.replace(/^[ \t]*[#;].*\n?/gm, "").replace(/\\\n/g, " ");
     const entries: Entry[] = [];
     let section = "";
     let index = 0;
-    for (const raw of text.split("\n")) {
+    for (const raw of joined.split("\n")) {
         const line = raw.trim();
         const header = line.match(/^\[(.+)\]$/);
         const setting = line.match(/^([A-Za-z0-9]+)\s*=\s*(.*)$/);
