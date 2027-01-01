@@ -22,8 +22,10 @@ that you trust.
 | Virtual machines | Images in `/var/lib/machines`, disks in `/var/lib/cockpit-machined`, unit drop-ins and the units for backups in `/etc/systemd/system` |
 | Backups | What a backup of a container has, at the paths that it had, and never over a file that is there |
 | Containers | Images in `/var/lib/machines`, settings in `/etc/systemd/nspawn`, unit drop-ins |
-| Networking | systemd-networkd files in `/etc/systemd/network` and `/run/systemd/network` |
+| Networking | systemd-networkd files in `/etc/systemd/network` and `/run/systemd/network`, or connections of NetworkManager |
 | Firewall | `/etc/nftables/cockpit-nftables.nft`, and enables its unit |
+| Extensions | Merges the extensions, and updates their images with `systemd-sysupdate` |
+| System image | Reboots the host, and can start an update that `bootc` has downloaded |
 
 The pages grant nothing new. Anyone who can do this in Cockpit can do it in
 a terminal. Without administrative access the pages are read-only.

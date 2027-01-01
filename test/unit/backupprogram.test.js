@@ -152,6 +152,8 @@ describe("the program for backups", () => {
             assert.doesNotMatch(stderr, /^(panic|fatal error):/m, stderr);
             resolve({ status, answer: stdout ? JSON.parse(stdout) : null });
         });
+        // it may refuse and exit before it reads this
+        child.stdin.on("error", () => {});
         child.stdin.end(input);
     });
     const setup = (more = {}) => run("setup", { input: JSON.stringify({ ...SETTINGS, ...more }) });

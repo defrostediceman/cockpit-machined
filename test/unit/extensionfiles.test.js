@@ -186,7 +186,7 @@ describe("where files are from", () => {
 test("the command that brings a file of the extension back", () => {
     const layers = { order: ["site"], local: LOCAL, writable: true, kept: true };
     const refresh = "sudo systemd-confext refresh --always-refresh=yes";
-    assert.equal(restoreCommand(layers, { path: "etc/app/a", state: "changed", by: null }), `sudo mv ${LOCAL}/app/a /root/ && ${refresh}`);
+    assert.equal(restoreCommand(layers, { path: "etc/app/a", state: "changed", by: null }), `sudo mv --backup=numbered ${LOCAL}/app/a /root/ && ${refresh}`);
     // it was deleted with its directory
     assert.equal(restoreCommand(layers, { path: "etc/app/my file", state: "deleted", by: "etc/my app" }), `sudo rm '${LOCAL}/my app' && ${refresh}`);
 });

@@ -141,7 +141,10 @@ const ARCHITECTURES: Record<string, string> = {
     x86_64: "x86-64", i686: "x86", i386: "x86", aarch64: "arm64", armv7l: "arm", ppc64le: "ppc64-le",
 };
 
-const nameOf = (path: string) => path.replace(/^.*\//, "").replace(/(\.raw)?(\.v)?$/, "");
+/* The name that systemd gives an extension: NAME, NAME.sysext, NAME.raw and NAME.sysext.raw are all NAME */
+const nameOf = (path: string, extensionClass: ExtensionClass) =>
+    path.replace(/^.*\//, "").replace(/(\.raw)?(\.v)?$/, "")
+            .replace(new RegExp(`\\.${extensionClass}$`), "");
 const dirOf = (path: string) => path.replace(/\/[^/]*$/, "");
 
 interface Status { names: string[], since: number | null }
@@ -174,7 +177,7 @@ export function parseListing(text: string): ExtensionStore {
     for (let i = 0; i + 6 <= fields.length; i += 6) {
         const [cls, path, target, kind, size, changed] = fields.slice(i, i + 6);
         const extensionClass = cls as ExtensionClass;
-        const name = nameOf(path);
+        const name = nameOf(path, extensionClass);
         const key = `${cls}/${name}`;
         if (found.has(key))
             continue;

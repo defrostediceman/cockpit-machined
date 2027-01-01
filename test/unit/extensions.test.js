@@ -63,6 +63,17 @@ describe("what is there", () => {
         assert.equal(host.architecture, "x86-64");
     });
 
+    test("the class at the end of a file name is not part of the name", () => {
+        const { extensions } = parseListing(listing([
+            entry("sysext", "/var/lib/extensions/tools.sysext.raw"),
+            entry("sysext", "/var/lib/extensions/debug.sysext", "directory"),
+            entry("sysext", "/var/lib/extensions/new.sysext.raw.v"),
+            entry("sysext", "/var/lib/extensions/other.confext.raw"),
+        ], { sysext: status("tools", "debug", "new", "other.confext") }));
+        assert.deepEqual(extensions.map(e => [e.name, e.merged, e.path !== null]), [
+            ["debug", true, true], ["new", true, true], ["other.confext", true, true], ["tools", true, true]]);
+    });
+
     test("an empty directory that comes first is a mask, and one that comes later is not", () => {
         const { extensions } = parseListing(listing([
             entry("sysext", "/etc/extensions/tools", "empty"),

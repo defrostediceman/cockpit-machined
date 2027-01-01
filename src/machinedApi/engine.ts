@@ -1654,8 +1654,6 @@ export async function vmConfigure(name: string, config: VmConfig, fresh: boolean
  */
 const vmDiskDir = (name: string) => `/var/lib/cockpit-machined/disks/${name}`;
 
-export const vmOwnsDisk = (name: string, disk: ExtraDisk) => disk.path.startsWith(vmDiskDir(name) + "/");
-
 /* Is this a file right in the directory of the disks of a VM? */
 function isVmDiskFile(name: string, path: string): boolean {
     const dir = vmDiskDir(name) + "/";
@@ -1663,6 +1661,8 @@ function isVmDiskFile(name: string, path: string): boolean {
     return path.startsWith(dir) && file != "" && file != "." && file != ".." && !file.includes("/") &&
         !hasControlCharacters(path);
 }
+
+export const vmOwnsDisk = (name: string, disk: ExtraDisk) => isVmDiskFile(name, disk.path);
 
 /* Where units are configured, to find out who else uses a disk */
 const UNIT_DIRS = ["/etc/systemd/system", "/run/systemd/system"];

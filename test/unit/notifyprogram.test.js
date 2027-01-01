@@ -39,6 +39,8 @@ describe("the program for notifications", () => {
             assert.doesNotMatch(stdout, /s3cret|t0ken|p1ng/);
             resolve({ status, answer: stdout ? JSON.parse(stdout) : null });
         });
+        // it may refuse and exit before it reads this
+        child.stdin.on("error", () => {});
         child.stdin.end(input);
     });
     const setup = (more = {}) => run("setup", { input: JSON.stringify({ address: address + "/s3cret", token: "", good: "", ...more }) });
