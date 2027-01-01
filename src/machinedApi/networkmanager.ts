@@ -238,6 +238,8 @@ export interface NmFound {
     /* The methods as they are, for what the dialog does not change */
     ipv4: string;
     ipv6: string;
+    /* The gateway for IPv6 next to one for IPv4, as the dialog only has a field for one */
+    gateway6?: string;
     /* What the dialog cannot show and saving would drop */
     lost: string[];
     /* Why the dialog cannot change this connection at all, or "" */
@@ -252,6 +254,8 @@ export function settingsFromNm(settings: NmSettings): NmFound {
     const addresses = (family: string) => entries(settings, family, "address-data").map(a => `${a.address?.v}/${a.prefix?.v}`);
     const v4 = addresses("ipv4");
     const v6 = addresses("ipv6");
+    const gateway4 = text(settings, "ipv4", "gateway");
+    const gateway6 = text(settings, "ipv6", "gateway");
 
     let method: LinkSettings["method"] = "none";
     if (ipv4 == "manual" || ipv6 == "manual")
@@ -293,13 +297,14 @@ export function settingsFromNm(settings: NmSettings): NmFound {
             method,
             dhcp,
             addresses: method == "manual" ? [...ipv4 == "manual" ? v4 : [], ...ipv6 == "manual" ? v6 : []] : [],
-            gateway: method == "manual" ? (text(settings, "ipv4", "gateway") || text(settings, "ipv6", "gateway")) : "",
+            gateway: method == "manual" ? (gateway4 || gateway6) : "",
             dns: [...dns4, ...dns6],
             mtu: typeof mtu == "number" && mtu > 0 ? String(mtu) : "",
             routes: [...entries(settings, "ipv4", "route-data"), ...entries(settings, "ipv6", "route-data")].map(routeFromNm),
         },
         ipv4,
         ipv6,
+        gateway6: gateway4 ? gateway6 : "",
         lost,
         unsupported,
     };
@@ -310,7 +315,7 @@ const isV6 = (address: string) => address.includes(":");
 /* The properties for "nmcli connection modify", in pairs.  "found" is what
  * the connection has now: the methods that the dialog does not change stay.
  */
-export function nmcliProperties(settings: LinkSettings, found: Pick<NmFound, "ipv4" | "ipv6">, type: string): string[] {
+export function nmcliProperties(settings: LinkSettings, found: Pick<NmFound, "ipv4" | "ipv6" | "gateway6">, type: string): string[] {
     const v4 = settings.addresses.filter(a => !isV6(a));
     const v6 = settings.addresses.filter(isV6);
     const dyn6 = found.ipv6 == "auto" || found.ipv6 == "dhcp";
@@ -347,7 +352,7 @@ export function nmcliProperties(settings: LinkSettings, found: Pick<NmFound, "ip
             : routes.filter(r => !isV6(r.destination)).map(routeToNm)
                     .join(", "),
         "ipv6.addresses", ipv6 == "manual" ? v6.join(", ") : "",
-        "ipv6.gateway", ipv6 == "manual" && gateway && isV6(gateway) ? gateway : "",
+        "ipv6.gateway", ipv6 != "manual" ? "" : isV6(gateway) ? gateway : found.gateway6 ?? "",
         "ipv6.method", ipv6,
         "ipv6.dns", ["disabled", "ignore"].includes(ipv6) ? "" : dns.filter(isV6).join(","),
         "ipv6.routes", ["disabled", "ignore"].includes(ipv6)

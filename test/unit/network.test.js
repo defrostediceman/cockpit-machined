@@ -323,6 +323,9 @@ Destination = 10.2.0.0/16
         assert.deepEqual(iniValues(text, "Network", "Address"), ["10.0.0.5/24", "10.0.0.6/24"]);
         // nothing as the value forgets what came before, as for systemd
         assert.deepEqual(iniValues("[Network]\nDNS=1.1.1.1\nDNS=\nDNS=9.9.9.9\n", "Network", "DNS"), ["9.9.9.9"]);
+        // a line can go on in the next one, with comments in between
+        assert.deepEqual(parseLinkSettings("[Network]\nDNS=192.0.2.53 \\\n# the second \\\n  192.0.2.54\nGateway=192.0.2.1\n", ""),
+                         settings({ method: "none", dns: ["192.0.2.53", "192.0.2.54"], gateway: "192.0.2.1" }));
         assert.deepEqual(parseRoutes("[Route]\nGateway=10.0.0.2\n\n[Network]\nDestination=10.0.0.0/8\n"), []);
     });
 

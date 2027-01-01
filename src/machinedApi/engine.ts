@@ -2254,16 +2254,11 @@ function findNeighbors(
 }
 
 /* Does systemd-networkd run?  Nothing else sets up the interface that a VM
- * gets on the host, and gives the VM an address.
+ * or a container gets on the host, and gives the guest an address.
  */
-export async function networkdActive(): Promise<boolean> {
-    try {
-        await cockpit.spawn(["systemctl", "is-active", "--quiet", "systemd-networkd.service"], { err: "ignore" });
-        return true;
-    } catch {
-        return false;
-    }
-}
+export const networkdActive = (): Promise<boolean> =>
+    cockpit.spawn(["systemctl", "is-active", "--quiet", "systemd-networkd.service"], { err: "ignore" })
+            .then(() => true, () => false);
 
 /* What to warn about before an image is downloaded, if anything.  The
  * checksum is in a file next to the image: over https that is as good as

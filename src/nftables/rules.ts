@@ -384,12 +384,28 @@ export function countsOf(chain: Chain, counters: Count[]): Count[] {
             .reduce((sum, c) => ({ packets: sum.packets + c.packets, bytes: sum.bytes + c.bytes }), { packets: 0, bytes: 0 }));
 }
 
+/* Ports in a set with their protocol must not overlap, and nft does not
+ * merge them.  Others stay in the order that they have: a file that is not as
+ * it would be written counts as changed by hand. */
+function mergePorts(ports: string[]): string[] {
+    const merged: [number, number][] = [];
+    for (const port of ports) {
+        let [first, last = first] = port.split("-").map(Number);
+        for (let i; (i = merged.findIndex(([from, to]) => from <= last && first <= to)) >= 0;) {
+            const [[from, to]] = merged.splice(i, 1);
+            [first, last] = [Math.min(first, from), Math.max(last, to)];
+        }
+        merged.push([first, last]);
+    }
+    return merged.map(([first, last]) => first == last ? String(first) : `${first}-${last}`);
+}
+
 function formatSet({ name, type, elements }: NamedSet): string[] {
     const block = (as: string, key: string, items: string[]) => [
         `\tset ${as} {`,
         `\t\ttype ${key}`,
         "\t\tflags interval",
-        // networks in each other and ports in a range are fine
+        // networks in each other are fine
         "\t\tauto-merge",
         ...(items.length > 0 ? [`\t\telements = { ${items.join(", ")} }`] : []),
         "\t}",
@@ -400,7 +416,7 @@ function formatSet({ name, type, elements }: NamedSet): string[] {
         return block(name, "ifname", all.filter(i => !all.some(o => o != i && matches(o, i))).map(quoted));
     if (type == "ports") {
         const { tcp, udp } = resolveServices(all);
-        return block(name, "inet_proto . inet_service", [...tcp.map(p => "tcp . " + p), ...udp.map(p => "udp . " + p)])
+        return block(name, "inet_proto . inet_service", [...mergePorts(tcp).map(p => "tcp . " + p), ...mergePorts(udp).map(p => "udp . " + p)])
                 .filter(line => line != "\t\tauto-merge");
     }
     return [

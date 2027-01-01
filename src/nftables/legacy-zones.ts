@@ -8,7 +8,7 @@
 
 import cockpit from 'cockpit';
 
-import { type Verdict, PROTOCOLS, SERVICES, TABLE, matches, MODEL_MARK, validAllowed, validInterface, validNetwork } from './names';
+import { type Verdict, PROTOCOLS, SERVICES, TABLE, MODEL_MARK, validAllowed, validInterface, validNetwork } from './names';
 
 const _ = cockpit.gettext;
 
@@ -101,12 +101,6 @@ export function patterns(zones: Zone[]): { pattern: string, zone: Zone }[] {
     return zones.filter(z => !isRest(z))
             .flatMap(zone => zone.interfaces.map(pattern => ({ pattern, zone })))
             .sort((a, b) => rank(b.pattern) - rank(a.pattern));
-}
-
-/* The zone that the rules put an interface in, as the kernel names it for a packet */
-export function zoneOf(firewall: Firewall, link: string): Zone | undefined {
-    return patterns(firewall.zones).find(e => matches(e.pattern, link))?.zone ??
-        (link != "lo" ? firewall.zones.find(isRest) : undefined);
 }
 
 /* The rules that let in what a zone allows */
