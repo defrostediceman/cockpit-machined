@@ -98,6 +98,21 @@ describe("the settings of a connection", () => {
         });
     });
 
+    test("the gateway for IPv6 stays next to the one for IPv4", () => {
+        const found = settingsFromNm(connection({
+            ipv4: { method: "manual", "address-data": [address("192.0.2.5", 24)], gateway: "192.0.2.1" },
+            ipv6: { method: "manual", "address-data": [address("2001:db8::5", 64)], gateway: "2001:db8::1" },
+        }));
+        const gateways = changes => {
+            const written = props(nmcliProperties({ ...found.settings, ...changes }, found, "802-3-ethernet"));
+            return [written["ipv4.gateway"], written["ipv6.gateway"]];
+        };
+        assert.deepEqual(gateways({}), ["192.0.2.1", "2001:db8::1"]);
+        assert.deepEqual(gateways({ gateway: "192.0.2.9" }), ["192.0.2.9", "2001:db8::1"]);
+        assert.deepEqual(gateways({ gateway: "2001:db8::9" }), ["", "2001:db8::9"]);
+        assert.deepEqual(gateways({ addresses: ["192.0.2.5/24"] }), ["192.0.2.1", ""]);
+    });
+
     test("DHCP, and DNS servers as text in newer versions", () => {
         const found = settingsFromNm(connection({
             ipv4: { method: "auto", "dns-data": ["9.9.9.9"], dns: [0x01010101] },

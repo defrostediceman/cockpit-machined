@@ -19,7 +19,7 @@ import type { Machine } from '../types';
 import { addressToVerify, errorName, logDebug } from '../helpers';
 import { call, machined } from './client';
 import { PREVIOUS, runContainerUpdate } from './containerupdates';
-import { helper, listBridges, machineStart, machineTerminate, setAutostart, validBridgeName as validBridge } from './engine';
+import { helper, listBridges, machineStart, machineTerminate, networkdActive, setAutostart, validBridgeName as validBridge } from './engine';
 import { forceStopUnit, stopUnit } from './guestunits';
 import { validAddress, validPrefixedAddress } from './network';
 
@@ -92,14 +92,7 @@ export interface ContainerSettings {
     extra: string[];
 }
 
-export { listBridges };
-
-/* The host's end of a private network gets its address, its DHCP server and
- * its NAT from systemd-networkd.  Without it a container is left to itself.
- */
-export const networkdActive = (): Promise<boolean> =>
-    cockpit.spawn(["systemctl", "is-active", "--quiet", "systemd-networkd.service"], { err: "ignore" })
-            .then(() => true, () => false);
+export { listBridges, networkdActive };
 
 export const defaultSettings = (): ContainerSettings => ({
     image: null,

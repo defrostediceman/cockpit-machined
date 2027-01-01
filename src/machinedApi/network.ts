@@ -1048,7 +1048,7 @@ export function parseLinkSettings(network: string, port: string): LinkSettings {
         mtu: one("Link", "MTUBytes") ?? "",
         dhcpServer: isYes(one("Network", "DHCPServer")),
         nat: isYes(one("Network", "IPMasquerade")),
-        ports: (iniValues(port, "Match", "Name").pop() ?? "").split(/\s+/).filter(Boolean),
+        ports: iniValues(port, "Match", "Name").flatMap(v => v.split(/\s+/)),
         ...parseVlans(network),
         routes: parseRoutes(network),
     };
