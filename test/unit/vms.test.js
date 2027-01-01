@@ -269,6 +269,21 @@ describe("configuring a VM", () => {
         assert.deepEqual(stub.replaced, {});
     });
 
+    test("a disk that is too large leaves no file that is in the way of the next try", async () => {
+        runScripts();
+        const size = 999999999999;
+        await assert.rejects(vmCreateDisk("web", size, "/var/lib/a.iso"), /truncate/);
+        assert.equal(exists("/var/lib/machines/web.raw"), false);
+        await assert.rejects(vmAddDisk("web", { size }), /truncate/);
+        assert.deepEqual(fs.readdirSync(tmp + "/var/lib/cockpit-machined/disks/web"), []);
+
+        await vmCreateDisk("web", 1, "/var/lib/a.iso");
+        assert.equal(fs.statSync(tmp + "/var/lib/machines/web.raw").size, 1024 * 1024);
+        // and one that is there is not touched
+        await assert.rejects(vmCreateDisk("web", 2, "/var/lib/a.iso"));
+        assert.equal(fs.statSync(tmp + "/var/lib/machines/web.raw").size, 1024 * 1024);
+    });
+
     test("a name that does not fit into a unit is refused", async () => {
         for (const name of ["my vm", "a%b", "x\ny", "../x", ""])
             await assert.rejects(vmConfigure(name, { cpus: 2 }), /cannot be configured here/);

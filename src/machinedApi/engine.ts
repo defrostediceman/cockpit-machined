@@ -1236,8 +1236,8 @@ export async function vmCreateDisk(name: string, size: number, iso: string): Pro
     const options: cockpit.SpawnOptions & { binary?: false } = { err: "message", superuser: "require" };
     checkName(name);
     await checkIso(iso);
-    // "set -C" makes this fail instead of overwriting an existing disk
-    await cockpit.spawn(["sh", "-ec", 'mkdir -p -m 700 /var/lib/machines; set -C; : > "$1"; truncate -s "$2" "$1"', "sh",
+    // "set -C" makes this fail instead of overwriting an existing disk.  One that is too large leaves no file behind.
+    await cockpit.spawn(["sh", "-ec", 'mkdir -p -m 700 "$(dirname "$1")"; set -C; : > "$1"; truncate -s "$2" "$1" || { rm "$1"; exit 1; }', "sh",
         `/var/lib/machines/${name}.raw`, size + "M"], options);
 }
 
@@ -1789,7 +1789,7 @@ export async function vmAddDisk(name: string, disk: { size: number } | { path: s
         const script = `
             mkdir -p -m 700 "$1"
             n=1; while [ -e "$1/disk$n.raw" ]; do n=$((n + 1)); done
-            truncate -s "$2" "$1/disk$n.raw"
+            truncate -s "$2" "$1/disk$n.raw" || { rm "$1/disk$n.raw"; exit 1; }
             echo "$1/disk$n.raw"`;
         const path = (await cockpit.spawn(["sh", "-ec", script, "sh", vmDiskDir(name), disk.size + "M"], options)).trim();
         try {
