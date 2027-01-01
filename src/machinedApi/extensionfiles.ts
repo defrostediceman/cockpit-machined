@@ -275,10 +275,11 @@ export const hiddenBy = (file: ShippedFile) => file.by ?? file.path;
  * its directory was made anew here, that one still hides the extension's.  An
  * overlay does not notice what is done to its directories, so everything is
  * merged again, which systemd leaves out when the extensions are the same.
+ * A file of that name in /root, such as from an earlier time, is kept as well.
  */
 export function restoreCommand(layers: EtcLayers, file: ShippedFile): string {
     const local = quoteForShell(`${layers.local}/${hiddenBy(file).replace(/^etc\//, "")}`);
-    return `sudo ${file.state == "deleted" ? `rm ${local}` : `mv ${local} /root/`} && sudo systemd-confext refresh --always-refresh=yes`;
+    return `sudo ${file.state == "deleted" ? `rm ${local}` : `mv --backup=numbered ${local} /root/`} && sudo systemd-confext refresh --always-refresh=yes`;
 }
 
 /* The number of files that this host has in place of those of an extension */
