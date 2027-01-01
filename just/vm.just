@@ -679,6 +679,7 @@ vm-check *args:
         soon "a route alone goes into a drop-in, and the file of the image stays in use" 'ip route show 10.127.0.0/16 | grep -q "via 172.31.230.254 .*metric 9" && networkctl status cmtest-im0 | grep -q 60-cmtest-img.network && ls /etc/systemd/network/60-cmtest-img.network.d/50-cockpit-routes.conf >/dev/null && ! ls /etc/systemd/network/50-cockpit-cmtest-im0.network 2>/dev/null'
         page tnetw.mjs replace
         soon "with another change it has a file of its own, with all routes, and no drop-in is left" 'ip link show cmtest-im0 | grep -q "mtu 1400" && ip route show 10.127.0.0/16 | grep -q "metric 9" && ip route show 10.126.0.0/16 | grep -q 172.31.230.254 && ls /etc/systemd/network/50-cockpit-cmtest-im0.network >/dev/null && ! ls -d /etc/systemd/network/60-cmtest-img.network.d 2>/dev/null | grep .'
+        soon "it has a gateway for IPv4 and one for IPv6" 'ip route show default dev cmtest-im0 | grep -q 172.31.230.254 && ip -6 route show default dev cmtest-im0 | grep -q fd00:cafe:2::fe'
         vm 'rm -f /etc/systemd/network/50-cockpit-cmtest-im0.network; printf "[Match]\nName=cmtest-im*\n\n[Network]\nAddress=172.31.230.1/24\n" > /usr/lib/systemd/network/10-cmtest-img.network; networkctl reload' < /dev/null
         soon "cmtest-im0 uses a file for several interfaces" 'networkctl status cmtest-im0 | grep -q 10-cmtest-img.network'
         page tnetw.mjs sharedfile
@@ -1770,6 +1771,7 @@ vm-check *args:
         host "the bridge has its port and its address, and connections for good" 'ip -4 address show cmtest-br0 | grep -q 172.31.251.1/24 && ip link show cmtest-p0 | grep -q "master cmtest-br0" && test -e /etc/NetworkManager/system-connections/cockpit-cmtest-br0-cmtest-p0.nmconnection && ! ls /etc/systemd/network/*cmtest* 2>/dev/null'
         page tforeign.mjs ports
         soon "the port that left has its own address again, and the other one joined" 'ip -4 address show cmtest-p0 | grep -q 198.51.100.5/24 && ip link show cmtest-p1 | grep -q "master cmtest-br0"'
+        host "the bridge still has both gateways" '[ "$(nmcli -e no -g ipv4.gateway,ipv6.gateway connection show cockpit-cmtest-br0 | xargs)" = "172.31.251.254 fd00:cafe:1::fe" ] && ip route show default dev cmtest-br0 | grep -q 172.31.251.254 && ip -6 route show default dev cmtest-br0 | grep -q fd00:cafe:1::fe'
         page tforeign.mjs vlan
         host "the VLAN is on the bridge, until the next boot" 'ip -d link show cmtest-v10 | grep -q "vlan protocol 802.1Q id 10" && ip -4 address show cmtest-v10 | grep -q 172.31.240.1/24 && test ! -e /etc/NetworkManager/system-connections/cockpit-cmtest-v10.nmconnection'
         page tforeign.mjs bond

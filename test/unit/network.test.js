@@ -13,7 +13,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, mock, test } from 'node:test';
 
 import {
-    applyChanges, containersOnBridge, defaultLinkSettings, fileInTheWay, filePath, filesOutcome, findFile, formatNetdev,
+    applyChanges, containersOnBridge, currentGateways, defaultLinkSettings, fileInTheWay, filePath, filesOutcome, findFile, formatNetdev,
     formatNetwork, formatPort, withVlans, formatRouteList, hasSettingsHere, holdsSecret, iniValues, isNetplan, isWritable,
     linkOutcome, linkUsers, listFiles, listLinks, lostSettings, madeHere, matchesOnly, matchUnclear, mayMatch, parseLinkSettings, parseRouteList,
     parseRoutes, persistenceOf, portFiles, readLinkForm, readLinkSettings, relativePath, reloadScript, removeLink, saveFile,
@@ -65,7 +65,7 @@ describe("the file for an interface", () => {
     test("a bridge for guests with all that the dialog has", () => {
         const bridge = settings({
             addresses: ["172.31.251.1/24"],
-            gateway: "172.31.251.254",
+            gateways: ["172.31.251.254"],
             dns: ["9.9.9.9", "2620:fe::fe"],
             mtu: "1400",
             dhcpServer: true,
@@ -116,7 +116,7 @@ Destination=192.168.7.0/24
         const dhcp = settings({
             method: "dhcp",
             addresses: ["10.0.0.5/24"],
-            gateway: "10.0.0.1",
+            gateways: ["10.0.0.1"],
             dns: ["1.1.1.1"],
             dhcpServer: true,
             nat: true,
@@ -265,7 +265,7 @@ describe("reading a file", () => {
     test("what was written is read back as it was", () => {
         const all = settings({
             addresses: ["172.31.251.1/24", "fd00::1/64"],
-            gateway: "172.31.251.254",
+            gateways: ["172.31.251.254"],
             dns: ["9.9.9.9", "1.1.1.1"],
             mtu: "1400",
             dhcpServer: true,
@@ -313,7 +313,7 @@ Destination = 10.2.0.0/16
 `;
         assert.deepEqual(parseLinkSettings(text, ""), settings({
             addresses: ["10.0.0.5/24", "10.0.0.6/24"],
-            gateway: "10.0.0.1",
+            gateways: ["10.0.0.1"],
             dns: ["1.1.1.1", "8.8.8.8", "9.9.9.9"],
             mtu: "9000",
             dhcpServer: true,
@@ -325,7 +325,7 @@ Destination = 10.2.0.0/16
         assert.deepEqual(iniValues("[Network]\nDNS=1.1.1.1\nDNS=\nDNS=9.9.9.9\n", "Network", "DNS"), ["9.9.9.9"]);
         // a line can go on in the next one, with comments in between
         assert.deepEqual(parseLinkSettings("[Network]\nDNS=192.0.2.53 \\\n# the second \\\n  192.0.2.54\nGateway=192.0.2.1\n", ""),
-                         settings({ method: "none", dns: ["192.0.2.53", "192.0.2.54"], gateway: "192.0.2.1" }));
+                         settings({ method: "none", dns: ["192.0.2.53", "192.0.2.54"], gateways: ["192.0.2.1"] }));
         assert.deepEqual(parseRoutes("[Route]\nGateway=10.0.0.2\n\n[Network]\nDestination=10.0.0.0/8\n"), []);
     });
 
@@ -390,20 +390,26 @@ Protocol=static
     test("what an interface has now, for one that systemd-networkd takes over", () => {
         const address = (address, more) => ({ address, prefix: 24, scope: "global", source: "foreign", permanent: true, ...more });
         // set up by hand: the addresses are kept, and the default route
-        assert.deepEqual(settingsFromState(link("eth0", { addresses: [address("10.0.0.5"), address("fe80::1", { scope: "link" })] }), "10.0.0.1"),
-                         settings({ addresses: ["10.0.0.5/24"], gateway: "10.0.0.1" }));
+        assert.deepEqual(settingsFromState(link("eth0", { addresses: [address("10.0.0.5"), address("fe80::1", { scope: "link" })] }), ["10.0.0.1"]),
+                         settings({ addresses: ["10.0.0.5/24"], gateways: ["10.0.0.1"] }));
         // an address that came with a lease is not written down as one to keep
-        assert.deepEqual(settingsFromState(link("eth0", { addresses: [address("10.0.0.77", { permanent: false })] }), "10.0.0.1"),
+        assert.deepEqual(settingsFromState(link("eth0", { addresses: [address("10.0.0.77", { permanent: false })] }), ["10.0.0.1"]),
                          settings({ method: "dhcp", dhcp: "ipv4" }));
         assert.deepEqual(settingsFromState(link("eth0", {
             addresses: [address("10.0.0.77", { permanent: false }), address("2001:db8::77", { permanent: false })]
-        }), ""), settings({ method: "dhcp", dhcp: "yes" }));
-        assert.deepEqual(settingsFromState(link("eth0", { addresses: [address("2001:db8::77", { permanent: false })] }), ""),
+        }), []), settings({ method: "dhcp", dhcp: "yes" }));
+        assert.deepEqual(settingsFromState(link("eth0", { addresses: [address("2001:db8::77", { permanent: false })] }), []),
                          settings({ method: "dhcp", dhcp: "ipv6" }));
         assert.deepEqual(settingsFromState(link("eth0", {
             addresses: [address("10.0.0.5"), address("2001:db8::77", { permanent: false })]
-        }), ""), settings({ addresses: ["10.0.0.5/24"], dhcp: "ipv6" }));
-        assert.deepEqual(settingsFromState(link("eth0"), "10.0.0.1"), settings({ method: "none" }));
+        }), []), settings({ addresses: ["10.0.0.5/24"], dhcp: "ipv6" }));
+        assert.deepEqual(settingsFromState(link("eth0"), ["10.0.0.1"]), settings({ method: "none" }));
+        // a gateway stays with a fixed address of its family
+        const gateways = ["10.0.0.1", "2001:db8::1"];
+        const both = [address("10.0.0.5"), address("2001:db8::5", { prefix: 64 })];
+        assert.deepEqual(settingsFromState(link("eth0", { addresses: both }), gateways),
+                         settings({ addresses: ["10.0.0.5/24", "2001:db8::5/64"], gateways }));
+        assert.deepEqual(settingsFromState(link("eth0", { addresses: [both[1]] }), gateways).gateways, ["2001:db8::1"]);
     });
 });
 
@@ -522,7 +528,7 @@ describe("what is typed into the dialog", () => {
         const read = readLinkForm(form({
             name: "br0",
             addresses: "10.0.0.1/24, fd00::1/64",
-            gateway: " 10.0.0.254 ",
+            gateway: " 10.0.0.254 , fd00::fe ",
             dns: "9.9.9.9 1.1.1.1",
             mtu: " 1400",
             dhcpServer: true,
@@ -532,7 +538,7 @@ describe("what is typed into the dialog", () => {
         assert.deepEqual(read.errors, {});
         assert.deepEqual(read.settings, settings({
             addresses: ["10.0.0.1/24", "fd00::1/64"],
-            gateway: "10.0.0.254",
+            gateways: ["10.0.0.254", "fd00::fe"],
             dns: ["9.9.9.9", "1.1.1.1"],
             mtu: "1400",
             dhcpServer: true,
@@ -549,6 +555,8 @@ describe("what is typed into the dialog", () => {
         assert.deepEqual(wrong({ addresses: "" }), ["addresses"]);
         assert.deepEqual(wrong({ addresses: "10.0.0.1" }), ["addresses"]);
         assert.deepEqual(wrong({ gateway: "10.0.0" }), ["gateway"]);
+        assert.deepEqual(wrong({ gateway: "10.0.0.254, 10.0.0.253" }), []);
+        assert.deepEqual(wrong({ gateway: "10.0.0.254, fd00::1" }), []);
         assert.deepEqual(wrong({ dns: "dns.example.com" }), ["dns"]);
         assert.deepEqual(wrong({ mtu: "67" }), ["mtu"]);
         assert.deepEqual(wrong({ mtu: "65536" }), ["mtu"]);
@@ -573,7 +581,7 @@ describe("what is typed into the dialog", () => {
         stub.reset();
         const bad = [
             settings({ addresses: ["10.0.0.1/24\nDHCPServer=yes"] }),
-            settings({ addresses: ["10.0.0.1/24"], gateway: "10.0.0.254\n[DHCPServer]" }),
+            settings({ addresses: ["10.0.0.1/24"], gateways: ["10.0.0.254\n[DHCPServer]"] }),
             settings({ addresses: ["10.0.0.1/24"], mtu: "1500\nMACAddress=00:00:00:00:00:01" }),
             settings({ method: "dhcp", dhcp: "yes\nAddress=10.0.0.1/24" }),
             settings({ method: "dhcp", routes: [{ destination: "10.0.0.0/8\n", gateway: "" }] }),
@@ -1330,7 +1338,7 @@ describe("changes on the host", () => {
     test("settings that make the interface fail are undone at once", async () => {
         const host = fakeHost([link("enp1s0", { networkFile: ETC + "/50-cockpit-enp1s0.network" })]);
         host.reload = () => { host.links[0].setupState = "failed" };
-        const { error, elapsed } = await settle(saveLink("enp1s0", settings({ addresses: ["10.0.0.5/24"], gateway: "192.168.1.1" }),
+        const { error, elapsed } = await settle(saveLink("enp1s0", settings({ addresses: ["10.0.0.5/24"], gateways: ["192.168.1.1"] }),
                                                          "permanent", null, ""));
         assert.equal(error.message, "enp1s0 failed with these settings. See the journal of systemd-networkd for details.");
         assert.equal(elapsed, 3000);
@@ -1443,17 +1451,35 @@ describe("changes on the host", () => {
         });
 
         // not configured by systemd-networkd so far, or by a file that cannot be read
-        stub.onSpawn(argv => argv[0] == "ip" && argv.includes("route") ? JSON.stringify([{ dst: "default", gateway: "10.0.0.1" }]) : undefined);
+        stub.onSpawn(argv => argv[0] == "ip" && argv.includes("-4") ? JSON.stringify([{ dst: "default", gateway: "10.0.0.1" }]) : undefined);
         const address = { address: "10.0.0.5", prefix: 24, scope: "global", source: "foreign", permanent: true };
         for (const more of [{}, { networkFile: ETC + "/10-secret.network" }]) {
             assert.deepEqual(await readLinkSettings(link("eth0", { addresses: [address], ...more })), {
-                settings: settings({ addresses: ["10.0.0.5/24"], gateway: "10.0.0.1" }),
+                settings: settings({ addresses: ["10.0.0.5/24"], gateways: ["10.0.0.1"] }),
                 persistence: "permanent",
                 file: "",
                 ours: false,
                 lost: [],
             });
         }
+    });
+
+    test("the gateways of both families are read and written", async () => {
+        fakeHost([]);
+        const gateways = ["192.0.2.1", "2001:db8::1"];
+        const wanted = settings({ addresses: ["192.0.2.5/24", "2001:db8::5/64"], gateways });
+        stub.files[ETC + "/10-lan.network"] = formatNetwork("eth0", wanted, "");
+        const found = await readLinkSettings(link("eth0", { networkFile: ETC + "/10-lan.network" }));
+        assert.deepEqual([found.settings, found.lost], [wanted, []]);
+
+        // of the host, without what a router announced
+        let protocol = "static";
+        stub.onSpawn(argv => argv[0] != "ip"
+            ? undefined
+            : JSON.stringify(argv.includes("-6") ? [{ gateway: "fe80::9", protocol: "ra" }, { gateway: gateways[1], protocol }] : [{ gateway: gateways[0] }]));
+        assert.deepEqual(await currentGateways("eth0"), gateways);
+        protocol = "ra";
+        assert.deepEqual(await currentGateways("eth0"), [gateways[0]]);
     });
 
     test("a name for a new file that is taken, in any of the directories", async () => {

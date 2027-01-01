@@ -68,7 +68,8 @@ await steps(t, 'foreign', {
         await f.locator('#network-link-dialog', { hasText: 'VMs can only join bridges that systemd-networkd manages' }).waitFor();
         if (await f.locator('#network-link-dialog-dhcp-server, #network-link-dialog-vlan-aware').count() > 0)
             throw new Error('the dialog offers what NetworkManager does not do here');
-        await f.locator('#network-link-dialog-addresses').fill('172.31.251.1/24');
+        await f.locator('#network-link-dialog-addresses').fill('172.31.251.1/24, fd00:cafe:1::1/64');
+        await f.locator('#network-link-dialog-gateway').fill('172.31.251.254, fd00:cafe:1::fe');
         // a pattern is not for NetworkManager, and nothing is made then
         await f.locator('#network-link-dialog-ports').fill('cmtest-p*');
         await f.locator('#network-link-dialog-apply').click();
@@ -83,6 +84,8 @@ await steps(t, 'foreign', {
         await editLink('network-managed', 'cmtest-br0');
         if (await f.locator('#network-link-dialog-ports').inputValue() != 'cmtest-p0')
             throw new Error('the port is not shown');
+        if (await f.locator('#network-link-dialog-gateway').inputValue() != '172.31.251.254, fd00:cafe:1::fe')
+            throw new Error('the gateways are not shown');
         await f.locator('#network-link-dialog-ports').fill('cmtest-p1');
         await apply('permanent');
         return 'another port';

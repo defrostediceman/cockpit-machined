@@ -168,7 +168,7 @@ export const LinkDialog = ({
             setMethod(settings.method);
             setDhcp(settings.dhcp);
             setAddresses(settings.addresses.join(", "));
-            setGateway(settings.gateway);
+            setGateway(settings.gateways.join(", "));
             setDns(settings.dns.join(", "));
             setMtu(settings.mtu);
             setDhcpServer(settings.dhcpServer);

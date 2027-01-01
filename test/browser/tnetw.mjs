@@ -231,6 +231,8 @@ await steps(t, 'netw', {
         const now = await f.inputValue(D + '-routes');
         if (!now.includes('10.127.0.0/16'))
             throw new Error('the route of the drop-in is not in the field: ' + now);
+        await f.fill(D + '-addresses', '172.31.230.1/24, fd00:cafe:2::1/64');
+        await f.fill(D + '-gateway', '172.31.230.254, fd00:cafe:2::fe');
         await f.fill(D + '-mtu', '1400');
         await f.locator(D + '-other-file').waitFor({ timeout: 20000 });
         await f.click(D + '-apply');
