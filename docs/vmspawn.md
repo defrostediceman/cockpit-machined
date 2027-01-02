@@ -296,7 +296,9 @@ starts. A device is only for one VM.
 - **Tap interface on the host:** systemd-vmspawn makes `vt-NAME`, and
   systemd-networkd sets it up by its own rules. By default, systemd's
   `80-vm-vt.network` gives it an address, a DHCP server and NAT. A host
-  that leaves `vt-*` unmanaged gives the VM no network this way.
+  that leaves `vt-*` unmanaged gives the VM no network this way. Where
+  systemd-networkd does not run, a new VM gets QEMU user networking unless you
+  choose otherwise.
 - **Bridge:** the VM is plugged into a bridge of the host, such as one made
   on the Networking page. With a physical interface as a port of the bridge,
   the VM is on that network and gets its address from there. The file of the

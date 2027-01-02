@@ -167,6 +167,10 @@ await steps(t, 'foreign', {
         await cancel();
         await row('network-unmanaged', 'cmtest-va0').waitFor({ timeout: 20000 });
         await shot('foreign-alone');
+        // a new VM does not get a tap interface that nothing sets up
+        await open('machined');
+        await f.locator('#create-new-vm:not([disabled])').click();
+        await f.locator('#vm-network option:checked[value=user]').waitFor({ state: 'attached', timeout: 20000 });
         return 'listed without networkd';
     },
     // a change that cuts this page off: NetworkManager undoes it

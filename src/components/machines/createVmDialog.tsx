@@ -85,7 +85,12 @@ export const CreateVmDialog = ({ mode } : { mode: CreateMode }) => {
     const warning = downloadWarning(source, verify);
 
     useEffect(() => {
-        networkdActive().then(setNetworkd);
+        networkdActive().then(active => {
+            setNetworkd(active);
+            // a tap interface would not get an address
+            if (!active)
+                setNetwork("user");
+        });
         listVmBridges().then(setBridges, () => null);
         canSecureBoot().then(setHasSecureBoot);
     }, []);
