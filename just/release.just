@@ -137,6 +137,9 @@ rpm-check dir:
             check_files cockpit-nftables nftables manifest.json index.html nftables.js.gz
             files=$(rpm -qpl --nosignature "$(rpm_of cockpit-machined)")
             for f in $machined; do grep -qxF "$f" <<<"$files" || fail "cockpit-machined lacks $f"; done
+            dropins=$(rpm2cpio "$(rpm_of cockpit-machined)" | cpio -i --quiet --to-stdout "./usr/lib/systemd/system/systemd-vmspawn@.service.d/*.conf")
+            grep -q "^ExecStop=" <<<"$dropins" || fail "the drop-in for VMs for $arch is not complete"
+            [[ $(grep -c power_controller_present <<<"$dropins") == $([[ "$arch" == aarch64 ]] && echo 1 || echo 0) ]] || fail "the drop-in for VMs for $arch is for another architecture"
             files=$(rpm -qpl --nosignature "$(rpm_of cockpit-nftables)")
             for f in "$program" "$unit" "$dropin"; do grep -qxF "$f" <<<"$files" || fail "cockpit-nftables lacks $f"; done
             for package in cockpit-machined cockpit-nftables; do

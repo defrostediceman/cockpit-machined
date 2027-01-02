@@ -24,6 +24,7 @@ install-machined: (_install "machined" "dist" metainfo_machined) (_install "stor
     install -D -m 755 packaging/cockpit-machined-vm-stop {{ quote(destdir + prefix) }}/libexec/cockpit-machined-vm-stop
     install -d {{ quote(destdir + unitdir) }}/systemd-vmspawn@.service.d
     sed 's|/usr/libexec|{{ prefix }}/libexec|' packaging/systemd-vmspawn@-cockpit-machined.conf > {{ quote(destdir + unitdir) }}/systemd-vmspawn@.service.d/50-cockpit-machined.conf
+    [ "$(uname -m)" = aarch64 ] || sed -i '/^# Only for arm64/,$d' {{ quote(destdir + unitdir) }}/systemd-vmspawn@.service.d/50-cockpit-machined.conf
     install -D -m 644 packaging/cockpit-machined-backup.conf {{ quote(destdir + unitdir) }}/cockpit-machined-backup.service.d/50-cockpit-machined.conf
     install -D -m 644 packaging/systemd-nspawn@-cockpit-machined.conf {{ quote(destdir + unitdir) }}/systemd-nspawn@.service.d/50-cockpit-machined.conf
     install -D -m 644 packaging/cockpit-machined-container-network@.service {{ quote(destdir + unitdir) }}/cockpit-machined-container-network@.service
