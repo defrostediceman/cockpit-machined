@@ -329,7 +329,9 @@ starts. A device is only for one VM.
 - The send key menu, storage pools, networks, and migration.
 - Consoles, additional network interfaces and USB devices rely on
   `SYSTEMD_VMSPAWN_QEMU_EXTRA`, an environment variable for developers. A
-  systemd update may break them.
+  systemd update may break them. On arm64 no VM boots without that variable: the
+  firmware does not find disks that systemd-vmspawn adds to a port with a power
+  controller, so the package and the page set it there.
 - Importing a disk runs `systemd-import` as root directly, because Fedora's
   SELinux policy stops systemd-importd from running it.
 - Cloud images of Fedora 40, of pre-releases and of Rawhide only download with

@@ -1562,11 +1562,14 @@ describe("the version of systemd", () => {
     // last, as it changes what the engine knows about the host
     test("is read once, and an older one keeps the unit of a VM as it is", async () => {
         let version = "257.9-1.fc42";
+        let architecture = "x86-64";
         onBusCall = call => {
             if (call.method == "ListMachines")
                 return [[]];
             if (call.method == "Get" && call.args[1] == "Version")
                 return [{ v: version }];
+            if (call.method == "Get" && call.args[1] == "Architecture")
+                return [{ v: architecture }];
             if (call.method == "GetUnitFileState")
                 return ["static"];
             return unitBus(call);
@@ -1591,6 +1594,17 @@ describe("the version of systemd", () => {
         assert.equal((await initConnection("system")).systemdVersion, 262);
         await vmConfigure("web", { cpus: 2 });
         assert.match(stub.replaced[DROPIN], /--cpus=2/);
+        assert.match(stub.replaced[DROPIN], / -device virtio-vga /);
+        assert.doesNotMatch(stub.replaced[DROPIN], /power_controller/);
+
+        // what the package sets for all VMs there, which the variable of this drop-in replaces
+        architecture = "arm64";
+        await initConnection("system");
+        await vmConfigure("web", { cpus: 2 });
+        const [, option] = fs.readFileSync("packaging/systemd-vmspawn@-cockpit-machined.conf", "utf8")
+                .match(/^Environment="SYSTEMD_VMSPAWN_QEMU_EXTRA=(.*)"$/m);
+        assert.ok(stub.replaced[DROPIN].includes(` ${option}"\n`));
+        assert.match(stub.replaced[DROPIN], / -device virtio-gpu-pci /);
     });
 });
 

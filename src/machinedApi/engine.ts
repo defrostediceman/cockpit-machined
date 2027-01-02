@@ -212,6 +212,7 @@ export const vmVersionProblem = (version: number | null | undefined): string =>
 
 /* The version of the system, as initConnection() found it */
 let systemVersion: number | null = null;
+let systemArchitecture: unknown = null;
 
 function runnerUnit(runner: Runner, name: string): string {
     // Same as "machinectl start": machine names are valid host names, which
@@ -249,6 +250,8 @@ export async function initConnection(connectionName: ConnectionName): Promise<Co
     try {
         const version = await get(systemd(connectionName), SYSTEMD_PATH, SYSTEMD_MANAGER, "Version");
         info.systemdVersion = parseSystemdVersion(version.v);
+        if (connectionName == "system")
+            systemArchitecture = (await get(systemd(connectionName), SYSTEMD_PATH, SYSTEMD_MANAGER, "Architecture")).v;
     } catch (ex) {
         logDebug("no version of systemd on", connectionName, ex);
     }
@@ -1369,9 +1372,11 @@ export function vmDropin(
     restart = false,
     usb: UsbDevice[] = []
 ): string {
+    const arm = systemArchitecture == "arm64";
     const qemu = [
         `-vnc unix:${vmSocket(name, "vnc")}`,
-        "-device virtio-vga",
+        // QEMU has no VGA there
+        arm ? "-device virtio-gpu-pci" : "-device virtio-vga",
         // a tablet, for a mouse pointer that is where the one of the browser is
         // with its usual four ports, a third device of the host would be behind an old, slow hub
         `-device qemu-xhci,id=cockpit-usb${usb.length > 0 ? ",p2=15,p3=15" : ""} -device usb-tablet,bus=cockpit-usb.0`,
@@ -1381,6 +1386,8 @@ export function vmDropin(
         `-qmp unix:${vmSocket(name, "qmp")},server=on,wait=off`,
         ...cardArgs(cards, id => vmTapName(name, id)),
         ...usbArgs(usb),
+        // also in the drop-in for all VMs, whose variable this one replaces
+        ...(arm ? ["-global pcie-root-port.power_controller_present=off"] : []),
     ];
 
     // The unit lets its processes open only a few devices, and
