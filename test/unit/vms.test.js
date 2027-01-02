@@ -1604,7 +1604,7 @@ describe("the version of systemd", () => {
         const [, option] = fs.readFileSync("packaging/systemd-vmspawn@-cockpit-machined.conf", "utf8")
                 .match(/^Environment="SYSTEMD_VMSPAWN_QEMU_EXTRA=(.*)"$/m);
         assert.ok(stub.replaced[DROPIN].includes(` ${option}"\n`));
-        assert.match(stub.replaced[DROPIN], / -device virtio-gpu-pci /);
+        assert.match(stub.replaced[DROPIN], / -device virtio-gpu-pci .* -device usb-kbd,/);
     });
 });
 

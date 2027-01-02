@@ -1386,8 +1386,9 @@ export function vmDropin(
         `-qmp unix:${vmSocket(name, "qmp")},server=on,wait=off`,
         ...cardArgs(cards, id => vmTapName(name, id)),
         ...usbArgs(usb),
-        // also in the drop-in for all VMs, whose variable this one replaces
-        ...(arm ? ["-global pcie-root-port.power_controller_present=off"] : []),
+        // no keyboard comes with the machine there.  The option is also in the drop-in for all VMs,
+        // whose variable this one replaces.
+        ...(arm ? ["-device usb-kbd,bus=cockpit-usb.0", "-global pcie-root-port.power_controller_present=off"] : []),
     ];
 
     // The unit lets its processes open only a few devices, and
